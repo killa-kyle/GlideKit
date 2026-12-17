@@ -3,6 +3,7 @@ import Foundation
 /// The engine chooses the next operation. The client owns observations,
 /// review, execution and receipts. Sequence numbers never come from the model.
 public struct GlideDecision: Codable, Equatable {
+    public static let actionLimit = 12
     public enum Operation: String, Codable { case inspect, open, act, done, blocked }
     public let operation: Operation
     public let app: String
@@ -25,8 +26,19 @@ public struct GlideEngineSession {
         public let id: UUID
         public let number: UInt64
         public let prompt: String
+        public let context: GlidePlanningContext?
     }
     public enum Failure: Error { case stale, exhausted, invalid, repeated }
+    /// Local delivery evidence. Completion does not imply the desired UI outcome.
+    public struct Receipt: Equatable {
+        public let number: UInt64
+        public let decision: GlideDecision
+        public let completed: Int?
+        public let issued: Bool
+        public let result: String
+    }
+    private let origin = ContinuousClock.now
+    public private(set) var receipts: [Receipt] = []
     public let goal: String
     public private(set) var results: [String] = []
     private var sequence = GlideBatchSequence()
@@ -37,18 +49,29 @@ public struct GlideEngineSession {
 
     public init(goal: String) { self.goal = goal }
 
+    public func context(frameCaptured: ContinuousClock.Instant? = nil, previousRequest: Duration? = nil,
+                        heldModifiers: [GlidePlanningContext.Modifier]? = nil) -> GlidePlanningContext {
+        GlidePlanningContext(elapsed: origin.duration(to:.now),
+            frameTime: frameCaptured.map { origin.duration(to:$0) },
+            previousRequest: previousRequest, heldModifiers: heldModifiers)
+    }
+
     public mutating func submit(observation: String) throws -> Turn {
+        try submit(observation: observation, context: nil)
+    }
+
+    public mutating func submit(observation: String, context: GlidePlanningContext?) throws -> Turn {
         guard !finished, pending == nil else { throw Failure.stale }
         guard sequence.expected < 15 else { throw Failure.exhausted }
-        let context = results.suffix(10).joined(separator: "\n")
+        let history = results.suffix(10).joined(separator: "\n")
         let turn = Turn(id: UUID(), number: sequence.expected, prompt: """
         USER GOAL
         \(goal)
         COMMAND RESULTS (oldest first)
-        \(context)
+        \(history)
         CURRENT OBSERVATION
-        \(observation)
-        """)
+        \(context.map { $0.prompt + "\n" } ?? "")\(observation)
+        """, context: context)
         pending = turn
         return turn
     }
@@ -56,7 +79,7 @@ public struct GlideEngineSession {
     public mutating func admit(_ decision: GlideDecision, for turn: Turn) throws {
         guard !finished, pending == turn, admitted == nil else { throw Failure.stale }
         guard decision.app.count <= 120, decision.window.count <= 300,
-              decision.message.count <= 1200, decision.actions.count <= 12,
+              decision.message.count <= 1200, decision.actions.count <= GlideDecision.actionLimit,
               decision.actions.allSatisfy({ !$0.isEmpty && $0.count <= 500 }) else { throw Failure.invalid }
         switch decision.operation {
         case .open, .inspect:
@@ -74,11 +97,32 @@ public struct GlideEngineSession {
 
     /// Consume a decision once, including a failed or stale execution.
     public mutating func report(_ result: String, for turn: Turn, issued: Bool = false) throws {
+        try record(result, for:turn, issued:issued, completed:nil)
+    }
+
+    /// Report a known prefix only when the remaining actions definitely did not run.
+    /// Completed action strings enter subsequent prompts. Stop on ambiguous
+    /// delivery. The host must independently verify the next view.
+    public mutating func report(_ result: String, for turn: Turn, completedActions: Int) throws {
+        try record(result, for:turn, issued:completedActions > 0, completed:completedActions)
+    }
+
+    private mutating func record(_ result: String, for turn: Turn, issued: Bool, completed: Int?) throws {
         guard pending == turn, let decision = admitted else { throw Failure.stale }
+        if let completed {
+            guard decision.operation == .act, (0...decision.actions.count).contains(completed) else { throw Failure.invalid }
+        }
         if issued && decision.operation == .act {
             previousInput = [decision.app, decision.window] + decision.actions
         }
-        results.append("#\(turn.number) \(decision.operation.rawValue) \(decision.app) \(String(result.prefix(900)))")
+        let summary = String(result.prefix(900))
+        receipts.append(Receipt(number:turn.number, decision:decision, completed:completed, issued:issued, result:summary))
+        let progress = completed.map { count in
+            let actions = decision.actions.prefix(count).joined(separator:" → ")
+            return "completed \(count)/\(decision.actions.count) [\(actions.prefix(700))] "
+        } ?? ""
+        let detail = String((progress + summary).prefix(900))
+        results.append("#\(turn.number) \(decision.operation.rawValue) \(decision.app) \(detail)")
         finished = decision.operation == .done || decision.operation == .blocked
         pending = nil
         admitted = nil

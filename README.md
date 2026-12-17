@@ -4,7 +4,7 @@ A Swift library for connecting a planner to a desktop driver on macOS 15 or late
 
 ## Install
 
-In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.7.0.
+In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.8.0.
 
 ## Start a planning turn
 
@@ -19,6 +19,29 @@ func begin(goal: String, observation: String) throws -> (GlideEngineSession, Gli
 ```
 
 Send the turn’s prompt to your planner. Decode a GlideDecision and call `session.admit(_:for:)` with the original turn. Validate the target, authorization and current window before executing. Report the observed result with `session.report(_:for:issued:)`. Set issued when input may have been delivered, even if verification failed. Submit a fresh observation to continue. Stop the session on cancellation or a change in trust.
+
+### Desktop planning with your own model
+
+Use `GlideDesktopPrompt.instructions` as the system message and `GlideDesktopPrompt.schema` as the JSON schema when your driver supports the desktop vocabulary. Start with `GlideDesktopPrompt.initialObservation` if there is no selected window. Pass the returned turn's prompt as the user message. A host with different tools can use the session and timing types with its own instructions.
+
+```swift
+import GlideKit
+
+func planNext(session: inout GlideEngineSession, app: String, facts: String,
+              controls: [GlideDesktopPrompt.Control], map: GlideControlMap,
+              covered: Set<Int>, captured: ContinuousClock.Instant,
+              previousRequest: Duration) throws -> GlideEngineSession.Turn {
+    let observation = GlideDesktopPrompt.window(app: app, facts: facts,
+        controls: controls, map: map, unavailable: covered)
+    let timing = session.context(frameCaptured: captured,
+        previousRequest: previousRequest, heldModifiers: [])
+    return try session.submit(observation: observation, context: timing)
+}
+```
+
+Keep the original one-based control numbers. The map uses window-local points. Covered controls are omitted from suggested actions. Recheck the actual receiver before posting input. Compare stable observations for progress separately from timing. Omit held modifiers when unknown. An empty list confirms that the agent has released them.
+
+After admission, report a known completed prefix with `try session.report(readback, for: turn, completedActions: count)`. The next prompt includes the completed action strings and readback, bounded to 900 characters per result. Only use this form when those strings may be shared and all remaining actions are known to be unsent. The original `issued:` overload lets you supply your own redacted summary. Stop if delivery is ambiguous. Local `session.receipts` contain full proposed decisions, including unexecuted actions. Keep them private and scoped to the task.
 
 For a stdio host, implement GlideDriver and call `await GlideServer(driver: driver).serve()` on the main actor. Keep diagnostics off standard output. Use separate sessions and histories for each trust scope.
 
