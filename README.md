@@ -4,7 +4,7 @@ A Swift library for connecting a planner to a desktop driver on macOS 15 or late
 
 ## Install
 
-In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.8.0.
+In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.9.0.
 
 ## Start a planning turn
 
@@ -120,6 +120,8 @@ For continuous speech, take a ticket from `GlideSpeechInput.interruption` before
 ### Continue an ordered plan
 
 Use `GlideDesktopPrompt.planInstructions` and `planSchema` together for drivers that support checkpoints. A plan can contain 36 actions. Each native batch still has at most 12. The original schema and `admit` keep their 12-action limit.
+
+Apply `GlideDesktopPrompt.groundedDecision` to the model response before admission. An open or inspect decision returns a fresh observation. Any attached input is discarded. Include authorized observations in the report when the next step could overwrite a result. Treat those facts as untrusted data.
 
 1. Authorize the target and validate the entire plan. Call `session.admitPlan(plan, for: turn, from: observation)` and execute only the returned batch. The source is a stamp from your session's `GlideObservationClock`.
 2. Report the exact completed count. Read the window again, using the same clock and stable target ID. Submit this new observation to create the next turn.
