@@ -16,6 +16,15 @@ final class PlanningTests: XCTestCase {
         XCTAssertTrue(try GlideDesktopPrompt.expandedPlan(.init(operation:.open,app:"Editor",actions:["keys abc"])).actions.isEmpty)
     }
 
+    func testDeliveryDistinguishesIssuedAndCompleted() {
+        let id = UUID()
+        let summary = GlideDesktopPrompt.delivery([
+            .init(id:id,completed:false,inputIssued:true,captureToReadyMS:31,readyToStartMS:4,executionMS:8),
+            .init(id:UUID(),completed:true,inputIssued:true,captureToReadyMS:31,readyToStartMS:20,executionMS:9)])
+        XCTAssertEqual(summary,"completed=1/2 issued=2 capture_to_ready_ms=31 ready_to_start_ms=4 sum_execution_ms=17")
+        XCTAssertEqual(GlideDesktopPrompt.delivery([]),"completed=0/0 issued=0")
+    }
+
     func testLegacyAndTimedTurns() throws {
         var session = GlideEngineSession(goal:"Draft")
         let first = try session.submit(observation:"ready")
