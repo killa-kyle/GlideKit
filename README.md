@@ -4,7 +4,7 @@ A Swift library for connecting a planner to a desktop driver on macOS 15 or late
 
 ## Install
 
-In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.5.0.
+In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.6.0.
 
 ## Start a planning turn
 
@@ -72,3 +72,9 @@ Use one `GlideWindowStream` per approved window. Set its `deliver` handler befor
 Publish with the `GlideSceneStream` revision captured before reading the window. A polling engine reads `latest`. A push engine implements `GlideSceneTransport.consume` to encode for its own video track or send metadata. Slow consumers get the newest pending scene. Check cancellation before sending. The package provides no signaling service or default network destination.
 
 After input, call `invalidate(after:)` and `requireCapture(after:window:)` with the same host time. On takeover or permission loss, stop capture and close the scene stream. Revalidate the selected window and controls before dispatch. A map is only evidence of past state.
+
+### Receiving decisions
+
+Create a `GlideDecisionChannel(id: turn.id)` for each pending engine turn. Feed it a decoded `GlideDecisionChannel.Batch` from your provider adapter, or use `receive(.begin)`, `receive(.delta, append: fragment)` and `receive(.ready, command: decision)` for ordered local callbacks. Send `.cancelled` while receiving on interruption. Only ready returns a proposal. Authenticate and validate the provider's final message before emitting ready. Each channel tracks progress bytes without retaining partial text.
+
+A batch is atomic. A stale ID, skipped number or event after cancellation rejects the batch. The channel accepts one decision per turn, which can contain multiple actions. The host still calls `GlideEngineSession.admit(_:for:)`, checks permissions and the current scene, executes, and reports the outcome. See [the implementation](Sources/GlideKit/GlideDecisionChannel.swift) for the Codable envelope.
