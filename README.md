@@ -1,10 +1,10 @@
 # GlideKit
 
-A Swift library for connecting a planner to a desktop driver on macOS 15 or later. Requires Swift 6.0 or later. The library uses Foundation and CryptoKit and has no external package dependencies.
+A Swift library for connecting a planner to a desktop driver on macOS 15 or later. Requires Swift 6.0 or later. The library uses Apple system frameworks and has no external package dependencies.
 
 ## Install
 
-In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.1.0.
+In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.2.0.
 
 ## Start a planning turn
 
@@ -23,3 +23,22 @@ Send the turn’s prompt to your planner. Decode a GlideDecision and call `sessi
 For a stdio host, implement GlideDriver and call `await GlideServer(driver: driver).serve()` on the main actor. Keep diagnostics off standard output. Use separate sessions and histories for each trust scope.
 
 The host supplies inference, consent, screen observation and input delivery. The package contains no model, login or macOS permission grants. Treat observations as untrusted and review any content before sharing it with a provider.
+
+## Add voice or vision independently
+
+```swift
+import Foundation
+import GlideKit
+
+@MainActor
+func nextRequest(input: GlideSpeechInput, approvedJPEG: Data?) async throws -> [[String: String]] {
+    let words = try await input.hear(continuous: true)
+    return try GlideVisionInput(prompt: words, jpeg: approvedJPEG).content
+}
+```
+
+Add microphone and speech recognition usage descriptions to the host app. Use a single `GlideSpeechInput` per conversation. Recognition requires US English on-device dictation. Call `hear` again after each turn. Use onset for cancellation and partial updates for captions. Only a final transcript may submit a goal. Calling `stop()` invalidates the active recognition.
+
+During playback run `listenForInterruption(phrase:interrupt:)` in a separate task on that input. Cancel it when playback ends. Stop playback on interruption and wait for speaker echo to drain before listening for a new command. Skip monitoring if the reply itself contains the wake phrase. `GlideWakePhrase` also works with other transcript sources. For custom capture, use `SpeechOnset` with PCM buffers or `SpeechEnvelope` with floating-point samples on one serial audio stream.
+
+`GlideVisionInput` builds Responses content from text and an optional JPEG (up to 2 MiB). Capture, verify, and authorize the window in your host. Keep the resulting data URL out of logs. The package does not transmit the image or provide a credential.
