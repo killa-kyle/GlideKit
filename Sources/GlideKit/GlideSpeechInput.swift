@@ -8,6 +8,7 @@ public struct GlideSpeechError: LocalizedError {
 
 /// A single cancellable, on-device recognition session. Only the returned text is final.
 @MainActor public final class GlideSpeechInput {
+    public nonisolated let interruption = GlideInterruption()
     public init() {}
     private let audioDevice = VoiceAudioDevice()
     private var recognition: SFSpeechRecognitionTask?
@@ -74,10 +75,12 @@ public struct GlideSpeechError: LocalizedError {
             }
         }
         onsetTime = nil
+        let barrier = interruption
         let detector = SpeechOnset()
         let inspect: @Sendable (AVAudioPCMBuffer) -> Void = { [weak self] buffer in
             guard continuous else {return}
             let started = detector.detect(buffer)
+            if started {barrier.interrupt()}
             guard started || detector.publishLevel else {return}
             let reading = detector.level
             Task { @MainActor in

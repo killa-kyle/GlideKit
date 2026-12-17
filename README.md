@@ -4,7 +4,7 @@ A Swift library for connecting a planner to a desktop driver on macOS 15 or late
 
 ## Install
 
-In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.6.0.
+In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.7.0.
 
 ## Start a planning turn
 
@@ -78,3 +78,18 @@ After input, call `invalidate(after:)` and `requireCapture(after:window:)` with 
 Create a `GlideDecisionChannel(id: turn.id)` for each pending engine turn. Feed it a decoded `GlideDecisionChannel.Batch` from your provider adapter, or use `receive(.begin)`, `receive(.delta, append: fragment)` and `receive(.ready, command: decision)` for ordered local callbacks. Send `.cancelled` while receiving on interruption. Only ready returns a proposal. Authenticate and validate the provider's final message before emitting ready. Each channel tracks progress bytes without retaining partial text.
 
 A batch is atomic. A stale ID, skipped number or event after cancellation rejects the batch. The channel accepts one decision per turn, which can contain multiple actions. The host still calls `GlideEngineSession.admit(_:for:)`, checks permissions and the current scene, executes, and reports the outcome. See [the implementation](Sources/GlideKit/GlideDecisionChannel.swift) for the Codable envelope.
+
+### Acting on observations
+
+For session-based host calls, request `includeState`. Each item in `versions` corresponds to a target. Pass its `id` back as `observationID` on the next action for that target. The driver checks the current window and controls before dispatch. On a stale receipt, read again and reconsider the goal. Never blindly repeat a partial batch. Visual actions continue to use `pictureID` separately.
+
+```swift
+func act(on version: GlideObservation, app: String, actions: String) -> GlideRequest {
+    .init(targets: [.init(app: app, actions: actions, observationID: version.id)],
+          includeState: true)
+}
+```
+
+For a custom driver, use a session-local `GlideObservationClock` and a stable opaque UUID per native target. Compare successive versions with content, layout and pixel evidence. A repaint classification requires separate visual verification. An optional `GlideCaret` from the same focused window supplies an outside-caret digest for comparing a blink without altering captured images. Compare only when the caret, field, source window and dimensions still match.
+
+For continuous speech, take a ticket from `GlideSpeechInput.interruption` before starting work. Check it before input. Use `ticket.post` only around a short synchronous native event post. Never put blocking calls, callbacks into the barrier or suspension points inside the lock. Release any held keys or buttons on cancellation.

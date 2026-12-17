@@ -36,6 +36,7 @@ public struct GlideWindowCapture: Sendable {
     public let windowID: CGWindowID
     public let bounds: CGRect
     public let jpeg: Data
+    public let outsideCaretDigest: Data?
     public let captured: ContinuousClock.Instant
 
     public static func isCurrent(_ window: SCWindow) -> Bool {
@@ -52,7 +53,7 @@ public struct GlideWindowCapture: Sendable {
         return matches.count == 1 && matches.first?[kCGWindowNumber as String] as? CGWindowID == window.windowID
     }
 
-    @MainActor public static func capture(_ window: SCWindow) async throws -> Self {
+    @MainActor public static func capture(_ window: SCWindow, caret:GlideCaret? = nil) async throws -> Self {
         try Task.checkCancellation()
         guard CGPreflightScreenCaptureAccess() else { throw Failure.permissionRequired }
         let bounds = window.frame
@@ -70,6 +71,6 @@ public struct GlideWindowCapture: Sendable {
         guard isCurrent(window) else { throw Failure.changedWindow }
         guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor:0.8]),
               jpeg.count <= 2_000_000 else { throw Failure.invalidImage }
-        return Self(windowID: window.windowID, bounds: bounds, jpeg: jpeg, captured: captured)
+        return Self(windowID: window.windowID, bounds: bounds, jpeg: jpeg, outsideCaretDigest:caret?.fingerprint(image,in:bounds), captured: captured)
     }
 }
