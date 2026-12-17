@@ -4,7 +4,7 @@ A Swift library for connecting a planner to a desktop driver on macOS 15 or late
 
 ## Install
 
-In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.2.0.
+In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.3.0.
 
 ## Start a planning turn
 
@@ -42,3 +42,19 @@ Add microphone and speech recognition usage descriptions to the host app. Use a 
 During playback run `listenForInterruption(phrase:interrupt:)` in a separate task on that input. Cancel it when playback ends. Stop playback on interruption and wait for speaker echo to drain before listening for a new command. Skip monitoring if the reply itself contains the wake phrase. `GlideWakePhrase` also works with other transcript sources. For custom capture, use `SpeechOnset` with PCM buffers or `SpeechEnvelope` with floating-point samples on one serial audio stream.
 
 `GlideVisionInput` builds Responses content from text and an optional JPEG (up to 2 MiB). Capture, verify, and authorize the window in your host. Keep the resulting data URL out of logs. The package does not transmit the image or provide a credential.
+
+## Capture one authorized window
+
+```swift
+import GlideKit
+import ScreenCaptureKit
+
+@MainActor
+func observe(_ approved: SCWindow) async throws -> GlideWindowCapture {
+    try await GlideWindowCapture.capture(approved)
+}
+```
+
+The host selects a window and obtains Screen Recording access. The capture checks the visible window ID, process and bounds before and after the screenshot. It rejects overlapping same-frame candidates from the same app. It returns a cursor-free JPEG with a longest edge of at most 1280 pixels. Pass its `jpeg` to `GlideVisionInput` after review.
+
+Use `GlideAccessibility.attribute(_:_:)`, `bounds(of:)` and `focusedWindow(in:among:)` with Accessibility permission to inspect the approved target. A window can change documents without changing its ID. Recheck document identity and approval before sharing or applying input.

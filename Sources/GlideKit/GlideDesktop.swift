@@ -1,0 +1,75 @@
+import AppKit
+import ScreenCaptureKit
+
+/// Read-only Accessibility helpers. The host chooses the app and eligible windows.
+public enum GlideAccessibility {
+    public static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
+        return value
+    }
+
+    public static func focusedWindow(in app: AXUIElement, among windows: [AXUIElement]) -> AXUIElement? {
+        for key in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            if let raw = attribute(app, key), let match = windows.first(where: { CFEqual($0, raw) }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    public static func bounds(of element: AXUIElement) -> CGRect? {
+        guard let pos = attribute(element, kAXPositionAttribute),
+              let size = attribute(element, kAXSizeAttribute),
+              CFGetTypeID(pos) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero, extent = CGSize.zero
+        guard AXValueGetValue(pos as! AXValue, .cgPoint, &point),
+              AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
+        return CGRect(origin: point, size: extent)
+    }
+}
+
+/// Single-window capture only. The host owns consent and checks document identity.
+public struct GlideWindowCapture: Sendable {
+    public enum Failure: Error { case permissionRequired, changedWindow, invalidImage }
+
+    public let windowID: CGWindowID
+    public let bounds: CGRect
+    public let jpeg: Data
+    public let captured: ContinuousClock.Instant
+
+    public static func isCurrent(_ window: SCWindow) -> Bool {
+        guard window.windowLayer == 0, window.isOnScreen,
+              let pid = window.owningApplication?.processID,
+              let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0)
+                as? [[String:Any]] else { return false }
+        let matches = rows.filter { row in
+            guard row[kCGWindowOwnerPID as String] as? pid_t == pid,
+                  row[kCGWindowLayer as String] as? Int == 0,
+                  let rect = row[kCGWindowBounds as String] as? NSDictionary else { return false }
+            return CGRect(dictionaryRepresentation: rect) == window.frame
+        }
+        return matches.count == 1 && matches.first?[kCGWindowNumber as String] as? CGWindowID == window.windowID
+    }
+
+    @MainActor public static func capture(_ window: SCWindow) async throws -> Self {
+        try Task.checkCancellation()
+        guard CGPreflightScreenCaptureAccess() else { throw Failure.permissionRequired }
+        let bounds = window.frame
+        guard bounds.width > 1, bounds.height > 1, isCurrent(window) else { throw Failure.changedWindow }
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let config = SCStreamConfiguration()
+        config.showsCursor = false
+        config.ignoreShadowsSingleWindow = true
+        let scale = min(CGFloat(filter.pointPixelScale), 1280 / max(bounds.width, bounds.height))
+        config.width = max(1, Int(bounds.width * scale))
+        config.height = max(1, Int(bounds.height * scale))
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        let captured = ContinuousClock.now
+        try Task.checkCancellation()
+        guard isCurrent(window) else { throw Failure.changedWindow }
+        guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor:0.8]),
+              jpeg.count <= 2_000_000 else { throw Failure.invalidImage }
+        return Self(windowID: window.windowID, bounds: bounds, jpeg: jpeg, captured: captured)
+    }
+}
