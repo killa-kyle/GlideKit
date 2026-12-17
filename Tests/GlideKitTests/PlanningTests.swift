@@ -120,6 +120,13 @@ final class ContinuationTests: XCTestCase {
         }
     }
 
+    func testNavigationNeverCarriesUnobservedInput() {
+        for op in [GlideDecision.Operation.open, .inspect] {
+            let mixed = GlideDecision(operation:op,app:"Editor",window:"Draft",actions:["press return"])
+            XCTAssertEqual(GlideDesktopPrompt.groundedDecision(mixed),GlideDecision(operation:op,app:"Editor",window:"Draft"))
+        }
+    }
+
     func testInvalidTailDoesNotAdmitPrefix() throws {
         var session = GlideEngineSession(goal:"Draft")
         var clock = GlideObservationClock()

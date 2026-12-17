@@ -116,3 +116,14 @@ func act(on version: GlideObservation, app: String, actions: String) -> GlideReq
 For a custom driver, use a session-local `GlideObservationClock` and a stable opaque UUID per native target. Compare successive versions with content, layout and pixel evidence. A repaint classification requires separate visual verification. An optional `GlideCaret` from the same focused window supplies an outside-caret digest for comparing a blink without altering captured images. Compare only when the caret, field, source window and dimensions still match.
 
 For continuous speech, take a ticket from `GlideSpeechInput.interruption` before starting work. Check it before input. Use `ticket.post` only around a short synchronous native event post. Never put blocking calls, callbacks into the barrier or suspension points inside the lock. Release any held keys or buttons on cancellation.
+
+### Continue an ordered plan
+
+Use `GlideDesktopPrompt.planInstructions` and `planSchema` together for drivers that support checkpoints. A plan can contain 36 actions. Each native batch still has at most 12. The original schema and `admit` keep their 12-action limit.
+
+1. Authorize the target and validate the entire plan. Call `session.admitPlan(plan, for: turn, from: observation)` and execute only the returned batch. The source is a stamp from your session's `GlideObservationClock`.
+2. Report the exact completed count. Read the window again, using the same clock and stable target ID. Submit this new observation to create the next turn.
+3. If `remainingActionCount` is positive, call `session.admitNext(for: nextTurn, from: fresh, verifiedProgress: verified)`. The host checks focus, expected changes, layout, interruption and permission. A returned decision is already admitted. Revalidate just before dispatch. If the call returns nil, discard any local plan and use the current turn for fresh inference.
+4. On lost focus, a stale view or revoked consent, call `discardContinuation()`. On stop or uncertain delivery call `stop()`. Never reconstruct a tail from generated text.
+
+This queue is local to one session. Serialize access to the session and avoid copying it into competing tasks. Each batch consumes one turn from the 15-turn budget.
