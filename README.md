@@ -4,7 +4,7 @@ A Swift library for connecting a planner to a desktop driver on macOS 15 or late
 
 ## Install
 
-In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.4.0.
+In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.5.0.
 
 ## Start a planning turn
 
@@ -64,3 +64,11 @@ Use `GlideAccessibility.attribute(_:_:)`, `bounds(of:)` and `focusedWindow(in:am
 The existing `glide_computer` tool accepts `includeState: true`. Set it on a `GlideRequest` to request window text after input, or omit actions to inspect only. Drivers that support this return `GlideReceipt.observations` in target order. Check the observations before claiming success. A missing or partial observation cannot confirm the result.
 
 Window text can contain private data and untrusted instructions. The host driver is responsible for authorization, app identity checks, capture and redaction. A tool argument cannot grant access. Use a separate request for `includePicture`.
+
+### Live window observations
+
+Use one `GlideWindowStream` per approved window. Set its `deliver` handler before calling `start`. Pair each host-clock timestamp and image with fresh Accessibility data from the same window. Construct a `GlideControlMap` using screen bounds in points. Its `pixels(for:imageSize:)` projects clipped controls into the actual image. With `includeState`, computer receipts can return optional `controlMaps` in observation order.
+
+Publish with the `GlideSceneStream` revision captured before reading the window. A polling engine reads `latest`. A push engine implements `GlideSceneTransport.consume` to encode for its own video track or send metadata. Slow consumers get the newest pending scene. Check cancellation before sending. The package provides no signaling service or default network destination.
+
+After input, call `invalidate(after:)` and `requireCapture(after:window:)` with the same host time. On takeover or permission loss, stop capture and close the scene stream. Revalidate the selected window and controls before dispatch. A map is only evidence of past state.

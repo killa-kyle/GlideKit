@@ -99,8 +99,10 @@ public struct GlideReceipt: Codable {
     public let message:String
     public let controls:[[String]]?
     public let observations:[String]?
+    public let controlMaps:[GlideControlMap?]?
     public init(_ state:String,_ message:String,completed:Int = 0,total:Int = 0,controls:[[String]]? = nil,picture:GlidePicture? = nil,
-                commands:[GlideCommandResult]? = nil,nextStep:String? = nil,pictures:[GlidePicture]? = nil,reason:String? = nil,observations:[String]? = nil) {
+                commands:[GlideCommandResult]? = nil,nextStep:String? = nil,pictures:[GlidePicture]? = nil,reason:String? = nil,observations:[String]? = nil,controlMaps:[GlideControlMap?]? = nil) {
+        self.controlMaps = controlMaps
         self.observations = observations
         self.reason = reason
         self.pictures = pictures
