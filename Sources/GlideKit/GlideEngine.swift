@@ -4,6 +4,8 @@ import Foundation
 /// review, execution and receipts. Sequence numbers never come from the model.
 public struct GlideDecision: Codable, Equatable {
     public static let actionLimit = 12
+    /// Opt-in planner capacity. Native dispatch stays bounded by actionLimit.
+    public static let planLimit = actionLimit * 3
     public enum Operation: String, Codable { case inspect, open, act, done, blocked }
     public let operation: Operation
     public let app: String
@@ -46,6 +48,15 @@ public struct GlideEngineSession {
     private var admitted: GlideDecision?
     private var previousInput: [String]?
     private var finished = false
+
+    private struct Continuation {
+        let source: GlideObservation
+        let remaining: GlideDecision
+        let number: UInt64
+    }
+    private var continuation: Continuation?
+    public var remainingActionCount: Int { continuation?.remaining.actions.count ?? 0 }
+    public mutating func discardContinuation() { continuation = nil }
 
     public init(goal: String) { self.goal = goal }
 
@@ -92,7 +103,45 @@ public struct GlideEngineSession {
             guard decision.actions.isEmpty, !decision.message.isEmpty else { throw Failure.invalid }
         }
         guard sequence.admit(turn.number) else { throw Failure.stale }
+        continuation = nil
         admitted = decision
+    }
+
+    /// The caller must validate every action in the plan before dispatching any.
+    /// Execute only the returned slice. Normal admission discards a queued tail.
+    public mutating func admitPlan(_ plan: GlideDecision, for turn: Turn,
+                                   from source: GlideObservation) throws -> GlideDecision {
+        guard plan.operation == .act, source.overlay == nil,
+              plan.actions.count <= GlideDecision.planLimit,
+              plan.actions.allSatisfy({ !$0.isEmpty && $0.count <= 500 }) else { throw Failure.invalid }
+        func slice(_ actions: ArraySlice<String>) -> GlideDecision {
+            GlideDecision(operation:.act, app:plan.app, window:plan.window,
+                          actions:Array(actions), message:plan.message)
+        }
+        let batch = slice(plan.actions.prefix(GlideDecision.actionLimit))
+        let tail = plan.actions.dropFirst(batch.actions.count)
+        try admit(batch, for:turn)
+        if !tail.isEmpty {
+            continuation = Continuation(source:source, remaining:slice(tail), number:turn.number)
+        }
+        return batch
+    }
+
+    /// Advance once, after reporting the preceding slice and submitting a new
+    /// observation. The driver verifies progress, focus, layout and permissions.
+    /// A failed checkpoint retires the tail and leaves the turn open for replanning.
+    public mutating func admitNext(for turn: Turn, from fresh: GlideObservation,
+                                   verifiedProgress: Bool) throws -> GlideDecision? {
+        guard !finished, pending == turn, admitted == nil else { throw Failure.stale }
+        guard let queued = continuation else { return nil }
+        continuation = nil
+        guard verifiedProgress, let last = receipts.last,
+              last.number == queued.number, last.number + 1 == turn.number,
+              last.completed == last.decision.actions.count,
+              fresh.session == queued.source.session, fresh.target == queued.source.target,
+              fresh.sequence > queued.source.sequence, fresh.id != queued.source.id,
+              fresh.overlay == nil else { return nil }
+        return try admitPlan(queued.remaining, for:turn, from:fresh)
     }
 
     /// Consume a decision once, including a failed or stale execution.
@@ -115,6 +164,7 @@ public struct GlideEngineSession {
         if issued && decision.operation == .act {
             previousInput = [decision.app, decision.window] + decision.actions
         }
+        if completed != decision.actions.count { continuation = nil }
         let summary = String(result.prefix(900))
         receipts.append(Receipt(number:turn.number, decision:decision, completed:completed, issued:issued, result:summary))
         let progress = completed.map { count in
@@ -129,6 +179,7 @@ public struct GlideEngineSession {
     }
 
     public mutating func stop() {
+        continuation = nil
         pending = nil
         admitted = nil
         finished = true

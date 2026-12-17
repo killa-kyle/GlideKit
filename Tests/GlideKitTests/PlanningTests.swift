@@ -67,3 +67,68 @@ final class PlanningTests: XCTestCase {
         XCTAssertTrue(prompt.contains("control 2 center (30,25)"))
     }
 }
+
+final class ContinuationTests: XCTestCase {
+    private let actions = (0..<29).map { "click item \($0)" }
+    func testExactlyOnceAcrossThreeObservations() throws {
+        var session = GlideEngineSession(goal:"Process selected items")
+        var clock = GlideObservationClock()
+        let target = UUID()
+        var turn = try session.submit(observation:"Ready")
+        var batch = try session.admitPlan(.init(operation:.act,app:"Editor",actions:actions),
+            for:turn,from:clock.observe(target:target))
+        var delivered = [String]()
+        for size in [12,12,5] {
+            XCTAssertEqual(batch.actions.count,size)
+            delivered += batch.actions
+            XCTAssertThrowsError(try session.admitNext(for:turn,from:clock.observe(target:target),verifiedProgress:true))
+            try session.report("confirmed",for:turn,completedActions:size)
+            let old = turn
+            turn = try session.submit(observation:"updated")
+            XCTAssertThrowsError(try session.admitNext(for:old,from:clock.observe(target:target),verifiedProgress:true))
+            let next = try session.admitNext(for:turn,from:clock.observe(target:target),verifiedProgress:true)
+            if let next {batch = next} else {XCTAssertEqual(size,5)}
+        }
+        XCTAssertEqual(delivered,actions)
+        XCTAssertEqual(session.remainingActionCount,0)
+        XCTAssertEqual(session.receipts.map(\.number),[0,1,2])
+    }
+
+    func testFenceFailuresRetireUnsentActions() throws {
+        for reason in ["partial","unknown","same","session","window","sheet","progress","cancel","discard"] {
+            var session = GlideEngineSession(goal:"Process selected items")
+            var clock = GlideObservationClock(), other = GlideObservationClock()
+            let target = UUID()
+            let source = clock.observe(target:target)
+            let turn = try session.submit(observation:"Ready")
+            _ = try session.admitPlan(.init(operation:.act,app:"Editor",actions:actions),for:turn,from:source)
+            if reason == "unknown" {try session.report("unknown",for:turn,issued:true)}
+            else {try session.report("checkpoint",for:turn,completedActions:reason == "partial" ? 6 : 12)}
+            let next = try session.submit(observation:"new")
+            var fresh = clock.observe(target:reason == "window" ? UUID() : target,overlay:reason == "sheet" ? .sheet:nil)
+            if reason == "same" {fresh = source}
+            if reason == "session" {fresh = other.observe(target:target)}
+            if reason == "discard" {session.discardContinuation()}
+            if reason == "cancel" {
+                session.stop()
+                XCTAssertThrowsError(try session.admitNext(for:next,from:fresh,verifiedProgress:true))
+            } else {
+                XCTAssertNil(try session.admitNext(for:next,from:fresh,verifiedProgress:reason != "progress"),reason)
+                XCTAssertNil(try session.admitNext(for:next,from:clock.observe(target:target),verifiedProgress:true))
+            }
+            XCTAssertEqual(session.remainingActionCount,0)
+        }
+    }
+
+    func testInvalidTailDoesNotAdmitPrefix() throws {
+        var session = GlideEngineSession(goal:"Draft")
+        var clock = GlideObservationClock()
+        let source = clock.observe(target:UUID())
+        let turn = try session.submit(observation:"ready")
+        for invalid in [actions + [""], actions + actions] {
+            XCTAssertThrowsError(try session.admitPlan(.init(operation:.act,app:"Editor",actions:invalid),for:turn,from:source))
+        }
+        try session.admit(.init(operation:.inspect,app:"Editor"),for:turn)
+        XCTAssertEqual(session.remainingActionCount,0)
+    }
+}
