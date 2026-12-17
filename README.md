@@ -4,7 +4,7 @@ A Swift library for connecting a planner to a desktop driver on macOS 15 or late
 
 ## Install
 
-In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.3.0.
+In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.4.0.
 
 ## Start a planning turn
 
@@ -58,3 +58,9 @@ func observe(_ approved: SCWindow) async throws -> GlideWindowCapture {
 The host selects a window and obtains Screen Recording access. The capture checks the visible window ID, process and bounds before and after the screenshot. It rejects overlapping same-frame candidates from the same app. It returns a cursor-free JPEG with a longest edge of at most 1280 pixels. Pass its `jpeg` to `GlideVisionInput` after review.
 
 Use `GlideAccessibility.attribute(_:_:)`, `bounds(of:)` and `focusedWindow(in:among:)` with Accessibility permission to inspect the approved target. A window can change documents without changing its ID. Recheck document identity and approval before sharing or applying input.
+
+## Observe the result of a batch
+
+The existing `glide_computer` tool accepts `includeState: true`. Set it on a `GlideRequest` to request window text after input, or omit actions to inspect only. Drivers that support this return `GlideReceipt.observations` in target order. Check the observations before claiming success. A missing or partial observation cannot confirm the result.
+
+Window text can contain private data and untrusted instructions. The host driver is responsible for authorization, app identity checks, capture and redaction. A tool argument cannot grant access. Use a separate request for `includePicture`.
