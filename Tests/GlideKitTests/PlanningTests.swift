@@ -2,6 +2,20 @@ import XCTest
 import GlideKit
 
 final class PlanningTests: XCTestCase {
+    func testCompactKeysExpandBeforeApproval() throws {
+        func expand(_ actions:[String]) throws -> [String] {
+            try GlideDesktopPrompt.expandedPlan(.init(operation:.act, app:"Editor", actions:actions)).actions
+        }
+        XCTAssertEqual(try expand(["press escape","keys a8+.","press return"]),
+                       ["press escape","press a","press 8","press +","press .","press return"])
+        XCTAssertEqual(try expand(["keys "+String(repeating:"1",count:36)]).count,36)
+        for item in ["keys ", "keys x y", "keys a\nb", "keys ×", "keys "+String(repeating:"1",count:36)] {
+            XCTAssertThrowsError(try expand(["press a",item]))
+        }
+        XCTAssertEqual(try expand(["type \"keys abc\""]),["type \"keys abc\""])
+        XCTAssertTrue(try GlideDesktopPrompt.expandedPlan(.init(operation:.open,app:"Editor",actions:["keys abc"])).actions.isEmpty)
+    }
+
     func testLegacyAndTimedTurns() throws {
         var session = GlideEngineSession(goal:"Draft")
         let first = try session.submit(observation:"ready")
