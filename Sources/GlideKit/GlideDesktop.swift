@@ -9,6 +9,39 @@ public enum GlideAccessibility {
         return value
     }
 
+    /// Read related attributes in a single AX round trip. Missing attributes
+    /// and AX errors fail the group so callers can use their normal slow path.
+    public static func attributes(_ element: AXUIElement, _ keys: [String]) -> [AnyObject]? {
+        var raw: CFArray?
+        guard !keys.isEmpty,
+              AXUIElementCopyMultipleAttributeValues(element,keys as CFArray,
+                  .stopOnError,&raw) == .success, let raw,
+              CFArrayGetCount(raw) == keys.count else {return nil}
+        let values = raw as [AnyObject]
+        for value in values where CFGetTypeID(value) == AXValueGetTypeID() {
+            if AXValueGetType(value as! AXValue) == .axError {return nil}
+        }
+        return values
+    }
+
+    /// Fast path for an already focused, single standard document. The host
+    /// still checks overlays and cancellation immediately before posting.
+    public static func matchesKeyboardTarget(app:AXUIElement,window:AXUIElement,
+                                             title:String,bounds:CGRect) -> Bool {
+        guard let root = attributes(app,[kAXWindowsAttribute,kAXFocusedWindowAttribute]),
+              let windows = root[0] as? [AXUIElement], windows.count == 1,
+              CFEqual(windows[0],window), CFEqual(root[1],window),
+              let info = attributes(window,[kAXSubroleAttribute,kAXTitleAttribute,
+                   kAXMinimizedAttribute,kAXPositionAttribute,kAXSizeAttribute]),
+              info[0] as? String == kAXStandardWindowSubrole, info[1] as? String == title,
+              info[2] as? Bool == false, CFGetTypeID(info[3]) == AXValueGetTypeID(),
+              CFGetTypeID(info[4]) == AXValueGetTypeID() else {return false}
+        var origin = CGPoint.zero, size = CGSize.zero
+        return AXValueGetValue(info[3] as! AXValue,.cgPoint,&origin) &&
+               AXValueGetValue(info[4] as! AXValue,.cgSize,&size) &&
+               CGRect(origin:origin,size:size) == bounds
+    }
+
     public static func focusedWindow(in app: AXUIElement, among windows: [AXUIElement]) -> AXUIElement? {
         for key in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
             if let raw = attribute(app, key), let match = windows.first(where: { CFEqual($0, raw) }) {
