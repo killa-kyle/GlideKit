@@ -139,3 +139,29 @@ public struct GlideScene: Sendable {
 
     deinit { worker?.cancel() }
 }
+
+/// A screen update during execution. Unlike a planning frame it has no
+/// dispatch token. Consumers can correlate pixels with the timeline by ID.
+public struct GlideExecutionPreview:Sendable {
+    public let id:UUID
+    public let image:CGImage
+    public let timing:GlideDeliveryTimeline.Frame
+}
+
+extension GlideDeliveryTimeline {
+    /// Convert a host-clock presentation timestamp to the timeline clock.
+    /// Use one boundary per input lease. Never cache pixels in the ledger.
+    public func preview(_ image:CGImage,presented:CMTime,after boundary:CMTime) -> GlideExecutionPreview? {
+        let now = ContinuousClock.now
+        let host = CMClockGetTime(CMClockGetHostTimeClock())
+        guard boundary.isNumeric, presented.isNumeric, presented > boundary,
+              presented <= host else {return nil}
+        let age = CMTimeSubtract(host,presented).seconds
+        guard age.isFinite, age >= 0, age <= 0.25 else {return nil}
+        let captured = now.advanced(by:.seconds(-age))
+        let frame = timing(at:captured,preview:true)
+        let id = UUID()
+        recordPreview(id,frame)
+        return GlideExecutionPreview(id:id,image:image,timing:frame)
+    }
+}

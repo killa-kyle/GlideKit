@@ -6,13 +6,19 @@ import Foundation
         public let captured: ContinuousClock.Instant
         public let issuedBeforeCapture: Int
         public let issuedSinceCapture: Int
+        /// Outstanding commands when this frame was published.
         public let pending: Int
+        public let pendingAtCapture: Int
+        /// Preview frames are evidence of work in progress, never an inspection.
+        public let isPreview: Bool
         public var prompt:String {
-            "input_receipts_before_frame=\(issuedBeforeCapture) after_frame=\(issuedSinceCapture) pending=\(pending). Delivery may precede repaint. Never replay uncertain input."
+            "input_receipts_before_frame=\(issuedBeforeCapture) after_frame=\(issuedSinceCapture) pending=\(pending) pending_at_capture=\(pendingAtCapture). Delivery may precede repaint. Never replay uncertain input."
         }
     }
 
     private var pending = Set<UUID>()
+    private var readyTimes = [ContinuousClock.Instant]()
+    private var terminalTimes = [ContinuousClock.Instant]()
     private var issued = [ContinuousClock.Instant]()
     public enum Inspection: String,Sendable {
         case started, succeeded
@@ -60,20 +66,38 @@ import Foundation
     }
     public func record(_ event:GlideExecutionRuntime.Event) {
         switch event {
-        case .ready(let id): pending.insert(id)
+        case .ready(let id):
+            if pending.insert(id).inserted {readyTimes.append(.now)}
         case .result(let receipt):
-            if pending.remove(receipt.id) != nil && receipt.inputIssued {issued.append(.now)}
+            if pending.remove(receipt.id) != nil {
+                let time = ContinuousClock.now
+                terminalTimes.append(time)
+                if receipt.inputIssued {issued.append(time)}
+            }
         }
         emit(.delivery(event))
     }
 
     public func frame(at captured:ContinuousClock.Instant) -> Frame {
-        var low = 0, high = issued.count
-        while low < high {
-            let mid = low + (high - low) / 2
-            if issued[mid] <= captured {low = mid + 1} else {high = mid}
+        timing(at:captured,preview:false)
+    }
+
+    func timing(at captured:ContinuousClock.Instant,preview:Bool) -> Frame {
+        func count(_ events:[ContinuousClock.Instant]) -> Int {
+            var low = 0, high = events.count
+            while low < high {
+                let mid = low + (high - low) / 2
+                if events[mid] <= captured {low = mid + 1} else {high = mid}
+            }
+            return low
         }
-        return Frame(captured:captured,issuedBeforeCapture:low,issuedSinceCapture:issued.count-low,pending:pending.count)
+        let before = count(issued)
+        return Frame(captured:captured,issuedBeforeCapture:before,issuedSinceCapture:issued.count-before,
+                     pending:pending.count,pendingAtCapture:count(readyTimes)-count(terminalTimes),isPreview:preview)
+    }
+
+    func recordPreview(_ id:UUID,_ timing:Frame) {
+        emit(.observation(id,timing))
     }
 }
 

@@ -394,3 +394,19 @@ insertion. Empty lines and literal backslashes are preserved. A legacy
 `type` string containing an ambiguous backslash followed by n or r is
 rejected before input. Use a one-element lines object for a literal
 containing that sequence. Older nested line arrays remain decodable.
+
+### Watching a window during execution
+
+Use the same `GlideDeliveryTimeline` for command receipts and presentation
+timestamps. Record the host clock when an input lease starts. In the window
+stream's delivery callback, after checking the approved scope, pass the
+image, its original presentation time and that boundary to
+`timeline.preview(_:presented:after:)`. A returned preview has an ID matching
+its observation event and pixels the host can consume locally. The timeline
+does not retain the pixels. It rejects frames at or before the boundary,
+future timestamps and frames over 250 ms old.
+
+`pendingAtCapture` describes outstanding commands when the image was acquired.
+`pending` counts them at publication. These counts may differ when encoding or
+transport overlaps execution. A preview has no command authority. Keep it
+separate from the post-input observation that binds accessibility controls.

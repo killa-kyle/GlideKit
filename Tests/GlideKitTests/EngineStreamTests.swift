@@ -416,3 +416,22 @@ extension EngineStreamTests {
         XCTAssertThrowsError(try stream.publish(2,captured:.now))
     }
 }
+
+extension EngineStreamTests {
+    @MainActor func testDelayedFrameSeparatesPendingAtCaptureFromPublication() async throws {
+        let timeline = GlideDeliveryTimeline()
+        let batch = GlideCommandBatch(count:2)
+        for id in batch.ids {timeline.record(.ready(id))}
+        let capture = ContinuousClock.now
+        try await Task.sleep(for:.milliseconds(1))
+        try batch.finish(batch.ids[0],status:.succeeded,issued:true,start:.now,elapsed:.zero)
+        batch.skipRemaining()
+        for result in batch.results() {timeline.record(.result(result))}
+        let frame = timeline.frame(at:capture)
+        XCTAssertEqual(frame.pendingAtCapture,2)
+        XCTAssertEqual(frame.pending,0)
+        XCTAssertEqual(frame.issuedSinceCapture,1)
+        XCTAssertFalse(frame.isPreview)
+        XCTAssertEqual(timeline.frame(at:.now).pendingAtCapture,0)
+    }
+}
