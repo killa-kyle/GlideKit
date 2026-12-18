@@ -178,10 +178,19 @@ public actor GlideContinuousLoop {
 
     /// Opt-in routing contract. A missing continuation is an explicit decision.
     public static var plannedLaunchSchema: [String:Any] {
-        var result = launchSchema
+        withLaunchIntent(launchSchema)
+    }
+
+    /// Apply the same handoff rules when the engine changes apps later.
+    public static var plannedCommandSchema: [String:Any] {
+        withLaunchIntent(typedSchema)
+    }
+
+    private static func withLaunchIntent(_ schema: [String:Any]) -> [String:Any] {
+        var result = schema
         var fields = result["properties"] as? [String:Any] ?? [:]
         fields["actionMode"] = ["type":"string","enum":["sequence","write","observe"],
-            "description":"Select sequence for known keys including arithmetic, write for a known blank-document literal, observe only when no safe input is known yet. Consider only the first destination."] as [String:Any]
+            "description":"Select sequence for known keys including arithmetic, write for a known blank-document literal, observe only when no safe input is known yet. Consider only the current destination. For operations other than open use observe and notOpen."] as [String:Any]
         fields["observeReason"] = ["type":"string","enum":["none","needsView","noInput","notOpen"]]
         result["properties"] = fields
         result["required"] = fields.keys.sorted()
@@ -191,6 +200,11 @@ public actor GlideContinuousLoop {
     public static let plannedLaunchInstructions = """
     Commit to the first predictable action before considering later destinations. sequence requires a nonempty afterOpen of keys and press steps. write requires exactly one write. Both require operation open and observeReason none. For read-only or launch-only requests use observe with noInput, for an unknown layout or missing value use needsView, for inspect or blocked use notOpen. Observation requires an empty afterOpen. A future step needing a result does not defer the current sequence.
     \(launchInstructions)
+    """
+
+    public static let plannedCommandInstructions = """
+    On every app switch decide the initial input now. For open, choose actionMode sequence for predictable keys and press steps, write for one known literal, both with observeReason none. If the destination requires inspection before input, use observe and needsView. Use observe and noInput for a launch-only goal. On all other operations use observe and notOpen, leave afterOpen empty and put any current actions in actions.
+    \(typedInstructions)
     """
 
     public struct LaunchIntent: Decodable {

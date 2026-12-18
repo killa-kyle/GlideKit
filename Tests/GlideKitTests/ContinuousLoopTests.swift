@@ -8,6 +8,11 @@ final class ContinuousLoopTests: XCTestCase {
         XCTAssertEqual(fields.keys.sorted(), schema["required"] as? [String])
         XCTAssertNotNil(fields["actionMode"])
         XCTAssertNotNil(fields["observeReason"])
+        let later = try XCTUnwrap(GlideContinuousLoop.plannedCommandSchema["properties"] as? [String:Any])
+        XCTAssertNotNil(later["actions"])
+        XCTAssertNil(fields["actions"])
+        XCTAssertNotNil(later["actionMode"])
+        XCTAssertNotNil(later["observeReason"])
         func accepted(_ mode:String, _ reason:String, _ kinds:[String], _ op:GlideDecision.Operation = .open) throws -> Bool {
             let data = try JSONSerialization.data(withJSONObject:[
                 "actionMode":mode, "observeReason":reason, "windowTarget":"focused", "onVerifiedWrite":"",
