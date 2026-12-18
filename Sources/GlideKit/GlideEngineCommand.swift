@@ -136,7 +136,7 @@ public struct GlideEngineCommand: Decodable {
         ]
         if declareChecks {
             fields["checks"] = ["type":"array","items":["type":"string"],"maxItems":12,
-                "description":"If the user requires separate source results from desktop input before a final draft, list one short unique label per result in execution order. Include the first. Exclude the draft itself. Otherwise []."] as [String:Any]
+                "description":"Use [] when reading existing content, including multiple facts or windows. Only list results that each require a separate input sequence to CHANGE source content before drafting. One unique label per sequence in order, including the first. Exclude the final write."] as [String:Any]
         }
         if declareOutcome {
             fields["aim"] = ["type":"string","enum":Outcome.allCases.map(\.rawValue),
