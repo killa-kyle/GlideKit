@@ -9,7 +9,7 @@ public struct GlideEngineCommand: Decodable {
 
     /// The first model turn describes the whole goal, independently of the
     /// first command. Subsequent observations cannot lower this requirement.
-    public enum Outcome: String, Decodable, CaseIterable {
+    public enum Outcome: String, Decodable, CaseIterable, Sendable {
         case observe = "readOnly", input = "desktopInput", draft = "blankDraft"
 
         public func allowsDone(in session:GlideEngineSession, observedWindow:Bool,

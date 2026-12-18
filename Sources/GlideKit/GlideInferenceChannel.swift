@@ -46,8 +46,11 @@ import CoreGraphics
     private func acceptsPreview(_ id:UUID,_ command:UUID) -> Bool {
         accepts(id) && current.authorized && current.dispatching == command && !awaitingSpeech
     }
-    private func accepts(_ id:UUID,_ frame:Stream.FrameID) -> Bool {
-        accepts(id) && current.accepts(frame)
+    // Release any provider waiting for a frame filtered out after a driver failure.
+    var onDiscard:((Stream.FrameID)->Void)?
+    func accepts(_ id:UUID,_ frame:Stream.FrameID) -> Bool {
+        guard accepts(id) && current.accepts(frame) else {onDiscard?(frame);return false}
+        return true
     }
     /// Provider-owned notes are isolated from command authority and from
     /// audio. Return the receipt to the sender on its own control lane.

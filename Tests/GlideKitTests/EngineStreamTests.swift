@@ -2,6 +2,46 @@ import XCTest
 @testable import GlideKit
 
 final class EngineStreamTests:XCTestCase {
+    @MainActor func testAgentSessionCorrectionWhileDispatching() async throws {
+        var results = [GlideCommandResult]()
+        var observations = [String]()
+        let session = try GlideAgentSession<String>(instruction:"initial") { input in
+            switch input {
+            case .delivery(_, .result(let result)): results.append(result)
+            case .observation(_,_,let sample,_): observations.append(sample)
+            default: break
+            }
+        }
+        defer {session.stop()}
+        let (frame,original) = try await session.deliver("source",captured:.now)
+        XCTAssertEqual(original,"source")
+        var gate:CheckedContinuation<Void,Never>?
+        let prior = Task { @MainActor in
+            try await session.execute(on:frame) {_,ticket in
+                await withCheckedContinuation {gate = $0}
+                try ticket.check()
+            }
+        }
+        while gate == nil {await Task.yield()}
+        _ = try await session.deliver("during execution",captured:.now)
+        try session.beginSpeech()
+        gate?.resume()
+        do {_ = try await prior.value;XCTFail("superseded input succeeded")} catch {}
+        try session.commitSpeech("correction")
+        let (replacement,_) = try await session.deliver("new source",captured:.now)
+        do {
+            try await session.execute(on:frame) {_,_ in XCTFail("stale frame ran")}
+            XCTFail("accepted stale frame")
+        } catch {}
+        let final = try await session.execute(on:replacement) {attempt,ticket in
+            try ticket.check()
+            attempt.markIssued()
+        }
+        XCTAssertTrue(final.inputIssued)
+        XCTAssertEqual(results.map { $0.inputIssued },[false,true])
+        XCTAssertEqual(observations,["source","during execution","new source"])
+    }
+
     typealias Stream = GlideEngineStream<Int,String>
     @MainActor func testFramesAndPacketsOverlapWithOrderedReceipts() async throws {
         let runtime = GlideExecutionRuntime()

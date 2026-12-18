@@ -2,11 +2,11 @@ import Foundation
 
 /// The engine chooses the next operation. The client owns observations,
 /// review, execution and receipts. Sequence numbers never come from the model.
-public struct GlideDecision: Codable, Equatable {
+public struct GlideDecision: Codable, Equatable, Sendable {
     public static let actionLimit = 12
     /// Opt-in planner capacity. Native dispatch stays bounded by actionLimit.
     public static let planLimit = actionLimit * 3
-    public enum Operation: String, Codable { case inspect, open, act, done, blocked }
+    public enum Operation: String, Codable, Sendable { case inspect, open, act, done, blocked }
     public let operation: Operation
     public let app: String
     public let window: String
@@ -24,7 +24,7 @@ public struct GlideDecision: Codable, Equatable {
 }
 
 public struct GlideEngineSession {
-    public struct Turn: Equatable {
+    public struct Turn: Equatable, Sendable {
         public let id: UUID
         public let number: UInt64
         public let observation: String
