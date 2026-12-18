@@ -57,6 +57,32 @@ public struct GlideEngineCommand: Decodable {
     public let summary: String
     public let window: String
 
+    public init(from decoder:Decoder) throws {
+        let fields = try decoder.container(keyedBy:CodingKeys.self)
+        command = try fields.decode(Kind.self,forKey:.command)
+        outcome = try fields.decodeIfPresent(Outcome.self,forKey:.outcome)
+        checks = try fields.decodeIfPresent([String].self,forKey:.checks)
+        destination = try fields.decode(String.self,forKey:.destination)
+        window = try fields.decode(String.self,forKey:.window)
+        summary = try fields.decode(String.self,forKey:.summary)
+        var items = try fields.nestedUnkeyedContainer(forKey:.steps)
+        var actions = [String]()
+        while !items.isAtEnd {
+            if let action = try? items.decode(String.self) {
+                actions.append(action)
+            } else {
+                let lines = try items.decode([String].self)
+                guard command == .act, (2...400).contains(lines.count),
+                      lines.allSatisfy({$0.rangeOfCharacter(from:.newlines) == nil})
+                else {throw GlideEngineSession.Failure.invalid}
+                let action = "type \"" + lines.joined(separator:"\n") + "\""
+                guard Self.multilineLiteral(action) != nil else {throw GlideEngineSession.Failure.invalid}
+                actions.append(action)
+            }
+        }
+        steps = actions
+    }
+
     public static func schema(initial: Bool) -> [String:Any] {
         makeSchema(initial:initial,declareOutcome:false,allowDone:!initial)
     }
@@ -76,11 +102,15 @@ public struct GlideEngineCommand: Decodable {
             return !initial || kind != .act
         }
         let seriesFormat = declareChecks ? " For openKeySeries use one distinct 'escape LITERAL return' per check in order, without '='. Use blankDraft and empty summary." : ""
+        let string = ["type":"string"]
+        let lines:[String:Any] = ["type":"array","items":string,"minItems":2,"maxItems":400,
+            "description":"One multiline text insertion. One literal string per line."]
+        let step:[String:Any] = initial ? string : ["anyOf":[string as [String:Any],lines]]
         var fields: [String:Any] = [
             "command":["type":"string","enum":kinds.map(\.rawValue)] as [String:Any],
             "destination":["type":"string","description":"Exact Mac app name, Current for explicit foreground, empty for done or blocked."],
-            "steps":["type":"array","items":["type":"string"],"maxItems":GlideDecision.planLimit,
-                     "description":"One raw literal for draftAndFinish or draft. Action strings for openKeysAndReturn, openKeys or act. Omit the final Return in openKeysAndReturn." + seriesFormat + " Otherwise empty."] as [String:Any],
+            "steps":["type":"array","items":step,"maxItems":GlideDecision.planLimit,
+                     "description":"One raw literal for draftAndFinish or draft. Action strings for openKeysAndReturn, openKeys or act. For act only, a nested array inserts multiple lines in one action. Omit the final Return in openKeysAndReturn." + seriesFormat + " Otherwise empty."] as [String:Any],
             "summary":["type":"string","description":"Required answer for draftAndFinish or done, obstacle for blocked, conditional answer for a final act write, otherwise empty."],
             "window":["type":"string","description":"Empty unless an exact title is supplied or observed. Never guess."]
         ]

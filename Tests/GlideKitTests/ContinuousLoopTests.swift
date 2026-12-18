@@ -2,6 +2,20 @@ import XCTest
 @testable import GlideKit
 
 final class ContinuousLoopTests: XCTestCase {
+    func testNestedLinesAreOneActStepOnly() throws {
+        func decode(_ lines:[String], command:String = "act") throws -> GlideEngineCommand {
+            let data = try JSONSerialization.data(withJSONObject:["command":command,"destination":"Editor",
+                "window":"","steps":["press command+a",lines] as [Any],"summary":""] as [String:Any])
+            return try JSONDecoder().decode(GlideEngineCommand.self,from:data)
+        }
+        XCTAssertEqual(try decode(["Title","","A\\name"]).decision(initial:false).actions,
+                       ["press command+a","type \"Title\n\nA\\name\""])
+        XCTAssertThrowsError(try decode(["a","b"],command:"openKeys"))
+        for bad in [[],["a"],["a\nb","c"],["a\"; press return","b"]] {
+            XCTAssertThrowsError(try decode(bad))
+        }
+    }
+
     func testLiteralLineFeedsStayInsideOneAction() throws {
         func decision(_ step:String) throws -> GlideDecision {
             let data = try JSONSerialization.data(withJSONObject:["aim":"blankDraft","checks":[],
