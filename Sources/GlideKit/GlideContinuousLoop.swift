@@ -7,7 +7,11 @@ public actor GlideContinuousLoop {
     public struct ProgressTimeout: Sendable {
         public let first: Duration
         public let idle: Duration
-        public init(first: Duration, idle: Duration) {
+        /// Optional fixed interval from the first nonempty delta to completion.
+        /// Unlike idle time, additional fragments cannot extend this interval.
+        public let generation: Duration?
+        public init(first: Duration, idle: Duration, generation: Duration? = nil) {
+            self.generation = generation
             self.first = first
             self.idle = idle
         }
@@ -17,6 +21,7 @@ public actor GlideContinuousLoop {
         let id = UUID()
         let limit: ContinuousClock.Instant
         private let progress: ProgressTimeout?
+        private var generationEnd: ContinuousClock.Instant?
         private(set) var next: ContinuousClock.Instant
 
         init(now: ContinuousClock.Instant, timeout: Duration, progress: ProgressTimeout?) {
@@ -27,7 +32,10 @@ public actor GlideContinuousLoop {
 
         mutating func receivedText(at now: ContinuousClock.Instant) {
             guard now < next, let progress else {return}
-            next = min(limit,now.advanced(by:progress.idle))
+            if generationEnd == nil, let interval = progress.generation {
+                generationEnd = now.advanced(by:interval)
+            }
+            next = min(limit,generationEnd ?? limit,now.advanced(by:progress.idle))
         }
     }
     private var deadline: Deadline?

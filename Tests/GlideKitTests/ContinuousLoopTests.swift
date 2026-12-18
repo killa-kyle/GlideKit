@@ -555,6 +555,13 @@ final class ContinuousLoopTests: XCTestCase {
         retry.receivedText(at:time(11))
         retry.receivedText(at:time(16))
         XCTAssertEqual(retry.next,time(18))
+        var opening = GlideContinuousLoop.Deadline(now:start,timeout:.seconds(18),
+            progress:.init(first:.seconds(12),idle:.seconds(6),generation:.seconds(6)))
+        opening.receivedText(at:time(1))
+        for t in 2...8 {
+            opening.receivedText(at:time(t))
+            XCTAssertEqual(opening.next,time(7))
+        }
         var standard = GlideContinuousLoop.Deadline(now:start,timeout:.seconds(40),progress:nil)
         standard.receivedText(at:time(1))
         XCTAssertEqual(standard.next,time(40))
