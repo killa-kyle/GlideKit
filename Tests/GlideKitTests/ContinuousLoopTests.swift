@@ -577,3 +577,25 @@ final class ContinuousLoopTests: XCTestCase {
         } catch GlideContinuousLoop.Failure.closed {}
     }
 }
+
+extension ContinuousLoopTests {
+    func testPreviewAcrossEverySplit() {
+        let prefix = #"{"checks":[{"destination":"wrong","command":"open"}],"command":"open","destination":"A\"B,}", "steps":["#
+        for split in prefix.indices {
+            var hint = GlideDestinationPreview()
+            let parts = [String(prefix[..<split]), String(prefix[split...]), prefix]
+            XCTAssertEqual(parts.compactMap { hint.append($0) }, [#"A"B,}"#])
+        }
+    }
+
+    func testPreviewSkipsIncompleteAndNonTargetCommands() {
+        for raw in [#"{"command":"open","destination":"Editor"#,
+                    #"{"command":"act","destination":"Editor"}"#,
+                    #"{"command":"blocked","destination":"Editor"}"#,
+                    #"{"command":"inspect","destination":"a/b"}"#,
+                    #"{"summary":"\"destination\":\"fake\"","command":"open"}"#] {
+            var hint = GlideDestinationPreview()
+            XCTAssertNil(hint.append(raw))
+        }
+    }
+}
