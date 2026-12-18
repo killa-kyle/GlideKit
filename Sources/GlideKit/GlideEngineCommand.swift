@@ -26,7 +26,29 @@ public struct GlideEngineCommand: Decodable {
 
     // Sort the goal declaration before command in the strict response schema.
     private enum CodingKeys:String,CodingKey {
-        case outcome = "aim", command, destination, steps, summary, window
+        case outcome = "aim", checks, command, destination, steps, summary, window
+    }
+    public let checks: [String]?
+
+    /// Ordered, model-declared source checks before a final write. A changed
+    /// view is evidence of progress, not proof of the answer's semantics.
+    public struct SourceChecks {
+        public private(set) var pending: [String]
+        private var consumed: UInt64?
+        public init(_ labels: [String] = []) throws {
+            let names = labels.map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }
+            guard names.count <= 12, Set(names.map { $0.lowercased() }).count == names.count,
+                  names.allSatisfy({ (1...80).contains($0.count) && $0.rangeOfCharacter(from:.newlines) == nil })
+            else {throw GlideEngineSession.Failure.invalid}
+            pending = names
+        }
+
+        public mutating func observe(_ delivery: GlideEngineSession.Delivery, changed: Bool) {
+            guard !pending.isEmpty, consumed.map({delivery.first > $0}) ?? true else {return}
+            consumed = delivery.last
+            guard changed, delivery.admitted > 0, delivery.completed == delivery.admitted else {return}
+            pending.removeFirst()
+        }
     }
     public let outcome: Outcome?
     public let command: Kind
@@ -39,12 +61,16 @@ public struct GlideEngineCommand: Decodable {
         makeSchema(initial:initial,declareOutcome:false,allowDone:!initial)
     }
 
-    public static func schema(initial:Bool, allowDone:Bool) -> [String:Any] {
-        makeSchema(initial:initial,declareOutcome:initial,allowDone:allowDone)
+    public static func schema(initial:Bool, allowDone:Bool, sourceChecks:Bool = false,
+                              pendingChecks:Bool = false) -> [String:Any] {
+        makeSchema(initial:initial,declareOutcome:initial,allowDone:allowDone,
+                   declareChecks:initial && sourceChecks,pendingChecks:pendingChecks)
     }
 
-    private static func makeSchema(initial:Bool,declareOutcome:Bool,allowDone:Bool) -> [String:Any] {
+    private static func makeSchema(initial:Bool,declareOutcome:Bool,allowDone:Bool,
+                                   declareChecks:Bool = false,pendingChecks:Bool = false) -> [String:Any] {
         let kinds = Kind.allCases.filter { kind in
+            if pendingChecks && [.draft,.draftAndFinish,.done].contains(kind) {return false}
             if kind == .done {return !initial && allowDone}
             return !initial || kind != .act
         }
@@ -56,6 +82,10 @@ public struct GlideEngineCommand: Decodable {
             "summary":["type":"string","description":"Required answer for draftAndFinish or done, obstacle for blocked, conditional answer for a final act write, otherwise empty."],
             "window":["type":"string","description":"Empty unless an exact title is supplied or observed. Never guess."]
         ]
+        if declareChecks {
+            fields["checks"] = ["type":"array","items":["type":"string"],"maxItems":12,
+                "description":"If the user requires separate source results from desktop input before a final draft, list one short unique label per result in execution order. Include the first. Exclude the draft itself. Otherwise []."] as [String:Any]
+        }
         if declareOutcome {
             fields["aim"] = ["type":"string","enum":Outcome.allCases.map(\.rawValue),
                 "description":"Choose for the FINAL requested desktop effect. blankDraft takes precedence over earlier actions. desktopInput for other interactions. readOnly for reading or launching alone."] as [String:Any]

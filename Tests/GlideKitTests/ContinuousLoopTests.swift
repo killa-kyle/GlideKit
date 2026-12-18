@@ -296,6 +296,10 @@ final class ContinuousLoopTests: XCTestCase {
         let last = try session.submit(observation:"after")
         let report = try XCTUnwrap(session.delivery(since:0))
         XCTAssertEqual(report.summary,"Input receipts #0-#1 batches=2 delivered=14/14 last=returnKey")
+        var checks = try GlideEngineCommand.SourceChecks(["first","second"])
+        checks.observe(report,changed:true)
+        checks.observe(report,changed:true)
+        XCTAssertEqual(checks.pending,["second"])
         XCTAssertTrue(try session.update(for:last,since:0).contains(report.summary))
         XCTAssertEqual(try session.delivery(since:1)?.completed,2)
         XCTAssertNil(try session.delivery(since:2))
@@ -305,7 +309,29 @@ final class ContinuousLoopTests: XCTestCase {
         let unknown = try XCTUnwrap(session.delivery(since:2))
         XCTAssertNil(unknown.completed)
         XCTAssertEqual(unknown.ending,.unknown)
+        checks.observe(unknown,changed:true)
+        XCTAssertEqual(checks.pending,["second"])
         XCTAssertFalse(unknown.summary.contains("private"))
+    }
+
+    func testPendingChecksRestrictCompletionAndRetireUnchangedReceipts() throws {
+        XCTAssertThrowsError(try GlideEngineCommand.SourceChecks(["A"," a "]))
+        var checks = try GlideEngineCommand.SourceChecks(["left","right"])
+        let first = GlideEngineSession.Delivery(first:1,last:2,batches:2,completed:2,admitted:2,ending:.press)
+        checks.observe(first,changed:false)
+        checks.observe(first,changed:true)
+        XCTAssertEqual(checks.pending.count,2)
+        for index:UInt64 in [3,4] {
+            let pending = !checks.pending.isEmpty
+            let schema = GlideEngineCommand.schema(initial:false,allowDone:true,pendingChecks:pending)
+            let fields = try XCTUnwrap(schema["properties"] as? [String:Any])
+            let command = try XCTUnwrap(fields["command"] as? [String:Any])
+            let choices = try XCTUnwrap(command["enum"] as? [String])
+            XCTAssertFalse(choices.contains("draftAndFinish") || choices.contains("draft") || choices.contains("done"))
+            XCTAssertTrue(choices.contains("blocked") && choices.contains("act"))
+            checks.observe(.init(first:index,last:index,batches:1,completed:1,admitted:1,ending:.click),changed:true)
+        }
+        XCTAssertTrue(checks.pending.isEmpty)
     }
 
     func testReportCursorIncludesEveryLocalReceipt() throws {
