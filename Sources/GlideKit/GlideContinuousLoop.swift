@@ -106,6 +106,10 @@ public actor GlideContinuousLoop {
         task.resume()
     }
 
+    /// Local identity of a pending upgrade, even before the peer acknowledges it.
+    /// Compare with idleConnection after a successful exchange to measure reuse.
+    public var preparedConnection:UUID? { preparedAt == nil ? nil : connectionID }
+
     /// A ping acknowledgement confirms the peer is reachable before the
     /// transcript commits. Do not delay a request to await this diagnostic.
     public func probePreparedConnection() async -> UUID? {
