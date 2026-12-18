@@ -126,9 +126,12 @@ final class PlanningTests: XCTestCase {
                 screenBounds:CGRect(x:70,y:120,width:20,height:10),window:window)
         }
         let prompt = GlideDesktopPrompt.window(app:"Editor",facts:"empty",
-            controls:[.init(number:1,label:"Hidden"),.init(number:2,label:"Draft",editable:true)],
+            controls:[.init(number:1,label:"Hidden"),.init(number:2,label:"Draft",editable:true),
+                      .init(number:3,label:"Below viewport")],
             map:GlideControlMap(size:window.size,controls:controls),unavailable:[1])
         XCTAssertFalse(prompt.contains("Hidden"))
+        XCTAssertFalse(prompt.contains("Below viewport"))
+        XCTAssertTrue(prompt.contains("Scroll or navigate"))
         XCTAssertFalse(prompt.contains("control 1 center"))
         XCTAssertTrue(prompt.contains("fill 2"))
         XCTAssertTrue(prompt.contains("control 2 center (30,25)"))

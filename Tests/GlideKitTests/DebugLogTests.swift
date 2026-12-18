@@ -2,6 +2,20 @@ import XCTest
 import GlideKit
 
 final class DebugLogTests: XCTestCase {
+    func testActivityIsOptInAndSeparateFromRawText() async {
+        await MainActor.run {
+            let log = GlideDebugLog()
+            log.enabled = true
+            log.describe("private task")
+            XCTAssertTrue(log.entries.isEmpty)
+            log.includesActivity = true
+            log.record(.started,activity:"private task")
+            XCTAssertEqual(log.entries.last?.activity,"private task")
+            XCTAssertFalse(log.entries.last!.text.contains("private task"))
+            log.clear()
+            XCTAssertTrue(log.entries.isEmpty)
+        }
+    }
     func testOptInRetentionAndClearing() async {
         await MainActor.run {
             let log = GlideDebugLog(capacity:2)

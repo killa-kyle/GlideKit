@@ -1,7 +1,8 @@
 import Foundation
 import Combine
 
-/// Optional local diagnostics. No prompt, field, image, or credential payloads.
+/// Raw diagnostics exclude prompts and field values. An optional activity
+/// caption can include user text and must stay separate from exported metrics.
 @MainActor public final class GlideDebugLog: ObservableObject {
     public enum Phase: String, Sendable {
         case observe, validate, select, input, execute, replan
@@ -26,6 +27,8 @@ import Combine
         case decision(Int, GlideDecision.Operation, Int, Duration)
         case queue(Int), continued(Int), fallback, refresh
         case rejected(GlideCommandContinuation.Rejection)
+        case activity
+        case commandResult(GlideCommandResult.Status,Bool)
         case targets(Int, Int)
         case ended(Int, Int, Bool)
 
@@ -36,6 +39,9 @@ import Combine
         public var line: String {
             switch self {
             case .started: return "Task started"
+            case .activity: return "Activity"
+            case .commandResult(let status,let issued):
+                return "Receipt  ·  "+status.rawValue+(issued ? "  ·  input issued" : "  ·  no input")
             case .launch(let mode,let reason): return "Launch  ·  "+mode.rawValue+"  ·  "+reason.rawValue
             case .memory(let revision): return "Task memory · revision \(revision)"
             case .request(let n): return "Request #\(n)"
@@ -65,23 +71,31 @@ import Combine
         public let id: UInt64
         public let event: Event
         public let text: String
+        public let activity:String?
     }
 
     public var enabled = false
+    public var includesActivity = false
     @Published public private(set) var entries: [Entry] = []
     private let capacity: Int
     private var serial: UInt64 = 0
     private var start = ContinuousClock.now
     public init(capacity: Int = 500) { self.capacity = max(1,capacity) }
 
-    public func record(_ event: Event) {
+    public func describe(_ caption:@autoclosure () -> String) {
+        guard enabled,includesActivity else {return}
+        record(.activity,activity:caption())
+    }
+
+    public func record(_ event: Event,activity:String? = nil) {
         guard enabled else {return}
         if case .started = event {start = .now}
         let time = start.duration(to:.now).components
         let prefix = String(format:"%7.3f",Double(time.seconds) + Double(time.attoseconds)/1e18)
         serial &+= 1
         if entries.count >= capacity {entries.removeFirst()}
-        entries.append(Entry(id:serial,event:event,text:prefix+"  "+event.line))
+        entries.append(Entry(id:serial,event:event,text:prefix+"  "+event.line,
+                             activity:includesActivity ? activity.map {String($0.prefix(600))} : nil))
     }
 
     public func clear() { entries.removeAll(); start = .now }

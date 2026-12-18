@@ -82,7 +82,9 @@ public enum GlideDesktopPrompt {
                               map: GlideControlMap? = nil, unavailable: Set<Int> = [],
                               readback: String = "", rejectedBatch: [String]? = nil,
                               editableFocus: Bool? = nil) -> String {
-        let available = controls.filter { !unavailable.contains($0.number) }
+        let visible = map.map {Set($0.controls.map(\.number))}
+        let candidates = controls.filter { $0.editable || visible?.contains($0.number) != false }
+        let available = candidates.filter { !unavailable.contains($0.number) }
         let actions = available.map { control in
             control.editable ? "fill \(control.number) (empty field: \(control.label))" : "click "+control.label
         }
@@ -92,6 +94,9 @@ public enum GlideDesktopPrompt {
             observation += editableFocus
                 ? "\nKeyboard focus: editable. Verify the intended field before typing."
                 : "\nKeyboard focus: no editable target. Before typing, focus the intended field with a shortcut or click. Include the focus action and predictable input together in act. Repeating inspect will not focus a field."
+        }
+        if candidates.count < controls.count {
+            observation += "\nSome controls have no visible bounds. Scroll or navigate for a new view before clicking them."
         }
         if !unavailable.isEmpty {
             observation += "\nPointer unavailable for covered controls. Only listed clicks are reachable. Use individual press actions for known keyboard equivalents in this focused window. Never click through an overlay."
