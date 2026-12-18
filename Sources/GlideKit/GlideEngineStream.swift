@@ -229,7 +229,7 @@ import CoreMedia
             } catch {
                 let receipts = packet.batch.results()
                 if !closed, ticket.isCurrent, !(error is CancellationError), !Task.isCancelled,
-                   GlideCommandBatch.recoveryPrefix(receipts,orderedIDs:packet.batch.ids) != nil {
+                   packet.batch.verifiedPartial || GlideCommandBatch.recoveryPrefix(receipts,orderedIDs:packet.batch.ids) != nil {
                     // Preserve the interruption ticket and provider session.
                     // Only a new capture can authorize a replacement packet.
                     generation = UUID()

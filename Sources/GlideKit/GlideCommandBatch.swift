@@ -6,6 +6,7 @@ import Foundation
 @MainActor public final class GlideCommandBatch {
     public enum Failure: Error {case outOfOrder}
     var claimed = false
+    private(set) var verifiedPartial = false
     var emit:((GlideCommandResult)->Void)?
     public let ids:[UUID]
     public let ready:ContinuousClock.Instant
@@ -42,7 +43,26 @@ import Foundation
         private(set) var started:ContinuousClock.Instant?
         fileprivate init(_ id:UUID,_ index:Int) {self.id = id; self.index = index}
         public func beginDispatch() {if started == nil {started = .now}}
-        public func markIssued() {issued = true}
+        private var directInput = false
+        private var nativeIDs = [UUID]()
+        private var nativeResults = [GlideCommandResult]()
+        public func markIssued() {issued = true;directInput = true}
+        func recordNative(_ event:GlideExecutionRuntime.Event) {
+            switch event {
+            case .ready(let id): nativeIDs.append(id)
+            case .result(let result):
+                nativeResults.append(result)
+                if result.inputIssued {issued = true}
+            }
+        }
+        // Parent delivery stays truthful even if a later child could not post.
+        // Only the complete ordered native ledger can disambiguate that failure.
+        fileprivate var verifiedPartial:Bool {
+            guard issued, !directInput,
+                  let prefix = GlideCommandBatch.recoveryPrefix(nativeResults,orderedIDs:nativeIDs)
+            else {return false}
+            return prefix > 0
+        }
     }
 
     /// Execute arbitrary host primitives in order, with no implicit actions or
@@ -65,7 +85,9 @@ import Foundation
             }
             do {try await dispatch(command,attempt)}
             catch {
-                try record(error is CancellationError || Task.isCancelled ? .interrupted : .failed)
+                let cancelled = error is CancellationError || Task.isCancelled
+                try record(cancelled ? .interrupted : .failed)
+                verifiedPartial = !cancelled && attempt.verifiedPartial
                 throw error
             }
             try record(.succeeded)

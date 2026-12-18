@@ -205,7 +205,7 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
     public func nativeReporter(for attempt:GlideCommandBatch.Attempt) -> @MainActor (GlideExecutionRuntime.Event)->Void {
         let submitted = revision
         return { [channel] event in
-            if case .result(let receipt) = event, receipt.inputIssued {attempt.markIssued()}
+            attempt.recordNative(event)
             channel.recordNative(event,parent:attempt.id,revision:submitted)
         }
     }

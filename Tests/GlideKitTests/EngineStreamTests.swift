@@ -38,6 +38,40 @@ final class EngineStreamTests:XCTestCase {
         XCTAssertThrowsError(try stale.submit(9) {_,_,_ in XCTFail("stale")})
     }
 
+    @MainActor func testPartialNativeFailureRequiresFreshFrameAndKnownDelivery() async throws {
+        enum Failure:Error {case fieldNotFocused}
+        for ambiguous in [false,true] {
+            var parentResult:GlideCommandResult?
+            let session = try GlideAgentSession<Int>(instruction:"navigate") { event in
+                if case .delivery(_, .result(let result)) = event {parentResult = result}
+            }
+            defer {session.stop()}
+            let frame = try session.observe(1,captured:.now)
+            let native = GlideExecutionRuntime()
+            let batch = GlideCommandBatch(count:3)
+            do {
+                try await session.execute(on:frame) {parent,ticket in
+                    try await native.execute([batch],ticket:ticket,onEvent:session.nativeReporter(for:parent)) { _ in
+                        try batch.finish(batch.ids[0],status:.succeeded,issued:true,start:.now,elapsed:.zero)
+                        try batch.finish(batch.ids[1],status:.failed,issued:ambiguous,start:.now,elapsed:.zero)
+                        throw Failure.fieldNotFocused
+                    }
+                }
+                XCTFail("Expected failure")
+            } catch Failure.fieldNotFocused {}
+            XCTAssertEqual(parentResult?.status,.failed)
+            XCTAssertEqual(parentResult?.inputIssued,true)
+            XCTAssertThrowsError(try session.begin(on:frame))
+            if ambiguous {
+                XCTAssertThrowsError(try session.observe(2,captured:.now))
+            } else {
+                let fresh = try session.observe(2,captured:.now)
+                let result = try await session.execute(on:fresh) {_,_ in }
+                XCTAssertEqual(result.status,.succeeded)
+            }
+        }
+    }
+
     @MainActor func testNativeReceiptsPrecedeParentAndSurviveSteering() async throws {
         var order = [String]()
         var revisions = Set<UUID>()
