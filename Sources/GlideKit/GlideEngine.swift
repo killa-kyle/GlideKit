@@ -27,6 +27,7 @@ public struct GlideEngineSession {
     public struct Turn: Equatable {
         public let id: UUID
         public let number: UInt64
+        public let observation: String
         public let prompt: String
         public let context: GlidePlanningContext?
     }
@@ -68,6 +69,14 @@ public struct GlideEngineSession {
             previousRequest: previousRequest, heldModifiers: heldModifiers)
     }
 
+    /// Report every local execution since the previous engine decision.
+    public func update(for turn: Turn, since receiptCount: Int) throws -> String {
+        guard awaiting(turn), (0...results.count).contains(receiptCount) else { throw Failure.stale }
+        let reports = results.dropFirst(receiptCount).joined(separator: "\n")
+        return "COMMAND RESULTS\n" + reports + "\nCURRENT OBSERVATION\n" +
+            (turn.context.map { $0.prompt + "\n" } ?? "") + turn.observation
+    }
+
     public mutating func submit(observation: String) throws -> Turn {
         try submit(observation: observation, context: nil)
     }
@@ -76,7 +85,7 @@ public struct GlideEngineSession {
         guard !finished, pending == nil else { throw Failure.stale }
         guard sequence.expected < 15 else { throw Failure.exhausted }
         let history = results.suffix(10).joined(separator: "\n")
-        let turn = Turn(id: UUID(), number: sequence.expected, prompt: """
+        let turn = Turn(id: UUID(), number: sequence.expected, observation: observation, prompt: """
         USER GOAL
         \(goal)
         COMMAND RESULTS (oldest first)

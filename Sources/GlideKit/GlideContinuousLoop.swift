@@ -1,57 +1,99 @@
 import Foundation
 
-/// An ordered continuation from a completed engine response. The host still
-/// observes and admits every decision. No partial stream event can run input.
-public struct GlideContinuousLoop {
+/// One Responses connection per goal. The caller supplies its authenticated
+/// request and session. No pending command queue or automatic replay.
+public actor GlideContinuousLoop {
+    public enum Failure: Error { case busy, closed, invalidEvent, rejected }
+    private var socket: URLSessionWebSocketTask?
+    private var previous: String?
+    private var active = false
+    private var stopped = false
+
     public init() {}
-    private var queue: [GlideDecision] = []
-    private var after: UUID?
-    public var remaining: Int { queue.count }
 
-    public mutating func discard() {
-        queue.removeAll()
-        after = nil
+    public func stop() {
+        stopped = true
+        reset()
     }
 
-    /// The first decision uses the usual admission path. Follow-ups never
-    /// include terminal claims. A fresh model turn verifies the outcome.
-    public mutating func enqueue(_ steps: [GlideDecision], after turn: GlideEngineSession.Turn) throws {
-        discard()
-        guard steps.count <= 4 else {throw GlideEngineSession.Failure.invalid}
-        let checked = try steps.map { step -> GlideDecision in
-            guard !step.app.isEmpty, step.app.count <= 120, step.window.count <= 300,
-                  step.message.isEmpty else {throw GlideEngineSession.Failure.invalid}
-            switch step.operation {
-            case .open, .inspect:
-                guard step.actions.isEmpty else {throw GlideEngineSession.Failure.invalid}
-            case .act:
-                guard !step.actions.isEmpty, step.actions.allSatisfy({(1...500).contains($0.count)}) else {
-                    throw GlideEngineSession.Failure.invalid
-                }
-            default: throw GlideEngineSession.Failure.invalid
-            }
-            return try GlideDesktopPrompt.expandedPlan(step)
+    private func reset() {
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+        previous = nil
+    }
+
+    deinit { socket?.cancel(with: .goingAway, reason: nil) }
+
+    /// Supply full input for a new connection and fresh observations plus
+    /// all receipts since the last response for a continuation.
+    public func exchange(session: URLSession, request: URLRequest, body: Data,
+                         incrementalInput: Data, timeout: Duration = .seconds(40),
+                         progress: (String) async throws -> Void) async throws -> Data {
+        guard !stopped else { throw Failure.closed }
+        guard !active else { throw Failure.busy }
+        try Task.checkCancellation()
+        active = true
+        defer { active = false }
+        let task = socket ?? session.webSocketTask(with: request)
+        if socket == nil {
+            socket = task
+            task.maximumMessageSize = 2_097_152
+            task.resume()
         }
-        queue = checked
-        after = turn.id
+        let deadline = Task {
+            try await Task.sleep(for: timeout)
+            task.cancel(with: .goingAway, reason: nil)
+        }
+        defer { deadline.cancel() }
+        do {
+            let message = try Self.create(body, previous: previous, input: incrementalInput)
+            return try await withTaskCancellationHandler {
+                try await task.send(.string(message))
+                while true {
+                    let data: Data
+                    switch try await task.receive() {
+                    case .string(let text): data = Data(text.utf8)
+                    case .data(let bytes): data = bytes
+                    @unknown default: throw Failure.invalidEvent
+                    }
+                    try Task.checkCancellation()
+                    guard !stopped, let event = try JSONSerialization.jsonObject(with: data) as? [String:Any],
+                          let type = event["type"] as? String else { throw Failure.invalidEvent }
+                    switch type {
+                    case "response.output_text.delta":
+                        guard let delta = event["delta"] as? String else { throw Failure.invalidEvent }
+                        try await progress(delta)
+                    case "response.completed":
+                        guard let response = event["response"] as? [String:Any],
+                              response["status"] as? String == "completed",
+                              let id = response["id"] as? String, !id.isEmpty else { throw Failure.invalidEvent }
+                        previous = id
+                        return data
+                    case "error", "response.failed", "response.incomplete", "response.refusal.done":
+                        throw Failure.rejected
+                    default: continue
+                    }
+                }
+            } onCancel: { task.cancel(with: .goingAway, reason: nil) }
+        } catch {
+            reset()
+            throw error
+        }
     }
 
-    /// Supply a fresh view after the preceding receipt. A mismatch invalidates
-    /// the entire tail and leaves the current turn available for inference.
-    public mutating func next(in session: GlideEngineSession, for turn: GlideEngineSession.Turn,
-                              app: String, window: String, observed: Bool) -> GlideDecision? {
-        guard let step = queue.first else {return nil}
-        guard observed, session.awaiting(turn), let receipt = session.receipts.last,
-              receipt.turnID == after, receipt.number + 1 == turn.number,
-              receipt.decision.app == app,
-              receipt.decision.window.isEmpty || receipt.decision.window == window,
-              receipt.decision.operation == .open || receipt.decision.operation == .inspect ||
-                (receipt.decision.operation == .act && receipt.completed == receipt.decision.actions.count),
-              step.operation != .act || (step.app == app && (step.window.isEmpty || step.window == window))
-        else {discard();return nil}
-        queue.removeFirst()
-        after = turn.id
-        return step
+    static func create(_ body: Data, previous: String?, input: Data) throws -> String {
+        guard var event = try JSONSerialization.jsonObject(with: body) as? [String:Any] else {
+            throw Failure.invalidEvent
+        }
+        event["type"] = "response.create"
+        event.removeValue(forKey: "stream")
+        event["previous_response_id"] = previous
+        if previous != nil {
+            guard let items = try JSONSerialization.jsonObject(with: input) as? [[String:Any]],
+                  !items.isEmpty else { throw Failure.invalidEvent }
+            event["input"] = items
+        }
+        return String(decoding: try JSONSerialization.data(withJSONObject: event), as: UTF8.self)
     }
 
     /// OAuth adapter for the common open → input pair. The base schema and

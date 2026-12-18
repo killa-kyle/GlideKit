@@ -1,51 +1,47 @@
 import XCTest
-import GlideKit
+@testable import GlideKit
 
 final class ContinuousLoopTests: XCTestCase {
-    func testProgressRequiresCorrelatedReceipts() throws {
-        var session = GlideEngineSession(goal:"Compare")
-        var loop = GlideContinuousLoop()
-        let first = try session.submit(observation:"")
-        try session.admit(.init(operation:.open,app:"A"),for:first)
-        try loop.enqueue([.init(operation:.act,app:"A",actions:["keys abc"]),
-                          .init(operation:.open,app:"B")],after:first)
-        try session.report("opened",for:first)
-        let next = try session.submit(observation:"A")
-        let command = try XCTUnwrap(loop.next(in:session,for:next,app:"A",window:"",observed:true))
-        XCTAssertEqual(command.actions,["press a","press b","press c"])
-        try session.admit(command,for:next)
-        try session.report("partial",for:next,completedActions:2)
-        let last = try session.submit(observation:"ab")
-        XCTAssertNil(loop.next(in:session,for:last,app:"A",window:"",observed:true))
-        XCTAssertEqual(loop.remaining,0)
-        try session.admit(.init(operation:.inspect,app:"A"),for:last)
-    }
-
-    func testDropStaleOrMismatchedInput() throws {
-        for variant in 0...4 {
-            var session = GlideEngineSession(goal:"Write")
-            var loop = GlideContinuousLoop()
-            let turn = try session.submit(observation:"")
-            try session.admit(.init(operation:.open,app:"Editor",window:"Draft"),for:turn)
-            try loop.enqueue([.init(operation:.act,app:"Editor",actions:["press a"])],after:turn)
-            try session.report("selected",for:turn)
-            let current = try session.submit(observation:"draft")
-            if variant == 4 {session.stop()}
-            XCTAssertNil(loop.next(in:session,for:variant == 3 ? turn : current,
-                                   app:variant == 0 ? "Other":"Editor",
-                                   window:variant == 1 ? "Other":"Draft",observed:variant != 2))
-            XCTAssertEqual(loop.remaining,0)
+    func testChainUsesNewInputOnlyAfterCompletion() throws {
+        let full = Data(#"{"input":[{"role":"user","content":"goal"}],"stream":true,"store":false}"#.utf8)
+        let next = Data(#"[{"role":"user","content":"receipt"}]"#.utf8)
+        for id in [nil,"response-1"] as [String?] {
+            let text = try GlideContinuousLoop.create(full,previous:id,input:next)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with:Data(text.utf8)) as? [String:Any])
+            XCTAssertEqual(object["type"] as? String,"response.create")
+            XCTAssertNil(object["stream"])
+            XCTAssertEqual(object["store"] as? Bool,false)
+            XCTAssertEqual(object["previous_response_id"] as? String,id)
+            let input = try XCTUnwrap(object["input"] as? [[String:String]])
+            XCTAssertEqual(input.first?["content"],id == nil ? "goal" : "receipt")
         }
+        XCTAssertThrowsError(try GlideContinuousLoop.create(full,previous:"r",input:Data("[]".utf8)))
     }
 
-    func testRejectQueuedCompletionAndInvalidTail() throws {
-        var session = GlideEngineSession(goal:"Read")
-        var loop = GlideContinuousLoop()
-        let turn = try session.submit(observation:"")
-        let action = GlideDecision(operation:.act,app:"App",actions:["press a"])
-        XCTAssertThrowsError(try loop.enqueue([action,.init(operation:.done,app:"App")],after:turn))
-        XCTAssertThrowsError(try loop.enqueue([action,.init(operation:.act,app:"App",actions:["keys a b"])],after:turn))
-        XCTAssertEqual(loop.remaining,0)
-        XCTAssertTrue(JSONSerialization.isValidJSONObject(GlideContinuousLoop.schema))
+    func testReportCursorIncludesEveryLocalReceipt() throws {
+        var session = GlideEngineSession(goal:"private goal")
+        for index in 0..<7 {
+            let turn = try session.submit(observation:"frame")
+            try session.admit(.init(operation:.inspect,app:"Current"),for:turn)
+            try session.report("report-\(index)",for:turn)
+            XCTAssertThrowsError(try session.update(for:turn,since:0))
+        }
+        let turn = try session.submit(observation:"fresh frame")
+        let update = try session.update(for:turn,since:1)
+        XCTAssertTrue(update.contains("fresh frame"))
+        XCTAssertFalse(update.contains("private goal"))
+        XCTAssertFalse(update.contains("report-0"))
+        for index in 1..<7 { XCTAssertTrue(update.contains("report-\(index)")) }
+        XCTAssertThrowsError(try session.update(for:turn,since:8))
+    }
+
+    func testStopIsTerminal() async throws {
+        let loop = GlideContinuousLoop()
+        await loop.stop()
+        do {
+            _ = try await loop.exchange(session:.shared,request:URLRequest(url:URL(string:"wss://invalid.invalid")!),
+                body:Data(),incrementalInput:Data()) { _ in }
+            XCTFail()
+        } catch GlideContinuousLoop.Failure.closed {}
     }
 }

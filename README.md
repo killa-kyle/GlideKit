@@ -119,11 +119,9 @@ For continuous speech, take a ticket from `GlideSpeechInput.interruption` before
 
 ### Continue across app switches
 
-Pair one `GlideContinuousLoop` with one `GlideEngineSession`. Your model can return the next few operations together. Each operation still runs through your normal review and execution path.
+Create one `GlideContinuousLoop` per goal. This replaces the 0.11 enqueue/next API. Supply a credentialed WSS request, an ephemeral URLSession that refuses redirects, a Responses JSON body with the full goal and observation, and a JSON array of incremental input items. Use `session.update(for:turn,since:receiptCount)` for the incremental text and include the current image when enabled.
 
-1. After a complete engine response, call `try loop.enqueue(steps, after: turn)` with up to four follow-ups. Use `GlideContinuousLoop.schema` and `instructions` alongside the planner prompt for the optional open-and-input format. Convert a nonempty `Response.afterOpen` on an open decision into a separate act step for the same app.
-2. Report the first decision and submit a fresh observation as usual. Call `loop.next(in: session, for: turn, app: name, window: title, observed: verified)`. Set `observed` only after checking the preceding outcome. Pass the new turn and actual app and window.
-3. If a decision is returned, validate it against the live controls and admit it through the session. If the queue is empty or stale, use inference on that turn. Discard the queue on interruption, failed validation, or a change of goal. Ask the model to verify completion from fresh evidence.
+Await `loop.exchange(session:request:body:incrementalInput:progress:)` directly. Only use deltas for display. Validate the completed response, advance the receipt cursor to the count at submission, then admit, execute and report through GlideEngineSession. The socket chains the next observation with the completed response ID. There is no follow-up queue. An overlapping send fails immediately. After a transport failure the next explicit exchange uses full context. Never replay uncertain input. Call `await loop.stop()` on cancellation or completion.
 
 ### Continue an ordered plan
 
