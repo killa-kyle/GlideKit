@@ -58,11 +58,11 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         /// The supplied closure must not issue input. Feedback contains the read
         /// ID and phase; its value stays with the caller, never a new frame.
         /// A correction, cancellation or committed generation retires late reads.
-        public func inspect<Value:Sendable>(id request:UUID = UUID(),timeout:Duration = .seconds(3),
+        public func inspect<Value:Sendable>(id request:UUID = UUID(),target:String? = nil,timeout:Duration = .seconds(3),
                                             _ read:@escaping @MainActor () async throws -> Value) async throws -> Value {
             try Task.checkCancellation()
             guard let owner = session, owner.channel.accepts(revision,frame) else {throw CancellationError()}
-            let result = try await owner.channel.inspect(id:request,revision:revision,timeout:timeout) { [self] in
+            let result = try await owner.channel.inspect(id:request,revision:revision,target:target,timeout:timeout) { [self] in
                 guard session === owner else {throw CancellationError()}
                 let value = try await read()
                 try Task.checkCancellation()

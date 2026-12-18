@@ -21,26 +21,28 @@ public final class GlideCommandScheduler {
         }
     }
 
-    private var inspection: (id: UUID, cancel: () -> Void)?
-    public var isInspecting: Bool { inspection != nil }
+    private var inspections: [String:(id: UUID, cancel: () -> Void)] = [:]
+    public var isInspecting: Bool { !inspections.isEmpty }
 
     /// Read-only work can overlap a command. Never reuse another caller's
     /// result, even when both requests appear to target the same window.
-    public func withInspection<T>(timeout: Duration = .seconds(3),
+    /// Distinct explicit targets may overlap. An unscoped read stays exclusive.
+    public func withInspection<T>(target: String? = nil, timeout: Duration = .seconds(3),
                                   _ read: @escaping @MainActor () async throws -> T) async throws -> T {
         try Task.checkCancellation()
-        guard inspection == nil else { throw InspectionError.pending }
+        let key = target ?? ""
+        guard inspections.isEmpty || (!key.isEmpty && inspections[""] == nil && inspections[key] == nil) else { throw InspectionError.pending }
         let id = UUID()
         let deadline = ContinuousClock.now.advanced(by: timeout)
         let task = Task { @MainActor in
             try await InspectionDeadline.run(until: deadline, read)
         }
-        inspection = (id, { task.cancel() })
-        defer { if inspection?.id == id { inspection = nil } }
+        inspections[key] = (id, { task.cancel() })
+        defer { if inspections[key]?.id == id { inspections[key] = nil } }
         return try await withTaskCancellationHandler {
             let result = await task.result
             try Task.checkCancellation()
-            guard inspection?.id == id else { throw CancellationError() }
+            guard inspections[key]?.id == id else { throw CancellationError() }
             guard ContinuousClock.now < deadline else { throw InspectionError.timeout }
             do { return try result.get() }
             catch is InspectionTimeout { throw InspectionError.timeout }
@@ -49,9 +51,9 @@ public final class GlideCommandScheduler {
 
     /// Invalidate an obsolete read without cancelling unrelated input.
     public func cancelInspection() {
-        let old = inspection
-        inspection = nil
-        old?.cancel()
+        let old = inspections
+        inspections.removeAll()
+        for job in old.values { job.cancel() }
     }
 
     private struct Waiter {

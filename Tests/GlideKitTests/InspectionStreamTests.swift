@@ -28,4 +28,20 @@ final class InspectionStreamTests:XCTestCase {
         XCTAssertEqual(items.last?["content"],"new observation")
         XCTAssertThrowsError(try batch.replying(with:payload))
     }
+
+    @MainActor func testOnlyDistinctScopedWindowsCanOverlap() async throws {
+        let scheduler = GlideCommandScheduler()
+        try await scheduler.withInspection(target:"first") {
+            try await scheduler.withInspection(target:"second") {
+                for scope in ["first","second",nil] {
+                    do {
+                        try await scheduler.withInspection(target:scope) { XCTFail("Conflicting inspection") }
+                        XCTFail("Expected pending inspection")
+                    } catch GlideCommandScheduler.InspectionError.pending {}
+                }
+            }
+            XCTAssertTrue(scheduler.isInspecting)
+        }
+        XCTAssertFalse(scheduler.isInspecting)
+    }
 }

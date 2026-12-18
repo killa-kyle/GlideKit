@@ -166,7 +166,7 @@ import CoreGraphics
 
     /// Run in a child task so decoding and input can continue during capture.
     /// Return detail to the caller without replacing a newer planning frame.
-    public func inspect<T:Sendable>(id:UUID,revision generation:UUID,timeout:Duration = .seconds(3),
+    public func inspect<T:Sendable>(id:UUID,revision generation:UUID,target:String? = nil,timeout:Duration = .seconds(3),
                                     _ read:@escaping @MainActor () async throws -> T) async throws -> T {
         try check(generation)
         guard !awaitingSpeech, pending[id] == nil, terminal.insert(id).inserted else {throw Failure.invalidPacket}
@@ -178,7 +178,7 @@ import CoreGraphics
             retireIfDrained(generation)
             for waiter in waiters {waiter.resume()}
         }
-        let result = try await runtime.inspect(id:id,timeline:timeline,timeout:timeout,onState:{ [output] state in
+        let result = try await runtime.inspect(id:id,timeline:timeline,target:target,timeout:timeout,onState:{ [output] state in
             output.yield(.inspection(generation,id,state))
         },validate:{ [self] in
             try check(generation)
