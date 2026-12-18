@@ -1,4 +1,5 @@
 import Foundation
+import CoreMedia
 
 /// Task-local causality. A receipt before capture does not prove the UI has repainted.
 @MainActor public final class GlideDeliveryTimeline {
@@ -138,15 +139,24 @@ import Foundation
     func accepts(_ frame:FrameID) -> Bool {frame.generation == generation}
     private var latest:FrameID?
     private var queue = ArraySlice<Packet>()
+    private var outstanding = Set<UUID>()
+    private(set) var dispatching:UUID?
+    private(set) var dispatchStart:CMTime?
+    var authorized:Bool {ticket.isCurrent}
     private var worker:Task<Void,Never>?
     public private(set) var closed = false
 
     /// Use a runtime dedicated to this connection. Interrupt cancels its active inspection and input.
-    public init(runtime:GlideExecutionRuntime, timeline:GlideDeliveryTimeline? = nil, send:@escaping @MainActor (Event)->Void,
+    public convenience init(runtime:GlideExecutionRuntime, timeline:GlideDeliveryTimeline? = nil, send:@escaping @MainActor (Event)->Void,
                 dispatch:@escaping Dispatch) {
+        self.init(runtime:runtime,ticket:runtime.streamTicket(),timeline:timeline,send:send,dispatch:dispatch)
+    }
+
+    init(runtime:GlideExecutionRuntime,ticket:GlideInterruption.Ticket,timeline:GlideDeliveryTimeline?,
+         send:@escaping @MainActor (Event)->Void,dispatch:@escaping Dispatch) {
         self.timeline = timeline ?? GlideDeliveryTimeline()
         self.runtime = runtime
-        self.ticket = runtime.streamTicket()
+        self.ticket = ticket
         self.send = send
         self.dispatch = dispatch
     }
@@ -180,6 +190,10 @@ import Foundation
     }
 
     private func emit(_ event:GlideExecutionRuntime.Event) {
+        switch event {
+        case .ready(let id): outstanding.insert(id)
+        case .result(let result): outstanding.remove(result.id)
+        }
         timeline.record(event)
         send(.command(event))
     }
@@ -203,10 +217,13 @@ import Foundation
                     // scheduler has sealed the skipped suffix, so a consumer
                     // reacting to the failure can already publish a new frame.
                     if case .result(let result) = event, result.status == .succeeded {emit(event)}
-                }) { [dispatch] ticket in
-                    try await packet.batch.perform(packet.commands,ticket:ticket) {command,attempt in
+                }) { [self] ticket in
+                    try await packet.batch.perform(packet.commands,ticket:ticket) { [self] command,attempt in
+                        self.dispatching = attempt.id
+                        self.dispatchStart = CMClockGetTime(CMClockGetHostTimeClock())
+                        defer {self.dispatching = nil; self.dispatchStart = nil}
                         attempt.beginDispatch()
-                        try await dispatch(packet.frame,command,attempt,ticket)
+                        try await self.dispatch(packet.frame,command,attempt,ticket)
                     }
                 }
             } catch {
@@ -227,6 +244,16 @@ import Foundation
             }
         }
         if closed {send(.stopped)}
+    }
+
+    /// Stop only if the named command is still outstanding. Do not mint
+    /// replacement authority if a voice or manual stop won the race.
+    func cancelPlan(containing command:UUID) -> GlideInterruption.Ticket? {
+        guard !closed, outstanding.contains(command),
+              let next = runtime.cancelPlan(ticket) else {return nil}
+        closed = true
+        if worker == nil {send(.stopped)}
+        return next
     }
 
     public func flush() async {await worker?.value}

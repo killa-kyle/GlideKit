@@ -410,3 +410,34 @@ future timestamps and frames over 250 ms old.
 `pending` counts them at publication. These counts may differ when encoding or
 transport overlaps execution. A preview has no command authority. Keep it
 separate from the post-input observation that binds accessibility controls.
+
+### Provider feedback during dispatch
+
+Use `channel.preview(image, presented: pts, after: leaseStart, revision: id)`
+for approved live video while a native command is running. Use the original
+host-clock presentation time and the revision captured when the feed began.
+The `inputs` stream emits `.preview(revision, commandID, sample)` only for
+the command still executing when the consumer reads the event. This is an
+additional enum case for hosts with exhaustive switches. It carries local
+pixels without a dispatch token. No network send happens implicitly.
+
+A provider may abandon a plan in response to the preview. Handle this on the
+provider receive task, independently of the native dispatch callback.
+
+```swift
+let replacement = try await channel.cancelExecution(
+    containing: commandID, revision: revision
+)
+// Acquire new pixels and accessibility state after cancellation returns.
+let (observation, captured) = try await captureApprovedWindow()
+let frame = try channel.observe(observation, captured: captured, revision: replacement)
+```
+
+The ID must still be outstanding. Cancellation interrupts the active plan,
+retires its dependent queue and waits for native cleanup. Read the individual
+receipts, including input already issued. The replacement keeps the provider
+connection and memory without synthesizing another user message. Discard
+old packets and drafts. A late cancellation cannot retire a newer revision
+or override a speech interruption. Do not await cancellation from inside
+dispatch, which must unwind first. For an unfinished generation that has
+not reached ready, continue to use the packet's cancelled update.

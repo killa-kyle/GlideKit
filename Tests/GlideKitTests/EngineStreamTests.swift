@@ -435,3 +435,58 @@ extension EngineStreamTests {
         XCTAssertEqual(timeline.frame(at:.now).pendingAtCapture,0)
     }
 }
+
+extension EngineStreamTests {
+    @MainActor func testProviderCancellationDrainsAndRejectsLateStops() async throws {
+        typealias Channel = GlideInferenceChannel<Int,String>
+        var started = [String]()
+        var oldTicket:GlideInterruption.Ticket?
+        let link = Channel(runtime:GlideExecutionRuntime()) { _,command,attempt,ticket in
+            try ticket.post {started.append(command);attempt.markIssued()}
+            if command == "active" {
+                oldTicket = ticket
+                try await Task.sleep(for:.seconds(5))
+            }
+        }
+        defer {link.stop()}
+        func packet(_ commands:[String]) -> Channel.Generation.Batch {
+            let id = UUID()
+            return .init(batch:0,updates:[.init(id:id,op:.begin),.init(id:id,op:.ready,command:commands)])
+        }
+        let revision = link.revision
+        let frame = try link.observe(1,captured:.now,revision:revision)
+        let ids = try link.receive(packet(["active","tail"]),for:frame,revision:revision)
+        let more = try link.receive(packet(["queued"]),for:frame,revision:revision)
+        while oldTicket == nil {await Task.yield()}
+        let fresh = try await link.cancelExecution(containing:ids[0],revision:revision)
+        XCTAssertThrowsError(try oldTicket?.check())
+        XCTAssertThrowsError(try link.observe(2,captured:frame.captured,revision:fresh))
+        XCTAssertThrowsError(try link.receive(packet(["obsolete"]),for:frame,revision:fresh))
+        let next = try link.observe(3,captured:.now,revision:fresh)
+        let replacement = try link.receive(packet(["new"]),for:next,revision:fresh)
+        do {
+            _ = try await link.cancelExecution(containing:ids[0],revision:fresh)
+            XCTFail("Retired command cancelled a replacement")
+        } catch Channel.Failure.invalidPacket {}
+        await link.flush()
+        link.stop()
+        var results = [GlideCommandResult]()
+        for await event in link.inputs {
+            if case .delivery(_, .result(let receipt)) = event {results.append(receipt)}
+        }
+        XCTAssertEqual(started,["active","new"])
+        XCTAssertEqual(results.map(\.id),ids+more+replacement)
+        XCTAssertEqual(results.map(\.status),[.interrupted,.skipped,.skipped,.succeeded])
+        XCTAssertEqual(results.map(\.inputIssued),[true,false,false,true])
+    }
+
+    func testProviderCancellationCannotResetSpeechBarrier() throws {
+        let barrier = GlideInterruption()
+        let stale = barrier.ticket()
+        barrier.interrupt()
+        XCTAssertNil(stale.supersede())
+        let replacement = try XCTUnwrap(barrier.ticket().supersede())
+        barrier.interrupt()
+        XCTAssertThrowsError(try replacement.post {XCTFail("Late provider post")})
+    }
+}

@@ -30,6 +30,12 @@ import Foundation
         if ticket.isCurrent {interrupt()}
     }
 
+    func cancelPlan(_ ticket:GlideInterruption.Ticket) -> GlideInterruption.Ticket? {
+        guard let next = ticket.supersede() else {return nil}
+        scheduler.cancelAll()
+        return next
+    }
+
     public func interrupt() {
         interruption.interrupt()
         scheduler.cancelAll()

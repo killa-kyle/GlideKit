@@ -1,4 +1,6 @@
 import Foundation
+import CoreMedia
+import CoreGraphics
 
 /// One provider connection across multiple steering revisions. Consume inputs
 /// in one task while decoding provider updates in another. The host authorizes
@@ -9,6 +11,8 @@ import Foundation
     public enum Failure:Error { case closed, staleRevision, invalidPacket, changedFrame }
     public enum Input:Sendable {
         case observation(UUID, Stream.FrameID, Observation, GlideDeliveryTimeline.Frame)
+        /// Revision, active command ID and pixels. No dispatchable frame ID.
+        case preview(UUID, UUID, GlideExecutionPreview)
         case audio(UUID, ContinuousClock.Instant, Data)
         case speechStarted(UUID, ContinuousClock.Instant)
         case instruction(UUID, ContinuousClock.Instant, String)
@@ -31,12 +35,17 @@ import Foundation
             case .audio(let id,_,_), .instruction(let id,_,_), .speechStarted(let id,_),
                  .speechCommitted(let id,_,_):
                 return await self?.accepts(id) == true
+            case .preview(let id,let command,_):
+                return await self?.acceptsPreview(id,command) == true
             case .observation(let id,let frame,_,_):
                 return await self?.accepts(id,frame) == true
             }
         }
     }
     private func accepts(_ id:UUID) -> Bool { !closed && revision == id && !current.closed }
+    private func acceptsPreview(_ id:UUID,_ command:UUID) -> Bool {
+        accepts(id) && current.authorized && current.dispatching == command && !awaitingSpeech
+    }
     private func accepts(_ id:UUID,_ frame:Stream.FrameID) -> Bool {
         accepts(id) && current.accepts(frame)
     }
@@ -81,9 +90,9 @@ import Foundation
         }
     }
 
-    private func connect() {
+    private func connect(ticket:GlideInterruption.Ticket? = nil) {
         let id = revision
-        current = Stream(runtime:runtime,timeline:timeline,send:{ [weak self,output] event in
+        current = Stream(runtime:runtime,ticket:ticket ?? runtime.streamTicket(),timeline:timeline,send:{ [weak self,output] event in
             switch event {
             case .observation(let frame):
                 output.yield(.observation(id,frame.id,frame.observation,frame.timing))
@@ -115,6 +124,32 @@ import Foundation
         try check(id)
         guard earliestFrame.map({captured >= $0}) ?? true else {throw Failure.changedFrame}
         return try current.publish(value,captured:captured)
+    }
+
+    /// Forward approved pixels while a command is active. Drop previews
+    /// that are no longer actionable by the time the consumer catches up.
+    @discardableResult public func preview(_ image:CGImage,presented:CMTime,after boundary:CMTime,
+                                           revision id:UUID) throws -> GlideExecutionPreview? {
+        try check(id)
+        guard !awaitingSpeech, current.authorized, let command = current.dispatching,
+              let started = current.dispatchStart, presented.isNumeric, presented > started,
+              let sample = timeline.preview(image,presented:presented,after:boundary),
+              acceptsPreview(id,command) else {return nil}
+        output.yield(.preview(id,command,sample))
+        return sample
+    }
+
+    /// Cancel a ready plan without inventing a new user instruction. A stale
+    /// receipt cannot stop later work. Drain the old dispatch before accepting
+    /// a replacement frame and preserve the original connection and memory.
+    public func cancelExecution(containing command:UUID,revision id:UUID) async throws -> UUID {
+        try check(id)
+        guard let prior = current, !awaitingSpeech, let next = prior.cancelPlan(containing:command) else {throw Failure.invalidPacket}
+        await prior.flush()
+        guard !closed, revision == id else {throw Failure.staleRevision}
+        try next.check()
+        try rotate(ticket:next)
+        return revision
     }
 
     /// Run in a child task so decoding and input can continue during capture.
@@ -149,7 +184,7 @@ import Foundation
 
     /// Immediately retire any prior input authority. Keep the provider's
     /// context and timeline, including results still arriving after barge-in.
-    private func rotate() throws {
+    private func rotate(ticket:GlideInterruption.Ticket? = nil) throws {
         guard !closed else {throw Failure.closed}
         current.interrupt()
         earliestFrame = .now
@@ -157,7 +192,7 @@ import Foundation
         pending.removeAll()
         terminal.removeAll()
         sequence = 0
-        connect()
+        connect(ticket:ticket)
     }
 
     @discardableResult public func steer(_ instruction:String) throws -> UUID {
