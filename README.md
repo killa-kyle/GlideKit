@@ -174,3 +174,13 @@ Use `cancelInspection()` when a target changes or `cancelAll()` when a session e
 For a new OAuth driver, send `GlideContinuousLoop.launchSchema` with `launchInstructions` before the first observation. Decode `Launch.decision()` and `TypedResponse` from the same completed response. Later turns use `typedSchema`, `typedInstructions` and the normal desktop plan rules. Decode a `GlideDecision` and `TypedResponse` on those turns. Validate the window selector before admitting either kind of decision.
 
 Only an admitted open may carry a continuation. Call `continuation(for:)`, observe the actual destination, then bind the continuation to its stamp. Report the open and submit the new observation. Claim the continuation once on that next turn. A claim returns a proposed plan. The host still validates the native focus and destination, enforces empty-editor checks for unnamed writes and checks interruption before posting. Discard a failed claim. Record the rejection category and replan from current evidence. Use `admitPlan` and `admitNext` for ordered plans spanning multiple batches.
+
+### Explicit launch intent
+
+For providers that accept structured output, Glide uses `plannedLaunchSchema` with `plannedLaunchInstructions` for the first turn, then `plannedCommandSchema` with `plannedCommandInstructions` and the desktop plan rules. The earlier schema pairs remain available. Decode `LaunchIntent` and `TypedResponse` from the same response as the decision. For an initial route or a later open, require `intent.accepts(decision, response: response)` before considering a continuation.
+
+* `sequence` carries predictable key steps. Escape may occur only at the start and Return only at the end. Observe the result before issuing another sequence.
+* `write` carries one literal. The host still verifies the destination and editor before writing.
+* `observe` carries no queued input. The reason distinguishes a request for no input, a missing observation, and a non-open operation.
+
+Clear the prior continuation and conditional reply before handling a new proposal. If the mode and steps disagree, discard the proposed input and use the normal observation path. Keep ordinary act commands separate from launch continuations. A matching intent does not authorize native events.
