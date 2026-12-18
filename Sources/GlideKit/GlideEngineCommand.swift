@@ -75,11 +75,12 @@ public struct GlideEngineCommand: Decodable {
             if kind == .done {return !initial && allowDone}
             return !initial || kind != .act
         }
+        let seriesFormat = declareChecks ? " For openKeySeries use one distinct 'escape LITERAL return' per check in order, without '='. Use blankDraft and empty summary." : ""
         var fields: [String:Any] = [
             "command":["type":"string","enum":kinds.map(\.rawValue)] as [String:Any],
             "destination":["type":"string","description":"Exact Mac app name, Current for explicit foreground, empty for done or blocked."],
             "steps":["type":"array","items":["type":"string"],"maxItems":GlideDecision.planLimit,
-                     "description":"One raw literal for draftAndFinish or draft. Action strings for openKeysAndReturn, openKeys or act. Omit the final Return in openKeysAndReturn. Otherwise empty."] as [String:Any],
+                     "description":"One raw literal for draftAndFinish or draft. Action strings for openKeysAndReturn, openKeys or act. Omit the final Return in openKeysAndReturn." + seriesFormat + " Otherwise empty."] as [String:Any],
             "summary":["type":"string","description":"Required answer for draftAndFinish or done, obstacle for blocked, conditional answer for a final act write, otherwise empty."],
             "window":["type":"string","description":"Empty unless an exact title is supplied or observed. Never guess."]
         ]
@@ -102,6 +103,34 @@ public struct GlideEngineCommand: Decodable {
     draftAndFinish: when the last task is writing a known line into a requested blank document, switch directly to the editor with steps containing the full text as one plain string and summary containing the requested final answer. Do this immediately once the source result is known. The client checks the blank destination first and releases summary only after exact readback. No separate open, inspect or done is needed. Use draft instead if more work remains. Never use either for submitting, saving or sending.
     open: launch or focus without input only if no input is requested or the next step depends on unseen information. Use a browser for websites. inspect: read a running app without activation. Do not repeat inspect to attempt input. Use the named destination even for reading. Current refers only to an explicit foreground request. blocked: give a concrete obstacle in summary.
     """
+
+    /// Payload-free feedback for a rejected first response. Hosts must check
+    /// that the same reviewed turn is still current and no command was admitted.
+    public enum RouteRejection: String, Error {
+        case malformed, declaration, series, command
+
+        public var correction: String {
+            let reason: String
+            switch self {
+            case .malformed: reason = "Return one complete command matching the response schema."
+            case .declaration: reason = "Declare aim and checks. Use unique nonempty check labels up to 80 characters, or [] for no checks."
+            case .series: reason = "Use one distinct escape LITERAL return per check with empty summary and at most 36 total presses. If unavailable, declare all checks and perform only the first."
+            case .command: reason = "Use the exact steps and summary format for the chosen command."
+            }
+            return "Initial command rejected before execution. No input issued. " + reason
+        }
+    }
+
+    /// Decode the full initial declaration before the host commits any state.
+    public static func initialRoute(_ data:Data) throws -> (command:Self, decision:GlideDecision, outcome:Outcome, checks:SourceChecks) {
+        guard let command = try? JSONDecoder().decode(Self.self,from:data) else {throw RouteRejection.malformed}
+        guard let outcome = command.outcome, let labels = command.checks,
+              let checks = try? SourceChecks(labels) else {throw RouteRejection.declaration}
+        guard let decision = try? command.decision(initial:true) else {
+            throw command.command == .openKeySeries ? RouteRejection.series : RouteRejection.command
+        }
+        return (command,decision,outcome,checks)
+    }
 
     // Only the explicit command chooses a final key. Never infer it from
     // the destination, goal, or a partially completed sequence.

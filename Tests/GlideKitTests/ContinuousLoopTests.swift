@@ -14,6 +14,28 @@ final class ContinuousLoopTests: XCTestCase {
         XCTAssertEqual(end(1100,continuous:false),.milliseconds(1300))
     }
 
+    func testInitialRouteRejectsIncompleteDeclarationsBeforeAdmission() throws {
+        typealias Command = GlideEngineCommand
+        func rejected(_ data:Data,_ reason:Command.RouteRejection) {
+            XCTAssertThrowsError(try Command.initialRoute(data)) {XCTAssertEqual($0 as? Command.RouteRejection,reason)}
+        }
+        rejected(Data("{".utf8),.malformed)
+        var fields:[String:Any] = ["aim":"blankDraft","command":"openKeySeries","summary":"",
+                                   "steps":["escape a return"],"destination":"Source","window":""]
+        func data() throws -> Data {try JSONSerialization.data(withJSONObject:fields)}
+        rejected(try data(),.declaration)
+        fields["checks"] = ["a","A"]
+        rejected(try data(),.declaration)
+        fields["checks"] = ["a","b"]
+        rejected(try data(),.series)
+        fields["steps"] = ["escape a return","escape b return"]
+        let accepted = try Command.initialRoute(data())
+        XCTAssertEqual(accepted.checks.pending,["a","b"])
+        XCTAssertEqual(accepted.decision.operation,.open)
+        fields["command"] = "open"
+        rejected(try data(),.command)
+    }
+
     @MainActor func testSeriesRequiresExplicitGroupsAndSeparateFreshReceipts() throws {
         func decode(_ steps:[String]) throws -> GlideEngineCommand {
             let data = try JSONSerialization.data(withJSONObject:["aim":"blankDraft","checks":["one","two"],
