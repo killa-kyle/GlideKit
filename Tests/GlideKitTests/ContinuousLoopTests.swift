@@ -2,6 +2,21 @@ import XCTest
 @testable import GlideKit
 
 final class ContinuousLoopTests: XCTestCase {
+    func testTerminalCorrectionCannotDispatchInput() throws {
+        func decode(_ op:String, _ text:String) throws -> GlideDecision {
+            let data = try JSONSerialization.data(withJSONObject:["operation":op,"message":text])
+            return try JSONDecoder().decode(GlideContinuousLoop.TerminalReply.self,from:data).decision()
+        }
+        XCTAssertThrowsError(try decode("act","press return"))
+        XCTAssertThrowsError(try decode("open","Editor"))
+        XCTAssertThrowsError(try decode("done","   "))
+        XCTAssertThrowsError(try decode("done",String(repeating:"x",count:1201)))
+        XCTAssertEqual(try decode("blocked","Missing evidence").operation,.blocked)
+        let reply = try decode("done"," Verified ")
+        XCTAssertEqual(reply.message,"Verified")
+        XCTAssertTrue(reply.actions.isEmpty)
+    }
+
     func testPlanningFrameIsFreshSingleUseAndBoundToOneObservation() {
         var clock = GlideObservationClock()
         let target = UUID(), stamp = clock.observe(target:target), time = ContinuousClock.now
