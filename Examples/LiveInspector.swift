@@ -19,7 +19,8 @@ import GlideKit
     }
 
     static func main() async throws {
-        let ids = Array(CommandLine.arguments.dropFirst())
+        let responses = CommandLine.arguments.dropFirst().first == "--responses"
+        let ids = Array(CommandLine.arguments.dropFirst(responses ? 2 : 1))
         guard !ids.isEmpty, Set(ids).count == ids.count else {throw Failure.missingScope}
         var apps = [String:NSRunningApplication]()
         for id in ids {
@@ -56,6 +57,7 @@ import GlideKit
         }
         defer {monitor.cancel()}
         var latest:Session.Submission?
+        var callID:String?
         let feed = try session.commandFeed(on:frame,decode:{ bytes in
             let read = try JSONDecoder().decode(Read.self,from:bytes)
             guard ids.contains(read.inspect) else {throw Failure.outsideScope}
@@ -70,11 +72,31 @@ import GlideKit
             emit(["command":attempt.id.uuidString,"bundle":bundle,"active":String(app.active),"version":version])
         },accepted:{ sequence,submission in
             latest = submission
-            emit(["ready":submission.id.uuidString,"sequence":String(sequence)])
+            var ready = ["ready":submission.id.uuidString,"sequence":String(sequence)]
+            if let callID {ready["call_id"] = callID}
+            emit(ready)
         })
         defer {feed.cancel()}
         // Keep stdin open across actions. Never block the channel reader
         // while waiting for the next provider record.
+        if responses {
+            var stream = GlideFunctionStream(allowing:["inspect"])
+            for try await line in FileHandle.standardInput.bytes.lines {
+                if let call = try stream.receive(Data(line.utf8)) {
+                    callID = call.id
+                    // Normalize a single object, including pretty-printed arguments.
+                    let object = try JSONSerialization.jsonObject(with:call.arguments)
+                    var record = try JSONSerialization.data(withJSONObject:object)
+                    record.append(10)
+                    try feed.append(record)
+                }
+                if stream.completed {break}
+            }
+            guard stream.completed else {throw GlideFunctionStream.Failure.closed}
+            try feed.finish()
+            _ = try await latest?.value()
+            return
+        }
         var chunk = Data()
         for try await byte in FileHandle.standardInput.bytes {
             chunk.append(byte)

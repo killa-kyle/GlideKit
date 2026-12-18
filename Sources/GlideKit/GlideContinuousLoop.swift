@@ -176,7 +176,11 @@ public actor GlideContinuousLoop {
     public func exchange(session: URLSession, request: URLRequest, body: Data,
                          incrementalInput: Data, timeout: Duration = .seconds(40),
                          progressTimeout: ProgressTimeout? = nil,
+                         functions: GlideFunctionStream? = nil,
+                         onCall: (@Sendable (GlideFunctionStream.Call) async throws -> Void)? = nil,
                          progress: (String) async throws -> Void) async throws -> Data {
+        guard (functions == nil) == (onCall == nil) else {throw Failure.invalidEvent}
+        var functions = functions
         guard !stopped else { throw Failure.closed }
         guard !active else { throw Failure.busy }
         lastRejection = nil
@@ -223,6 +227,16 @@ public actor GlideContinuousLoop {
                     guard ContinuousClock.now < next else {throw Failure.timedOut}
                     guard let event = try JSONSerialization.jsonObject(with: data) as? [String:Any],
                           let type = event["type"] as? String else { throw Failure.invalidEvent }
+                    if let onCall, type != "error", type != "response.failed",
+                       type != "response.incomplete", type != "response.refusal.done" {
+                        if let call = try functions?.receive(data) {
+                            deadline?.receivedText(at:.now)
+                            if let revised = deadline?.next, revised < next {arm(timing.id)}
+                            try await onCall(call)
+                            try Task.checkCancellation()
+                            guard !stopped else {throw Failure.closed}
+                        }
+                    }
                     switch type {
                     case "response.output_text.delta":
                         guard let delta = event["delta"] as? String else { throw Failure.invalidEvent }

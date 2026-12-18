@@ -616,3 +616,18 @@ the final receipt's command_id before reasoning over the result. Foreground
 changes can arrive between them. Sequence numbers start at zero. Close stdin
 when finished. The executable deliberately leaves provider selection and
 authentication to the caller.
+
+For Responses events, pass `--responses` before the bundle IDs and send one
+event body per line. Declare a function named `inspect` with the same
+sequence and inspect fields. Each completed function item produces a ready
+event with its call_id immediately. Continue sending events up to
+response.completed. Text and argument deltas cannot authorize execution.
+
+When using `GlideContinuousLoop.exchange`, pass
+`functions: GlideFunctionStream(allowing:["inspect"])` and an `onCall`
+callback to validate the arguments and submit each independent command.
+Return from the callback after admission so the next event can arrive.
+Keep the receipt ID with the call ID. Never replay previously submitted calls
+from the final response or after a disconnect. Use this mode only if each
+completed call is independently binding. Whole-decision providers retain
+their existing completion checks.
