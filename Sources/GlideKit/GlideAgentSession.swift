@@ -181,7 +181,14 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
             for await event in events {
                 guard let self else {return}
                 if case .observation(_,let frame,let sample,_) = event {
-                    if self.newestFrame == frame {self.deliveredFrame = frame}
+                    // The channel filter may have suspended before hopping to
+                    // this actor. Only forward the newest complete snapshot.
+                    guard !self.closed, self.newestFrame == frame,
+                          self.channel.accepts(self.revision,frame) else {
+                        self.awaiting.removeValue(forKey:frame)?.resume(throwing:Channel.Failure.changedFrame)
+                        continue
+                    }
+                    self.deliveredFrame = frame
                     self.awaiting.removeValue(forKey:frame)?.resume(returning:sample)
                 }
                 feedback(event)
@@ -202,6 +209,10 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         let frame = try channel.observe(value,captured:captured,revision:current)
         newestFrame = frame
         deliveredFrame = nil
+        // No older delivery can start a new decision. Existing commands
+        // retain their independent per-target admission checks.
+        for waiter in awaiting.values {waiter.resume(throwing:Channel.Failure.changedFrame)}
+        awaiting.removeAll()
         if let targets {
             let signatures = targets(value)
             var next:[String:(signature:String,since:ContinuousClock.Instant)] = [:]
@@ -213,7 +224,8 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         }
         // Snapshot the IDs. A callback can cancel, submit or start a replacement.
         // Never replay this observation to the replacement it just created.
-        for key in observers.keys where !closed && current == revision {
+        for key in observers.keys {
+            guard !closed, current == revision, newestFrame == frame else {break}
             observers[key]?(frame,value)
         }
         guard !closed, current == revision else {throw CancellationError()}
@@ -226,6 +238,8 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         try Task.checkCancellation()
         let id = revision
         let frame = try observe(value,captured:captured)
+        // A synchronous observer can itself publish a replacement.
+        guard newestFrame == frame else {throw Channel.Failure.changedFrame}
         let sample:Observation = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {awaiting[frame] = $0}
         } onCancel: { [weak self] in
@@ -233,7 +247,15 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         }
         try Task.checkCancellation()
         guard !closed, revision == id, channel.accepts(id,frame) else {throw CancellationError()}
+        try requireDelivered(frame)
         return (frame,sample)
+    }
+
+    /// Check again after preparation awaits and immediately before starting
+    /// inference. A queued replacement is sufficient to retire this snapshot.
+    public func requireDelivered(_ frame:Frame) throws {
+        try validateFeed(frame,revision:revision)
+        guard newestFrame == frame, deliveredFrame == frame else {throw Channel.Failure.changedFrame}
     }
 
     private func retireFrames() {

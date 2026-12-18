@@ -283,6 +283,13 @@ remains available for closure-only drivers. Create the session on the main actor
 closure that hands events to your provider adapter without blocking the actor.
 Use `deliver(_:captured:)` for the observation that starts inference and
 `observe(_:captured:)` for live updates while the provider works.
+Send self-contained observations. A newer publication supersedes queued
+snapshots before the provider callback, including while a delivery is
+waiting to resume. On `Channel.Failure.changedFrame`, recapture the current
+state. After an asynchronous preparation, call `try session.requireDelivered(frame)`
+immediately before starting inference. This checks local handoff only.
+Use the raw channel for an ordered stream of incremental patches.
+Receipts remain ordered and queued actions retain their target checks.
 
 ```swift
 @MainActor

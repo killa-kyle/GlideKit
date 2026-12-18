@@ -157,7 +157,11 @@ import GlideKit
             while true {
                 let remaining = names.filter {verified[$0] == nil}
                 let scope = "Only these unread applications are available for inspection: "+remaining.joined(separator:", ")
-                let (source,_) = try await session.deliver(snapshot(),captured:.now)
+                let source:Session.Frame
+                do {
+                    source = try await session.deliver(snapshot(),captured:.now).0
+                    try session.requireDelivered(source)
+                } catch Session.Channel.Failure.changedFrame {continue}
                 let facts = ([scope] + verified.keys.sorted().map { $0+" installed version "+(verified[$0] ?? "") }).joined(separator:"\n")
                 let complete = verified.count == ids.count
                 let turn = try planner.submit(observation:facts+(!requireAll || complete ? "" : "\nRequired evidence still missing. Inspect another requested app from the unread list."))
