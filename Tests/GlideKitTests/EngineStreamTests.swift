@@ -604,3 +604,30 @@ extension EngineStreamTests {
         XCTAssertThrowsError(try replacement.post {XCTFail("Late provider post")})
     }
 }
+
+extension EngineStreamTests {
+    @MainActor func testQuietWatchJoinsRecoveryBeforeReturning() async throws {
+        let watch = GlideInferenceWatch()
+        let (wake, signal) = AsyncStream<Void>.makeStream()
+        var recovered = false
+        try await watch.run(quietAfter:.milliseconds(1),refresh:{
+            signal.yield(())
+            try await Task.sleep(for:.milliseconds(10))
+            recovered = true
+        }) {
+            for await _ in wake {break}
+        }
+        XCTAssertTrue(recovered)
+    }
+
+    @MainActor func testQuietWatchRejectsCompletionAfterRecoveryError() async throws {
+        enum Recovery:Error {case lost}
+        let watch = GlideInferenceWatch()
+        do {
+            try await watch.run(quietAfter:.milliseconds(1),refresh:{throw Recovery.lost}) {
+                try? await Task.sleep(for:.seconds(1))
+            }
+            XCTFail("Accepted completion after failed recovery")
+        } catch Recovery.lost {}
+    }
+}
