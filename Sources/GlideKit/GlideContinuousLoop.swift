@@ -190,20 +190,27 @@ public actor GlideContinuousLoop {
         var result = schema
         var fields = result["properties"] as? [String:Any] ?? [:]
         fields["actionMode"] = ["type":"string","enum":["sequence","write","observe"],
-            "description":"Select sequence for known keys including arithmetic, write for a known blank-document literal, observe only when no safe input is known yet. Consider only the current destination. For operations other than open use observe and notOpen."] as [String:Any]
-        fields["observeReason"] = ["type":"string","enum":["none","needsView","noInput","notOpen"]]
+            "description":"Choose sequence whenever the first requested operation has known keyboard input, including a computable expression. Choose write for a known literal draft. Choose observe only for a read, launch alone, or genuine dependence on unseen controls. For operations other than open use observe and notOpen."] as [String:Any]
+        fields["observeReason"] = ["type":"string","enum":["none","needsView","noInput","notOpen"],
+            "description":"none for sequence/write. noInput means the user requested only reading or opening, never computing or editing. needsView means unknown information prevents the first action. notOpen for all non-open operations."] as [String:Any]
         result["properties"] = fields
         result["required"] = fields.keys.sorted()
         return result
     }
 
+    private static let sequenceRules = """
+    A sequence may start with one press escape and end with one press return. Neither is allowed inside the sequence. Use one keys item for all printable characters in between. Stop after the first result that must be observed. For multiple calculations execute only the first now, then use its readback to continue. An explicit calculation is input even when the goal ultimately asks for a report.
+    """
+
     public static let plannedLaunchInstructions = """
     Commit to the first predictable action before considering later destinations. sequence requires a nonempty afterOpen of keys and press steps. write requires exactly one write. Both require operation open and observeReason none. For read-only or launch-only requests use observe with noInput, for an unknown layout or missing value use needsView, for inspect or blocked use notOpen. Observation requires an empty afterOpen. A future step needing a result does not defer the current sequence.
+    \(sequenceRules)
     \(launchInstructions)
     """
 
     public static let plannedCommandInstructions = """
     On every app switch decide the initial input now. For open, choose actionMode sequence for predictable keys and press steps, write for one known literal, both with observeReason none. If the destination requires inspection before input, use observe and needsView. Use observe and noInput for a launch-only goal. On all other operations use observe and notOpen, leave afterOpen empty and put any current actions in actions.
+    \(sequenceRules)
     \(typedInstructions)
     """
 
