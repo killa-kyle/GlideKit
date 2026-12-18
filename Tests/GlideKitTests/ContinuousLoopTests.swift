@@ -2,6 +2,18 @@ import XCTest
 @testable import GlideKit
 
 final class ContinuousLoopTests: XCTestCase {
+    @MainActor func testSpeechEndpointProtectsOngoingSpeechWithoutDelayingQuietTurns() {
+        let now = ContinuousClock.now
+        func end(_ ms:Int?, continuous:Bool = true) -> Duration {
+            now.duration(to:GlideSpeechInput.endpoint(change:now,voiced:ms.map {now.advanced(by:.milliseconds($0))},continuous:continuous))
+        }
+        XCTAssertEqual(end(nil),.milliseconds(850))
+        XCTAssertEqual(end(100),.milliseconds(850))
+        XCTAssertEqual(end(820),.milliseconds(1270))
+        XCTAssertEqual(end(1250),.milliseconds(1300))
+        XCTAssertEqual(end(1100,continuous:false),.milliseconds(1300))
+    }
+
     @MainActor func testSeriesRequiresExplicitGroupsAndSeparateFreshReceipts() throws {
         func decode(_ steps:[String]) throws -> GlideEngineCommand {
             let data = try JSONSerialization.data(withJSONObject:["aim":"blankDraft","checks":["one","two"],

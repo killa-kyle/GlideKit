@@ -17,6 +17,22 @@ public struct GlideSpeechError: LocalizedError {
     private var failure = ""
     private var finished = false
     private var lastChange = ContinuousClock.now
+    private var lastVoiced: ContinuousClock.Instant?
+
+    // A recognizer can hold a partial result while the speaker continues.
+    // Keep the existing quiet deadline unless recent speech extends it.
+    static func endpoint(change:ContinuousClock.Instant, voiced:ContinuousClock.Instant?, continuous:Bool) -> ContinuousClock.Instant {
+        // Background speech alone cannot extend a stalled partial beyond the dictation timeout.
+        let limit = change.advanced(by:.milliseconds(1300))
+        guard continuous else {return limit}
+        let stable = change.advanced(by:.milliseconds(850))
+        guard let voiced else {return stable}
+        return min(limit, max(stable, voiced.advanced(by:.milliseconds(450))))
+    }
+
+    private func endpoint(continuous:Bool) -> ContinuousClock.Instant {
+        Self.endpoint(change:lastChange,voiced:lastVoiced,continuous:continuous)
+    }
     private var events:TurnSignal?
     private var session = VoiceCaptureSessionState()
     private var interrupted = false
@@ -75,17 +91,20 @@ public struct GlideSpeechError: LocalizedError {
             }
         }
         onsetTime = nil
+        lastVoiced = nil
         let barrier = interruption
         let detector = SpeechOnset()
         let inspect: @Sendable (AVAudioPCMBuffer) -> Void = { [weak self] buffer in
             guard continuous else {return}
             let started = detector.detect(buffer)
             if started {barrier.interrupt()}
-            guard started || detector.publishLevel else {return}
-            let reading = detector.level
+            guard started || detector.publishLevel || detector.voiced else {return}
+            let reading = started || detector.publishLevel ? detector.level : nil
+            let activity = detector.voiced ? ContinuousClock.now : nil
             Task { @MainActor in
                 guard let self, self.session.accepts(id), self.stream != nil else {return}
-                meter(reading)
+                if let activity {self.lastVoiced = max(self.lastVoiced ?? activity,activity)}
+                if let reading {meter(reading)}
                 guard started else {return}
                 self.onsetTime = .now
                 wake.signal()
@@ -99,6 +118,9 @@ public struct GlideSpeechError: LocalizedError {
             let start = CACurrentMediaTime()
             while audio.framePosition < audio.length {
                 try Task.checkCancellation()
+                guard session.accepts(id) else {throw CancellationError()}
+                if finished || !failure.isEmpty {break}
+                if continuous && !transcript.isEmpty && ContinuousClock.now >= endpoint(continuous:true) {break}
                 guard let buffer = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:2048) else {throw GlideSpeechError("Audio error")}
                 try audio.read(into:buffer)
                 guard buffer.frameLength > 0 else { break }
@@ -107,6 +129,8 @@ public struct GlideSpeechError: LocalizedError {
                 let wait = Double(audio.framePosition)/format.sampleRate-(CACurrentMediaTime()-start)
                 if wait > 0 {try await Task.sleep(for:.seconds(wait))}
             }
+            try Task.checkCancellation()
+            guard session.accepts(id) else {throw CancellationError()}
             request.endAudio()
             stream = nil
             meter(0)
@@ -139,7 +163,7 @@ public struct GlideSpeechError: LocalizedError {
             if continuous && file == nil && transcript.isEmpty && failure == "No speech detected" {return ""}
             if !failure.isEmpty { throw GlideSpeechError(failure) }
             if file == nil && stream != nil && !transcript.isEmpty {
-                let end = lastChange.advanced(by:.milliseconds(continuous ? 850:1300))
+                let end = endpoint(continuous:continuous)
                 if ContinuousClock.now >= end {
                     audioDevice.stop(id:id); request.endAudio(); stream = nil; meter(0)
                 } else {next = min(next,end)}
@@ -159,15 +183,17 @@ public final class SpeechOnset {
     private var seconds = 0.0
     private var fired = false
     private var elapsed = 0.0
+    public private(set) var voiced = false
     public private(set) var publishLevel = false
     public var level:Double { envelope.meter }
 
     public func detect(_ buffer:AVAudioPCMBuffer) -> Bool {
         publishLevel = false
+        voiced = false
         guard let samples = buffer.floatChannelData?[0] else {return false}
         let count = Int(buffer.frameLength)
         let stride = buffer.stride
-        let voiced = envelope.consume(samples,count:count,sampleRate:buffer.format.sampleRate,stride:stride)
+        voiced = envelope.consume(samples,count:count,sampleRate:buffer.format.sampleRate,stride:stride)
         elapsed += Double(count) / buffer.format.sampleRate
         if elapsed >= 1.0 / 30 {
             publishLevel = true
