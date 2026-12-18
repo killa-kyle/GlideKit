@@ -30,6 +30,24 @@ public enum GlideAccessibility {
     public static func controlMetadata(_ element: AXUIElement) -> [String:AnyObject] {
         let keys = [kAXRoleAttribute,kAXSubroleAttribute,kAXEnabledAttribute,kAXTitleAttribute,
                     kAXDescriptionAttribute,kAXPlaceholderValueAttribute,kAXSelectedAttribute]
+        return metadata(element,keys)
+    }
+
+    /// One fresh AX request per candidate. Only static, non-secure labels
+    /// can contribute an AXValue. Never retain this result across a move.
+    public static func matchesPointerLabel(_ name:String, element:AXUIElement, window:AXUIElement) -> Bool {
+        let info = metadata(element,[kAXWindowAttribute,kAXSubroleAttribute,kAXRoleAttribute,
+                                     kAXTitleAttribute,kAXDescriptionAttribute])
+        guard let parent = info[kAXWindowAttribute], CFEqual(parent,window),
+              info[kAXSubroleAttribute] as? String != "AXSecureTextField" else {return false}
+        if [kAXTitleAttribute,kAXDescriptionAttribute].contains(where:{
+            (info[$0] as? String)?.caseInsensitiveCompare(name) == .orderedSame
+        }) {return true}
+        return info[kAXRoleAttribute] as? String == "AXStaticText" &&
+            (attribute(element,kAXValueAttribute) as? String)?.caseInsensitiveCompare(name) == .orderedSame
+    }
+
+    private static func metadata(_ element:AXUIElement,_ keys:[String]) -> [String:AnyObject] {
         var raw: CFArray?
         var result: [String:AnyObject] = [:]
         guard AXUIElementCopyMultipleAttributeValues(element,keys as CFArray,[],&raw) == .success,
@@ -52,6 +70,13 @@ public enum GlideAccessibility {
     /// still checks overlays and cancellation immediately before posting.
     public static func matchesKeyboardTarget(app:AXUIElement,window:AXUIElement,
                                              title:String,bounds:CGRect) -> Bool {
+        matchesFocusedTarget(app:app,window:window,title:title,bounds:bounds)
+    }
+
+    /// Recheck the active document with two grouped reads. Pointer callers
+    /// must also check the live receiver and overlays for each event.
+    public static func matchesFocusedTarget(app:AXUIElement,window:AXUIElement,
+                                            title:String,bounds:CGRect) -> Bool {
         guard let root = attributes(app,[kAXWindowsAttribute,kAXFocusedWindowAttribute]),
               let windows = root[0] as? [AXUIElement], windows.count == 1,
               CFEqual(windows[0],window), CFEqual(root[1],window),
