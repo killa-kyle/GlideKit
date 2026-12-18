@@ -767,3 +767,21 @@ extension EngineStreamTests {
         }
     }
 }
+
+extension EngineStreamTests {
+    @MainActor func testStableEditorCannotMaskCompanionChange() async throws {
+        let watch = GlideInferenceWatch()
+        let source = UUID()
+        do {
+            _ = try await watch.run {
+                watch.observe(changed:true,source:source,after:.zero) {true}
+                watch.observe(changed:false) {false}
+                watch.observe(changed:false,source:UUID()) {false}
+                try? await Task.sleep(for:.seconds(1))
+                return 1
+            }
+            XCTFail("Ignored a confirmed change in the other window")
+        } catch GlideInferenceWatch.Failure.superseded {}
+        XCTAssertTrue(watch.superseded)
+    }
+}

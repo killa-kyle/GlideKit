@@ -6,7 +6,7 @@ import Foundation
     public enum Failure:Error {case superseded, reused}
     private var started = false
     private var retire:(()->Void)?
-    private var confirmation:Task<Void,Never>?
+    private var confirmations:[UUID?:Task<Void,Never>] = [:]
     public private(set) var superseded = false
     public private(set) var samples = 0
 
@@ -33,18 +33,20 @@ import Foundation
 
     /// Matching samples cancel a transient mismatch. Recheck against the
     /// original source after a short interval, even if no more events arrive.
-    public func observe(changed:Bool, after delay:Duration = .milliseconds(90),
+    /// Pass a stable source ID for each additional observed window. A
+    /// matching scene can only dismiss a mismatch from that same source.
+    public func observe(changed:Bool, source:UUID? = nil, after delay:Duration = .milliseconds(90),
                         confirm:@escaping @MainActor () -> Bool) {
         guard retire != nil, !superseded else {return}
-        lastSample = .now
+        if source == nil {lastSample = .now}
         samples += 1
-        guard changed else {confirmation?.cancel();confirmation = nil;return}
-        guard confirmation == nil else {return}
-        confirmation = Task { [weak self] in
+        guard changed else {confirmations.removeValue(forKey:source)?.cancel();return}
+        guard confirmations[source] == nil else {return}
+        confirmations[source] = Task { [weak self] in
             do {try await Task.sleep(for:delay)} catch {return}
             guard let self, !Task.isCancelled else {return}
-            self.confirmation = nil
-            guard self.retire != nil, confirm() else {return}
+            self.confirmations[source] = nil
+            guard self.retire != nil, !self.superseded, confirm() else {return}
             self.superseded = true
             self.retire?()
         }
@@ -64,7 +66,11 @@ import Foundation
             return try await generate()
         }
         retire = {request.cancel()}
-        defer {retire = nil; confirmation?.cancel();confirmation = nil}
+        defer {
+            retire = nil
+            for pending in confirmations.values {pending.cancel()}
+            confirmations.removeAll()
+        }
         lastSample = .now
         let monitor = refresh.map { read in
             Task { @MainActor in await self.monitor(max(interval,.milliseconds(1)),refresh:read) }
