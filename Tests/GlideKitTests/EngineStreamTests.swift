@@ -785,3 +785,26 @@ extension EngineStreamTests {
         XCTAssertTrue(watch.superseded)
     }
 }
+
+extension EngineStreamTests {
+    @MainActor func testContinuousFramesCannotStarveFocusRecovery() async throws {
+        let watch = GlideInferenceWatch()
+        var recovering = false
+        var finished = false
+        let count = try await watch.run(quietAfter:.seconds(5), maximumRefreshInterval:.milliseconds(10),refresh:{
+            XCTAssertFalse(recovering)
+            recovering = true
+            try await Task.sleep(for:.milliseconds(10))
+            finished = true
+        }) {
+            let limit = ContinuousClock.now.advanced(by:.seconds(1))
+            while !recovering, ContinuousClock.now < limit {
+                watch.observe(changed:false) {false}
+                try await Task.sleep(for:.milliseconds(1))
+            }
+            return watch.samples
+        }
+        XCTAssertGreaterThan(count,0)
+        XCTAssertTrue(finished)
+    }
+}

@@ -18,14 +18,20 @@ import Foundation
 
     /// A stalled event source must not leave the provider blind. Run one
     /// refresh at a time, and join any in-flight recovery before dispatch.
-    private func monitor(_ interval:Duration, refresh:@escaping @MainActor () async throws -> Void) async {
+    private func monitor(_ interval:Duration, maximum:Duration?, refresh:@escaping @MainActor () async throws -> Void) async {
+        var lastRefresh = lastSample
+        func deadline() -> ContinuousClock.Instant {
+            let quiet = lastSample.advanced(by:interval)
+            guard let maximum else {return quiet}
+            return min(quiet,lastRefresh.advanced(by:max(.milliseconds(1),maximum)))
+        }
         while retire != nil, !Task.isCancelled, !superseded {
-            let due = lastSample.advanced(by:interval)
+            let due = deadline()
             do {try await Task.sleep(until:due,clock:.continuous)} catch {return}
             guard retire != nil, !Task.isCancelled, !superseded else {return}
-            guard lastSample.advanced(by:interval) <= .now else {continue}
+            guard deadline() <= .now else {continue}
             sampling = true
-            defer {sampling = false;lastSample = .now}
+            defer {sampling = false;lastSample = .now;lastRefresh = lastSample}
             do {try await refresh()}
             catch {sampleError = error;retire?();return}
         }
@@ -52,7 +58,11 @@ import Foundation
         }
     }
 
+    /// Set maximumRefreshInterval when the host must recheck state outside
+    /// the scene stream (such as keyboard focus) even during continuous frames.
+    /// The next interval starts after the previous refresh finishes.
     public func run<Value>(quietAfter interval:Duration = .milliseconds(250),
+                           maximumRefreshInterval:Duration? = nil,
                            refresh:(@MainActor () async throws -> Void)? = nil,
                            _ generate:@escaping @MainActor () async throws -> Value) async throws -> Value {
         guard !started else {throw Failure.reused}
@@ -73,7 +83,7 @@ import Foundation
         }
         lastSample = .now
         let monitor = refresh.map { read in
-            Task { @MainActor in await self.monitor(max(interval,.milliseconds(1)),refresh:read) }
+            Task { @MainActor in await self.monitor(max(interval,.milliseconds(1)),maximum:maximumRefreshInterval,refresh:read) }
         }
         let result = await withTaskCancellationHandler {
             let outcome = await request.result
