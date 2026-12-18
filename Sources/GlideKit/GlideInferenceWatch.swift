@@ -35,6 +35,9 @@ import Foundation
         started = true
         try Task.checkCancellation()
         let request = Task { @MainActor in
+            // Close the cancellation window in the producer actor turn,
+            // before the caller waiting on request.result can resume.
+            defer {self.retire = nil}
             try Task.checkCancellation()
             return try await generate()
         }
