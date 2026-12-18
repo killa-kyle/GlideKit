@@ -194,6 +194,13 @@ public struct GlideWindowCapture: Sendable {
             let limit:CGFloat = self == .preview ? 1280 : min(1920,max(1280,edge))
             return min(native,limit / edge)
         }
+
+        // Odd-sized captures can produce an unstable trailing row or
+        // column after JPEG chroma subsampling on an unchanged window.
+        func dimension(_ scaled:CGFloat) -> Int {
+            let pixels = max(1,Int(scaled))
+            return self == .readable && pixels > 1 ? pixels - pixels % 2 : pixels
+        }
     }
 
     @MainActor public static func capture(_ window: SCWindow, caret:GlideCaret? = nil, target:AXUIElement? = nil,
@@ -207,8 +214,8 @@ public struct GlideWindowCapture: Sendable {
         config.showsCursor = false
         config.ignoreShadowsSingleWindow = true
         let scale = detail.scale(for:bounds,native:CGFloat(filter.pointPixelScale))
-        config.width = max(1, Int(bounds.width * scale))
-        config.height = max(1, Int(bounds.height * scale))
+        config.width = detail.dimension(bounds.width * scale)
+        config.height = detail.dimension(bounds.height * scale)
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         let captured = ContinuousClock.now
         try Task.checkCancellation()
