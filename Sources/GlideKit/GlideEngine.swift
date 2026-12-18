@@ -275,17 +275,13 @@ public struct GlideEngineSession {
     public mutating func reportPartialDelivery(for turn:Turn, orderedIDs:[UUID],
                                                reason:String) throws -> Int {
         guard pending == turn, let action = admitted, action.operation == .act else {throw Failure.stale}
-        let prefix = delivered.prefix { $0.status == .succeeded }
-        guard orderedIDs.count == action.actions.count, delivered.map(\.id) == orderedIDs,
-              !prefix.isEmpty, prefix.count < delivered.count,
-              delivered[prefix.count].status == .failed,
-              !delivered[prefix.count].inputIssued,
-              delivered.dropFirst(prefix.count+1).allSatisfy({$0.status == .skipped && !$0.inputIssued})
+        guard orderedIDs.count == action.actions.count,
+              let count = GlideCommandBatch.recoveryPrefix(delivered,orderedIDs:orderedIDs), count > 0
         else {throw Failure.invalid}
         let message = "Partial delivery. Verify the completed prefix against the new observation. " +
             "Do not repeat it. Next command failed without input. Remaining commands discarded. " + reason
-        try record(message,for:turn,issued:issuedCount > 0,completed:prefix.count)
-        return prefix.count
+        try record(message,for:turn,issued:issuedCount > 0,completed:count)
+        return count
     }
 
     /// Consume a decision once, including a failed or stale execution.

@@ -108,7 +108,10 @@ import Foundation
     private let send:@MainActor (Event)->Void
     private let dispatch:Dispatch
     private var sequence = GlideBatchSequence()
-    private let generation = UUID()
+    private var generation = UUID()
+    private var captureFloor:ContinuousClock.Instant?
+    var invalidateFrames:(()->Void)?
+    func accepts(_ frame:FrameID) -> Bool {frame.generation == generation}
     private var latest:FrameID?
     private var queue = ArraySlice<Packet>()
     private var worker:Task<Void,Never>?
@@ -128,7 +131,8 @@ import Foundation
     @discardableResult public func publish(_ observation:Observation, captured:ContinuousClock.Instant) throws -> FrameID {
         guard !closed else {throw Failure.closed}
         try ticket.check()
-        guard captured <= .now, latest.map({captured > $0.captured}) ?? true else {throw Failure.staleFrame}
+        guard captured <= .now, captureFloor.map({captured >= $0}) ?? true,
+              latest.map({captured > $0.captured}) ?? true else {throw Failure.staleFrame}
         let id = FrameID(generation:generation,id:UUID(),captured:captured)
         latest = id
         send(.observation(.init(id:id,observation:observation,timing:timeline.observed(id:id.id,at:captured))))
@@ -164,14 +168,17 @@ import Foundation
                 // Release consumed payloads even for a continuously busy host.
                 queue = ArraySlice(Array(queue))
             }
-            if closed {
+            if closed || !accepts(packet.frame) {
                 packet.batch.skipRemaining()
                 for receipt in packet.batch.results() {emit(.result(receipt))}
                 continue
             }
             do {
                 try await runtime.execute([packet.batch],ticket:ticket,onEvent:{ [self] event in
-                    if case .result = event {emit(event)}
+                    // Publish successes immediately. On failure wait until the
+                    // scheduler has sealed the skipped suffix, so a consumer
+                    // reacting to the failure can already publish a new frame.
+                    if case .result(let result) = event, result.status == .succeeded {emit(event)}
                 }) { [dispatch] ticket in
                     try await packet.batch.perform(packet.commands,ticket:ticket) {command,attempt in
                         attempt.beginDispatch()
@@ -179,7 +186,20 @@ import Foundation
                     }
                 }
             } catch {
-                if !closed {closed = true; runtime.interrupt(ifCurrent:ticket)}
+                let receipts = packet.batch.results()
+                if !closed, ticket.isCurrent, !(error is CancellationError), !Task.isCancelled,
+                   GlideCommandBatch.recoveryPrefix(receipts,orderedIDs:packet.batch.ids) != nil {
+                    // Preserve the interruption ticket and provider session.
+                    // Only a new capture can authorize a replacement packet.
+                    generation = UUID()
+                    latest = nil
+                    captureFloor = .now
+                    invalidateFrames?()
+                } else if !closed {
+                    closed = true
+                    runtime.interrupt(ifCurrent:ticket)
+                }
+                for receipt in receipts where receipt.status != .succeeded {emit(.result(receipt))}
             }
         }
         if closed {send(.stopped)}

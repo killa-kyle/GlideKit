@@ -85,6 +85,18 @@ import Foundation
         }
     }
 
+    /// Number of completed commands before a definite non-delivery.
+    /// A missing, interrupted or possibly issued attempt is never resumable.
+    nonisolated public static func recoveryPrefix(_ results:[GlideCommandResult],
+                                                   orderedIDs:[UUID]) -> Int? {
+        let count = results.prefix { $0.status == .succeeded }.count
+        guard results.map(\.id) == orderedIDs, Set(orderedIDs).count == orderedIDs.count,
+              count < results.count, results[count].status == .failed, !results[count].inputIssued,
+              results.dropFirst(count+1).allSatisfy({$0.status == .skipped && !$0.inputIssued})
+        else {return nil}
+        return count
+    }
+
     public func results(captured:ContinuousClock.Instant? = nil) -> [GlideCommandResult] {
         guard let captured else {return terminal}
         let latency = ms(captured.duration(to:ready))

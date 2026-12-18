@@ -29,13 +29,17 @@ import Foundation
             switch event {
             case .delivery, .inspection, .memory, .retired: return true
             case .audio(let id,_,_), .instruction(let id,_,_), .speechStarted(let id,_),
-                 .speechCommitted(let id,_,_),
-                 .observation(let id,_,_,_):
+                 .speechCommitted(let id,_,_):
                 return await self?.accepts(id) == true
+            case .observation(let id,let frame,_,_):
+                return await self?.accepts(id,frame) == true
             }
         }
     }
     private func accepts(_ id:UUID) -> Bool { !closed && revision == id && !current.closed }
+    private func accepts(_ id:UUID,_ frame:Stream.FrameID) -> Bool {
+        accepts(id) && current.accepts(frame)
+    }
     /// Provider-owned notes are isolated from command authority and from
     /// audio. Return the receipt to the sender on its own control lane.
     public private(set) var memory = GlideTaskHistory<String>()
@@ -48,6 +52,7 @@ import Foundation
         return receipt
     }
 
+    private var inspectionEpoch = UUID()
     private var awaitingSpeech = false
     private var earliestFrame:ContinuousClock.Instant?
     public private(set) var revision = UUID()
@@ -88,6 +93,12 @@ import Foundation
                 self?.retireIfDrained(id)
             }
         },dispatch:dispatch)
+        current.invalidateFrames = { [weak self] in
+            guard let self, self.revision == id else {return}
+            self.inspectionEpoch = UUID()
+            self.terminal.formUnion(self.pending.keys)
+            self.pending.removeAll()
+        }
         active[id] = current
     }
 
@@ -112,6 +123,7 @@ import Foundation
                                     _ read:@escaping @MainActor () async throws -> T) async throws -> T {
         try check(generation)
         guard !awaitingSpeech, pending[id] == nil, terminal.insert(id).inserted else {throw Failure.invalidPacket}
+        let epoch = inspectionEpoch
         let key = Read(revision:generation,id:id)
         reads[key] = []
         defer {
@@ -123,6 +135,7 @@ import Foundation
             output.yield(.inspection(generation,id,state))
         },validate:{ [self] in
             try check(generation)
+            guard epoch == inspectionEpoch else {throw CancellationError()}
         },read)
         try check(generation)
         return result
@@ -185,6 +198,7 @@ import Foundation
                                           revision id:UUID) throws -> [UUID] {
         try check(id)
         guard !awaitingSpeech else {throw Failure.invalidPacket}
+        guard current.accepts(frame) else {throw Failure.changedFrame}
         guard let key = batch.updates.first?.id, !terminal.contains(key) else {throw Failure.invalidPacket}
         let (original, prior) = pending[key] ?? (frame, Generation(id:key))
         guard original == frame else {throw Failure.changedFrame}

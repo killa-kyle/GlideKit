@@ -298,6 +298,24 @@ same interruption barrier for the microphone and runtime.
    noise event cannot resume earlier input. Retired revisions can still
    deliver receipts, which remain part of the shared capture timeline.
 
+When a command fails before posting input, the stream keeps the current
+revision, memory and interruption ticket. It reports the failure and marks
+the queued suffix skipped. A failure invalidates outstanding drafts, older
+frames and in-flight detail reads. Supply a frame acquired after the failure
+and use a new packet ID for the next decision. Reconcile the successful
+prefix against the new view. The runtime never retries an action by itself.
+If a failing command already posted input, the stream closes. For this
+distinction to hold, mark each attempt issued at the first native post,
+even when a later part of the command can still throw.
+
+Hosts that manage turns directly can use
+`GlideEngineSession.reportPartialDelivery(for:orderedIDs:reason:)` after
+recording the terminal receipts. Pass all IDs in original action order.
+This commits a nonempty completed prefix and discards the queued continuation.
+Use `GlideCommandBatch.recoveryPrefix(_:orderedIDs:)` for the equivalent
+receipt check outside a session. A zero prefix denotes failure on the
+first action before any input. An indeterminate result returns nil.
+
 The turn-based adapter uses the same `GlideGeneration` lifecycle through
 `GlideDecisionChannel`. Its text deltas only support local preparation.
 The provider must explicitly support interleaved inference to reason about

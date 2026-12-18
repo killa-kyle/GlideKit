@@ -359,3 +359,60 @@ extension EngineStreamTests {
         }
     }
 }
+
+extension EngineStreamTests {
+    @MainActor func testFailedDispatchRequiresNewCaptureOnSameProviderChannel() async throws {
+        typealias Channel = GlideInferenceChannel<Int,String>
+        enum Changed:Error {case target}
+        var issued = [String]()
+        let channel = Channel(runtime:GlideExecutionRuntime()) { _,command,attempt,ticket in
+            if command == "changed" {throw Changed.target}
+            try ticket.post {issued.append(command); attempt.markIssued()}
+        }
+        defer {channel.stop()}
+        func packet(_ commands:[String],id:UUID = UUID()) -> Channel.Generation.Batch {
+            .init(batch:0,updates:[.init(id:id,op:.begin),.init(id:id,op:.ready,command:commands)])
+        }
+        let revision = channel.revision
+        let first = try channel.observe(1,captured:.now,revision:revision)
+        let draft = UUID()
+        try channel.receive(.init(batch:0,updates:[.init(id:draft,op:.begin)]),for:first,revision:revision)
+        let active = try channel.receive(packet(["first","changed","tail"]),for:first,revision:revision)
+        let queued = try channel.receive(packet(["queued"]),for:first,revision:revision)
+        let stale = ContinuousClock.now
+        await channel.flush()
+        XCTAssertEqual(channel.revision,revision)
+        XCTAssertThrowsError(try channel.observe(2,captured:stale,revision:revision))
+        XCTAssertThrowsError(try channel.receive(packet(["late"]),for:first,revision:revision))
+        let fresh = try channel.observe(3,captured:.now,revision:revision)
+        XCTAssertThrowsError(try channel.receive(packet(["relabelled"],id:draft),for:fresh,revision:revision))
+        let next = try channel.receive(packet(["replacement"]),for:fresh,revision:revision)
+        await channel.flush()
+        XCTAssertEqual(issued,["first","replacement"])
+        channel.stop()
+        var receipts = [GlideCommandResult]()
+        for await event in channel.inputs {
+            if case .delivery(_, .result(let result)) = event {receipts.append(result)}
+        }
+        XCTAssertEqual(receipts.map(\.id),active+queued+next)
+        XCTAssertEqual(receipts.map(\.status),[.succeeded,.failed,.skipped,.skipped,.succeeded])
+    }
+
+    @MainActor func testFailureAfterPostingStillClosesStream() async throws {
+        enum Changed:Error {case target}
+        var receipts = [GlideCommandResult]()
+        let stream = Stream(runtime:GlideExecutionRuntime(),send:{event in
+            if case .command(.result(let result)) = event {receipts.append(result)}
+        }) {_,_,attempt,ticket in
+            try ticket.post {attempt.markIssued()}
+            throw Changed.target
+        }
+        let frame = try stream.publish(1,captured:.now)
+        let ids = try stream.enqueue(["uncertain","tail"],sequence:0,frame:frame)
+        await stream.flush()
+        XCTAssertTrue(stream.closed)
+        XCTAssertEqual(receipts.map(\.id),ids)
+        XCTAssertEqual(receipts.map(\.inputIssued),[true,false])
+        XCTAssertThrowsError(try stream.publish(2,captured:.now))
+    }
+}
