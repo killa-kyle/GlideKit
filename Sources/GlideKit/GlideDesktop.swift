@@ -33,6 +33,16 @@ public enum GlideAccessibility {
         return metadata(element,keys)
     }
 
+    /// Re-read static evidence without enumerating a large tree. A sample can
+    /// invalidate an inference but cannot establish that the full view is stable.
+    public static func staticEvidence(_ element:AXUIElement, in window:AXUIElement) -> String? {
+        guard let identity = attributes(element,[kAXWindowAttribute,kAXRoleAttribute]),
+              CFEqual(identity[0],window), identity[1] as? String == "AXStaticText",
+              attribute(element,kAXSubroleAttribute) as? String != "AXSecureTextField",
+              let text = attribute(element,kAXValueAttribute) as? String else {return nil}
+        return text
+    }
+
     /// One fresh AX request per candidate. Only static, non-secure labels
     /// can contribute an AXValue. Never retain this result across a move.
     public static func matchesPointerLabel(_ name:String, element:AXUIElement, window:AXUIElement) -> Bool {
