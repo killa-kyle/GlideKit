@@ -161,7 +161,10 @@ public struct GlideWindowCapture: Sendable {
     public static func matchesLiveTarget(_ source: SCWindow, pid: pid_t, windowID: CGWindowID,
                                          bounds: CGRect, title: String, target:AXUIElement? = nil) -> Bool {
         source.owningApplication?.processID == pid && source.windowID == windowID &&
-        source.frame == bounds && source.title == title && isCurrent(source,target:target)
+        source.frame == bounds && (source.title == title || target.map {
+            GlideAccessibility.windowID(for:$0) == windowID &&
+            GlideAccessibility.attribute($0,kAXTitleAttribute) as? String == title
+        } == true) && isCurrent(source,target:target)
     }
 
     public static func isCurrent(_ window: SCWindow, target:AXUIElement? = nil) -> Bool {
