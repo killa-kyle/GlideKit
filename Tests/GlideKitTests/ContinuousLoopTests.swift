@@ -35,6 +35,26 @@ final class ContinuousLoopTests: XCTestCase {
         XCTAssertThrowsError(try session.update(for:turn,since:8))
     }
 
+    func testWriteReplyRequiresVerifiedMatchingReceipt() throws {
+        var session = GlideEngineSession(goal:"Draft a line")
+        let turn = try session.submit(observation:"Empty")
+        let write = GlideDecision(operation:.act,app:"Editor",actions:["fill 1 hello"])
+        let reply = try XCTUnwrap(GlideContinuousLoop.WriteReply(turn:turn,decision:write,reply:"Done"))
+        XCTAssertNil(GlideContinuousLoop.WriteReply(turn:turn,decision:.init(operation:.act,app:"Editor",actions:["press return"]),reply:"Done"))
+        XCTAssertNil(reply.resolve(in:session,verified:true))
+        try session.admit(write,for:turn)
+        var failed = session
+        try failed.report("Rejected",for:turn,completedActions:0)
+        XCTAssertNil(reply.resolve(in:failed,verified:true))
+        try session.report("Issued",for:turn,completedActions:1)
+        XCTAssertNil(reply.resolve(in:session,verified:false))
+        XCTAssertEqual(reply.resolve(in:session,verified:true),"Done")
+        let next = try session.submit(observation:"Observed")
+        try session.admit(.init(operation:.inspect,app:"Editor"),for:next)
+        try session.report("Changed",for:next)
+        XCTAssertNil(reply.resolve(in:session,verified:true))
+    }
+
     func testStopIsTerminal() async throws {
         let loop = GlideContinuousLoop()
         await loop.stop()

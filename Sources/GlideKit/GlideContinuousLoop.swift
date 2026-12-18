@@ -102,16 +102,42 @@ public actor GlideContinuousLoop {
         var schema = GlideDesktopPrompt.planSchema
         var fields = schema["properties"] as? [String:Any] ?? [:]
         fields["afterOpen"] = fields["actions"]
+        fields["onVerifiedWrite"] = ["type":"string"]
         schema["properties"] = fields
         schema["required"] = fields.keys.sorted()
         return schema
     }
 
     public static let instructions = """
-    Include afterOpen (array of action strings) in every decision. Default []. When opening a named app, include the next predictable keyboard actions in afterOpen if the user specified the input and it does not depend on reading the destination. For predictable keyboard entry, use ["keys abc123"] with the entire contiguous string (allowed characters a-z, 0-9, + - * / = . with no spaces). Use ASCII operators. Optional "press escape" first to clear and "press return" last to evaluate. Each character counts as one key, up to 36 including special keys. Do not split at 12. The client observes between batches. For writing into a requested blank document use one type "literal" in afterOpen. Glide will observe the destination first and drop the continuation if it cannot bind it. Keep actions empty on open. Leave afterOpen empty for all other operations, shortcuts, forms, submissions and steps requiring new information. Verify results on the next observation.
+    Include afterOpen (array of action strings) in every decision. Default []. When opening a named app, include the next predictable keyboard actions in afterOpen if the user specified the input and it does not depend on reading the destination. For predictable keyboard entry, use ["keys abc123"] with the entire contiguous string (allowed characters a-z, 0-9, + - * / = . with no spaces). Use ASCII operators. Optional "press escape" first to clear and "press return" last to evaluate. Each character counts as one key, up to 36 including special keys. Do not split at 12. The client observes between batches. For writing into a requested blank document use one type "literal" in afterOpen. Glide will observe the destination first and drop the continuation if it cannot bind it. Keep actions empty on open. Leave afterOpen empty for all other operations, shortcuts, forms, submissions and steps requiring new information. Always include onVerifiedWrite, normally "". Only when the sole remaining task is writing one literal into a requested blank document, set onVerifiedWrite to your concise final reply including any requested answer. Use this with open plus a single afterOpen type "literal", or act with one fill or type. Base the text and reply on already observed results. The client will deliver this reply only if the exact text is verified in the same editor. Never use it for sending, saving, navigation or when anything else remains to be done. Otherwise verify on the next observation.
     """
 
     public struct Response: Decodable {
         public let afterOpen: [String]
+        public let onVerifiedWrite: String?
+    }
+
+    /// Use only after independently checking the focused editor identity,
+    /// its initially empty value and its complete value after dispatch.
+    public struct WriteReply {
+        private let turnID: UUID
+        private let decision: GlideDecision
+        private let reply: String
+
+        public init?(turn: GlideEngineSession.Turn, decision: GlideDecision, reply: String) {
+            guard decision.operation == .act, decision.actions.count == 1,
+                  decision.actions[0].hasPrefix("type ") || decision.actions[0].hasPrefix("fill "),
+                  !reply.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                  reply.count <= 1200 else {return nil}
+            self.turnID = turn.id
+            self.decision = decision
+            self.reply = reply
+        }
+
+        public func resolve(in session: GlideEngineSession, verified: Bool) -> String? {
+            guard verified, let last = session.receipts.last, last.turnID == turnID,
+                  last.decision == decision, last.completed == 1, last.issued else {return nil}
+            return reply
+        }
     }
 }
