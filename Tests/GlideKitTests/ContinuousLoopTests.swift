@@ -2,6 +2,23 @@ import XCTest
 @testable import GlideKit
 
 final class ContinuousLoopTests: XCTestCase {
+    @MainActor func testTypedContinuationNeverSplitsLiteralIntoCommands() async throws {
+        var session = GlideEngineSession(goal:"Write")
+        let turn = try session.submit(observation:"initial")
+        func decode(_ steps:[[String:String]]) throws -> GlideCommandContinuation? {
+            let data = try JSONSerialization.data(withJSONObject:["windowTarget":"focused","afterOpen":steps,"onVerifiedWrite":"OK"])
+            return try JSONDecoder().decode(GlideContinuousLoop.TypedResponse.self,from:data).continuation(for:turn)
+        }
+        XCTAssertNoThrow(try JSONSerialization.data(withJSONObject:GlideContinuousLoop.typedSchema))
+        XCTAssertNil(try decode([]))
+        let write = ["kind":"write","value":"Hello; press return"]
+        XCTAssertTrue(try XCTUnwrap(decode([write])).blank)
+        XCTAssertThrowsError(try decode([write,["kind":"press","value":"return"]]))
+        XCTAssertThrowsError(try decode([["kind":"press","value":"cmd+q"]]))
+        XCTAssertThrowsError(try decode([["kind":"write","value":"x\npress return"]]))
+        XCTAssertFalse(try XCTUnwrap(decode([["kind":"keys","value":"123"]])).blank)
+    }
+
     @MainActor func testEditorRequirementFollowsOnlyCurrentAction() async throws {
         var session = GlideEngineSession(goal:"Use two apps")
         let turn = try session.submit(observation:"desktop")

@@ -148,6 +148,57 @@ public actor GlideContinuousLoop {
     Select only the destination of THIS command. Use windowTarget focused with window "" for unnamed destinations including blank documents. Use exact only for a literal title from the user or observation. Always attach known keystrokes to open in afterOpen now. Do not wait to inspect before proposing them. For a blank document attach one type action. The client checks the matching destination before dispatching either kind of input.
     """
 
+    /// Keep legacy string plans available to existing hosts. This adapter
+    /// separates command kind from data before native policy and expansion.
+    public static var typedSchema: [String:Any] {
+        var result = commandSchema
+        var fields = result["properties"] as? [String:Any] ?? [:]
+        let kind: [String:Any] = ["type":"string","enum":["keys","press","write"]]
+        let item: [String:Any] = ["type":"object","additionalProperties":false,
+            "properties":["kind":kind,"value":["type":"string"]],"required":["kind","value"]]
+        fields["afterOpen"] = ["type":"array","items":item,"maxItems":GlideDecision.planLimit] as [String:Any]
+        result["properties"] = fields
+        return result
+    }
+
+    public static let typedInstructions = """
+    \(commandInstructions)
+    On open keep actions empty. afterOpen is an ordered array of {kind,value} objects. Use keys with a single uninterrupted run of lowercase ASCII letters, digits or +-*/=. No spaces, key names or command prefixes inside a run. Use press for a separate escape at the start or return at the end. Include both when clearing and evaluating a complete expression. Up to 36 keys total. For one literal write to an empty document use kind write, value the full text without wrapping quotes. Use [] if the operation is not open or input depends on the new view. Never queue shortcuts, submissions or unknown inputs.
+    When a literal write finishes the goal, include the requested answer now in onVerifiedWrite. This applies to open with one write or act with one type or fill. Base it on confirmed observations. The client releases it only after exact readback. Otherwise leave onVerifiedWrite empty.
+    """
+
+    public struct TypedResponse: Decodable {
+        public struct Step: Decodable {
+            public enum Kind: String, Decodable { case keys, press, write }
+            public let kind: Kind
+            public let value: String
+        }
+        public let windowTarget: WindowTarget
+        public let afterOpen: [Step]
+        public let onVerifiedWrite: String
+
+        @MainActor public func continuation(for turn: GlideEngineSession.Turn) throws -> GlideCommandContinuation? {
+            guard !afterOpen.isEmpty else {return nil}
+            let actions = try afterOpen.map { step -> String in
+                let value = step.value
+                guard !value.isEmpty, value.rangeOfCharacter(from:.newlines) == nil else {throw Failure.invalidEvent}
+                switch step.kind {
+                case .keys: return "keys " + value
+                case .press:
+                    guard value == "escape" || value == "return" || value.count == 1 else {throw Failure.invalidEvent}
+                    return "press " + value
+                case .write:
+                    guard afterOpen.count == 1, value.count <= 480,
+                          !value.contains("\""), !value.contains("”") else {throw Failure.invalidEvent}
+                    return "type \"" + value + "\""
+                }
+            }
+            return GlideCommandContinuation(turn:turn,actions:actions,
+                blank:windowTarget == .blankEditor || (windowTarget == .focused && afterOpen.first?.kind == .write),
+                reply:onVerifiedWrite)
+        }
+    }
+
     public static let targetInstructions = """
     Set windowTarget to focused and window to "" by default. For open into an unnamed blank document use windowTarget blankEditor, window "", and include the complete literal in afterOpen now. The client checks that the only document is unsaved, empty and focused. Use exact only for a specific title supplied by the user or observed on screen. Never infer a name from an app or a description.
     """

@@ -5,7 +5,7 @@ import Foundation
 @MainActor public final class GlideCommandContinuation {
     public enum Rejection: String, Error, Sendable {
         case noPlan, reviewRequired, staleTurn, targetChanged, incompleteView, inactive
-        case invalidPlan, focusChanged, editorChanged, unsupported, consumed, overlay
+        case invalidPlan, keyPolicy, focusChanged, editorChanged, unsupported, consumed, overlay
         case launchFailed, titleMismatch, viewChanged, checkpoint
     }
     private let origin: UUID
