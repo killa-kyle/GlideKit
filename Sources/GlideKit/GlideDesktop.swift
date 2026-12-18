@@ -184,7 +184,20 @@ public struct GlideWindowCapture: Sendable {
         return matches.count == 1 && matches.first?[kCGWindowNumber as String] as? CGWindowID == window.windowID
     }
 
-    @MainActor public static func capture(_ window: SCWindow, caret:GlideCaret? = nil, target:AXUIElement? = nil) async throws -> Self {
+    public enum Detail: Sendable {
+        case preview, readable
+
+        func scale(for bounds:CGRect, native:CGFloat) -> CGFloat {
+            let edge = max(bounds.width,bounds.height)
+            // Preserve small glyphs in wide documents without enlarging
+            // ordinary previews or upsampling a non-Retina source.
+            let limit:CGFloat = self == .preview ? 1280 : min(1920,max(1280,edge))
+            return min(native,limit / edge)
+        }
+    }
+
+    @MainActor public static func capture(_ window: SCWindow, caret:GlideCaret? = nil, target:AXUIElement? = nil,
+                                          detail:Detail = .preview) async throws -> Self {
         try Task.checkCancellation()
         guard CGPreflightScreenCaptureAccess() else { throw Failure.permissionRequired }
         let bounds = window.frame
@@ -193,15 +206,19 @@ public struct GlideWindowCapture: Sendable {
         let config = SCStreamConfiguration()
         config.showsCursor = false
         config.ignoreShadowsSingleWindow = true
-        let scale = min(CGFloat(filter.pointPixelScale), 1280 / max(bounds.width, bounds.height))
+        let scale = detail.scale(for:bounds,native:CGFloat(filter.pointPixelScale))
         config.width = max(1, Int(bounds.width * scale))
         config.height = max(1, Int(bounds.height * scale))
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         let captured = ContinuousClock.now
         try Task.checkCancellation()
         guard isCurrent(window,target:target) else { throw Failure.changedWindow }
-        guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor:0.8]),
-              jpeg.count <= 2_000_000 else { throw Failure.invalidImage }
+        let bitmap = NSBitmapImageRep(cgImage:image)
+        var encoded = bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.8])
+        if detail == .readable, let size = encoded?.count, size > 2_000_000 {
+            encoded = bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.55])
+        }
+        guard let jpeg = encoded, jpeg.count <= 2_000_000 else {throw Failure.invalidImage}
         return Self(windowID: window.windowID, bounds: bounds, jpeg: jpeg, outsideCaretDigest:caret?.fingerprint(image,in:bounds), captured: captured)
     }
 }
