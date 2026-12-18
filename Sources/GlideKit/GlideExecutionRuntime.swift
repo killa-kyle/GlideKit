@@ -42,16 +42,17 @@ import Foundation
     /// Schedule any host-defined action type. Use ticket.post for each
     /// synchronous input event and markIssued immediately on delivery.
     @discardableResult
-    public func submit<Command>(_ commands:[Command],
+    public func submit<Command>(_ commands:[Command],ticket:GlideInterruption.Ticket? = nil,
+        settle:@escaping @MainActor (Int,Command) async throws -> Void = {_,_ in},
         onEvent:@escaping @MainActor (Event)->Void = {_ in},
         dispatch:@escaping @MainActor (Command,GlideCommandBatch.Attempt,GlideInterruption.Ticket) async throws -> Void
     ) async throws -> [GlideCommandResult] {
         let batch = GlideCommandBatch(count:commands.count)
-        return try await execute([batch],onEvent:onEvent) {ticket in
-            try await batch.perform(commands,ticket:ticket) {command,attempt in
+        return try await execute([batch],ticket:ticket,onEvent:onEvent) {ticket in
+            try await batch.perform(commands,ticket:ticket,dispatch:{command,attempt in
                 attempt.beginDispatch()
                 try await dispatch(command,attempt,ticket)
-            }
+            },settle:settle)
             return batch.results()
         }
     }
