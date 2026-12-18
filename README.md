@@ -609,7 +609,13 @@ arguments. The host pins those instances and never launches an app or posts
 desktop input. Only app identifiers, foreground state and requested bundle
 versions are exposed.
 
-The provider reads the initial app list from stdout and sends one UTF-8 JSON
+On a Mac with Apple Intelligence available, pass `--on-device` before the
+bundle IDs and supply a single instruction on stdin. For example, with both
+apps open, ask it to inspect Font Book and Calculator and compare their
+installed versions. Each successful inspection contributes a verified fact
+to the next decision. Check the final answer against the individual receipts.
+
+In the default mode the provider reads the initial app list from stdout and sends one UTF-8 JSON
 line per inspection to stdin, for example `{"sequence":0,"inspect":"com.apple.calculator"}`.
 Keep stdin open. Match the ready ID with the observation's command ID and
 the final receipt's command_id before reasoning over the result. Foreground
@@ -638,7 +644,14 @@ Create a `GlideInferenceFeedback` per instruction. On a verified capture,
 call `observe(scene:at:)` with a unique observation ID and its capture time.
 Optionally call `review` with an on-device evaluator. Call `begin(scene:)`
 when preparing a request from that observation. Include any returned advisory
-in the request. A newer observation or retry invalidates the request token.
+in the request. The evaluation can continue during remote inference. Call
+`finishReview(for:)` at decision time to take available advice without
+waiting. Advice can prompt a new observation and cannot authorize input.
+Use `GlideProgressRelay.run` to let the provider keep reading during UI
+updates. Its progress channel carries provisional text only and drains
+before the result returns.
+
+A newer observation or retry invalidates the request token.
 Use `record(.sent,for:)` from the socket write callback, then record
 `.firstOutput` and `.ready` as they occur. These are host timestamps, not
 a claim about when a remote model interpreted a frame.

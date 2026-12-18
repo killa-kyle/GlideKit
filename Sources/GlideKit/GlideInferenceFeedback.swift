@@ -15,6 +15,7 @@ import Foundation
     private var scene:UUID?
     private var request:UUID?
     private var evaluation:Task<Void,Never>?
+    public var reviewFinished:Bool {evaluation == nil}
     private var advice:Advice?
     private var emitted = Set<Phase>()
     private let measure:@MainActor (Phase,Duration)->Void
@@ -40,8 +41,9 @@ import Foundation
         evaluation = Task { [weak self] in
             guard !Task.isCancelled else {return}
             let result = try? await evaluate(before,after)
-            guard !Task.isCancelled, let self, self.scene == scene, self.request == nil else {return}
+            guard !Task.isCancelled, let self, self.scene == scene else {return}
             self.advice = result
+            self.evaluation = nil
         }
     }
 
@@ -53,12 +55,23 @@ import Foundation
 
     public func begin(scene:UUID) throws -> Request {
         guard self.scene == scene else {throw Failure.superseded}
-        evaluation?.cancel()
-        evaluation = nil
+        // Let a pending review overlap generation for this observation.
+        // A retry cancels work attached to the previous request.
+        if request != nil {evaluation?.cancel(); evaluation = nil; advice = nil}
         let id = UUID()
         request = id
         emitted.removeAll()
         return Request(id:id,scene:scene,advice:advice)
+    }
+
+    /// Take the latest local assessment without waiting for it. A retry
+    /// or scene change must never inherit a late response from this request.
+    public func finishReview(for source:Request) throws -> Advice? {
+        try validate(source)
+        evaluation?.cancel()
+        evaluation = nil
+        defer {advice = nil}
+        return advice
     }
 
     public func validate(_ source:Request) throws {

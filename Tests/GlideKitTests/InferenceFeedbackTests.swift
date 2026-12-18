@@ -29,3 +29,27 @@ final class InferenceFeedbackTests:XCTestCase {
         XCTAssertNil(current.advice)
     }
 }
+
+extension InferenceFeedbackTests {
+    @MainActor func testAdviceDuringRequestIsConsumedOnce() async throws {
+        let feedback = GlideInferenceFeedback {_,_ in}
+        let scene = UUID()
+        feedback.observe(scene:scene)
+        let (gate,send) = AsyncStream<Void>.makeStream()
+        feedback.review(scene:scene,before:"before",after:"after") {_,_ in
+            for await _ in gate {break}
+            return .obstruction
+        }
+        let request = try feedback.begin(scene:scene)
+        XCTAssertNil(request.advice)
+        send.yield(())
+        send.finish()
+        let deadline = ContinuousClock.now.advanced(by:.seconds(1))
+        while !feedback.reviewFinished && ContinuousClock.now < deadline {await Task.yield()}
+        XCTAssertEqual(try feedback.finishReview(for:request),.obstruction)
+        XCTAssertNil(try feedback.finishReview(for:request))
+        let retry = try feedback.begin(scene:scene)
+        XCTAssertNil(retry.advice)
+        XCTAssertThrowsError(try feedback.finishReview(for:request))
+    }
+}

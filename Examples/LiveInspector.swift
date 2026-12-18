@@ -4,7 +4,7 @@ import AppKit
 import GlideKit
 
 @main @MainActor struct LiveInspector {
-    struct Read: Decodable { let sequence: UInt64; let inspect: String }
+    struct Read: Codable { let sequence: UInt64; let inspect: String }
     struct App: Codable, Sendable, Equatable {
         let bundle: String
         let active: Bool
@@ -20,7 +20,8 @@ import GlideKit
 
     static func main() async throws {
         let responses = CommandLine.arguments.dropFirst().first == "--responses"
-        let ids = Array(CommandLine.arguments.dropFirst(responses ? 2 : 1))
+        let device = CommandLine.arguments.dropFirst().first == "--on-device"
+        let ids = Array(CommandLine.arguments.dropFirst(responses || device ? 2 : 1))
         guard !ids.isEmpty, Set(ids).count == ids.count else {throw Failure.missingScope}
         var apps = [String:NSRunningApplication]()
         for id in ids {
@@ -34,7 +35,9 @@ import GlideKit
                 return App(bundle:id,active:app.isActive)
             }
         }
-        let session = try Session(instruction:"Inspect the selected running apps") { event in
+        let goal = device ? (readLine() ?? "") : "Inspect the selected running apps"
+        guard !goal.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {throw Failure.missingScope}
+        let session = try Session(instruction:goal) { event in
             switch event {
             case .observation(_,_,let apps,_): emit(apps)
             case .delivery(_, .result(let receipt)): emit(receipt)
@@ -57,6 +60,7 @@ import GlideKit
         }
         defer {monitor.cancel()}
         var latest:Session.Submission?
+        var lastVersion:(UUID,String)?
         var callID:String?
         let feed = try session.commandFeed(on:frame,decode:{ bytes in
             let read = try JSONDecoder().decode(Read.self,from:bytes)
@@ -74,6 +78,7 @@ import GlideKit
                   let url = apps[bundle]?.bundleURL, let info = Bundle(url:url),
                   let version = info.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String
             else {throw Failure.staleApp}
+            lastVersion = (attempt.id,version)
             emit(["command":attempt.id.uuidString,"bundle":bundle,"active":String(app.active),"version":version])
         },accepted:{ sequence,submission in
             latest = submission
@@ -82,6 +87,54 @@ import GlideKit
             emit(ready)
         })
         defer {feed.cancel()}
+        if device {
+            guard #available(macOS 26.0,*) else {throw Failure.missingScope}
+            let names = try ids.map {id -> String in
+                guard let name = apps[id]?.localizedName else {throw Failure.staleApp}
+                return name
+            }
+            var planner = GlideEngineSession(goal:goal)
+            var bound:String?
+            var reads = Set<String>()
+            var verified = [String]()
+            let scope = "Read-only version inspections available: "+names.joined(separator:", ")
+            while true {
+                let state = try snapshot()
+                let facts = ([scope] + verified).joined(separator:"\n")
+                let turn = try planner.submit(observation:facts)
+                let result = try await GlideDeviceInference.decide(turn,goal:goal,boundApp:bound,
+                    readOnly:true,allowsDone:bound != nil)
+                let decision = result.decision
+                guard try snapshot() == state else {throw Failure.staleApp}
+                if decision.operation == .done || decision.operation == .blocked {
+                    try planner.admit(decision,for:turn)
+                    try planner.report(decision.message,for:turn)
+                    emit(["result":decision.message,"status":decision.operation.rawValue])
+                    break
+                }
+                // Local routing may name an app to open. Only read its
+                // installed version. Never forward an activation or input.
+                guard decision.operation == .inspect || decision.operation == .open,
+                      decision.actions.isEmpty else {throw Failure.outsideScope}
+                let matches = names.indices.filter {names[$0].caseInsensitiveCompare(decision.app) == .orderedSame}
+                guard matches.count == 1, let i = matches.first, reads.insert(ids[i]).inserted else {
+                    throw Failure.outsideScope
+                }
+                try planner.admit(.init(operation:.inspect,app:names[i]),for:turn)
+                var line = try JSONEncoder().encode(Read(sequence:UInt64(reads.count-1),inspect:ids[i]))
+                line.append(10)
+                try feed.append(line)
+                guard let latest else {throw Failure.staleApp}
+                let receipt = try await latest.value()
+                guard let (id,version) = lastVersion, id == receipt.id else {throw Failure.staleApp}
+                bound = names[i]
+                let lineResult = names[i]+" installed version "+version
+                verified.append(lineResult)
+                try planner.report(lineResult,for:turn)
+            }
+            try feed.finish()
+            return
+        }
         // Keep stdin open across actions. Never block the channel reader
         // while waiting for the next provider record.
         if responses {
