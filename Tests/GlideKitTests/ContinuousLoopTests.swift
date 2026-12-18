@@ -2,6 +2,19 @@ import XCTest
 @testable import GlideKit
 
 final class ContinuousLoopTests: XCTestCase {
+    func testInvalidOpeningRetriesWithoutInput() throws {
+        let schema = GlideEngineCommand.schema(initial:true,allowDone:false,sourceChecks:true,
+                                                recovering:.command,inspectionCandidates:["A","B"])
+        let fields = try XCTUnwrap(schema["properties"] as? [String:Any])
+        let command = try XCTUnwrap(fields["command"] as? [String:Any])
+        let steps = try XCTUnwrap(fields["steps"] as? [String:Any])
+        XCTAssertEqual(command["enum"] as? [String],["open","inspect","blocked"])
+        XCTAssertEqual(steps["maxItems"] as? Int,0)
+        XCTAssertNotNil(fields["alsoInspect"])
+        XCTAssertNotNil(fields["aim"])
+        XCTAssertNotNil(fields["checks"])
+    }
+
     func testTypedRejectionWithoutProviderText() {
         typealias Reason = GlideContinuousLoop.Rejection
         XCTAssertEqual(Reason.classify("error",["status":429]),.limit)
