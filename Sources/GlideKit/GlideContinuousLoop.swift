@@ -74,6 +74,15 @@ public actor GlideContinuousLoop {
         return connectionID
     }
 
+    /// Keep the authenticated transport but detach the superseded response.
+    /// The next exchange must supply the complete revised goal, evidence of
+    /// partial delivery and relevant history in its full request body.
+    public func beginRevision() -> UUID? {
+        guard let id = idleConnection else {return nil}
+        previous = nil
+        return id
+    }
+
     public func stop() {
         stopped = true
         reset()

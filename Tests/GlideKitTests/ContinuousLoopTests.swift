@@ -603,10 +603,10 @@ extension ContinuousLoopTests {
 extension ContinuousLoopTests {
     func testUnconnectedAndRetiredLoopsHaveNoSteeringIdentity() async {
         let loop = GlideContinuousLoop()
-        let before = await loop.idleConnection
+        let before = await loop.beginRevision()
         XCTAssertNil(before)
         await loop.stop()
-        let after = await loop.idleConnection
+        let after = await loop.beginRevision()
         XCTAssertNil(after)
     }
 }

@@ -282,7 +282,7 @@ public struct GlideEngineSession {
             let issued = inputIssued.map { $0 ? "yes" : "no" } ?? "unknown"
             lines.append("Interrupted input in " + decision.app + ": completed=" + prefix +
                          "/" + String(count) + ", input issued=" + issued + ". No verified result.")
-            lines.append("Inspect before continuing. Never replay uncertain input. Follow the correction.")
+            lines.append("Discard the old plan. Never replay uncertain input. Inspect first if the correction depends on prior effects.")
         } else if let decision = admitted, decision.operation == .open {
             lines.append("Opening " + decision.app + " was interrupted. Verify the active window before continuing.")
         }
