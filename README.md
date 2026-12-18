@@ -123,6 +123,14 @@ Create one `GlideContinuousLoop` per goal. This replaces the 0.11 enqueue/next A
 
 Await `loop.exchange(session:request:body:incrementalInput:progress:)` directly. Only use deltas for display. Validate the completed response, advance the receipt cursor to the count at submission, then admit, execute and report through GlideEngineSession. The socket chains the next observation with the completed response ID. There is no follow-up queue. An overlapping send fails immediately. After a transport failure the next explicit exchange uses full context. Never replay uncertain input. Call `await loop.stop()` on cancellation or completion.
 
+### Bind an unnamed editor
+
+For a continuous engine that can verify a blank editor, pair `GlideContinuousLoop.targetedSchema` with `instructions` and `targetInstructions`. Decode the same completed payload as both `GlideDecision` and `GlideContinuousLoop.Response`. Require `response.windowTarget?.accepts(decision) == true` before admission. Existing clients can keep using `schema`.
+
+- `focused` leaves the title empty and uses the normal focus rules.
+- `exact` requires a literal title. Preserve the target check if the app opens a different window.
+- `blankEditor` opens without a title. Before continuing a literal write, verify one document, no saved file, an active window and a focused empty text area in that window. If any check fails, discard the continuation and return the actual observation to the engine. Only release a conditional reply after exact readback.
+
 ### Continue an ordered plan
 
 Use `GlideDesktopPrompt.planInstructions` and `planSchema` together for drivers that support checkpoints. A plan can contain 36 actions. Each native batch still has at most 12. The original schema and `admit` keep their 12-action limit.
