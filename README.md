@@ -320,3 +320,34 @@ commands including failures and skipped work. Match command IDs to the
 final result. No screen data or action arguments are included. Progress can
 stop on cancellation. Wait for the final response before starting a new
 desktop call and check the resulting screen before asserting success.
+
+### Feedback during generation and execution
+
+Pass a task-local timeline to the channel to publish ordered, content-free
+metadata alongside the existing media and command inputs.
+
+```swift
+let (events, sink) = AsyncStream<GlideDeliveryTimeline.Feedback>.makeStream()
+let timeline = GlideDeliveryTimeline { sink.yield($0) }
+// Pass timeline to GlideInferenceChannel(runtime:timeline:dispatch:).
+// Consume events concurrently. Finish the sink after the channel drains.
+```
+
+Each event carries a sequence, local monotonic time, pending count and issued
+count. An observation includes its frame ID and capture-time accounting. Use
+one delivery path for accounting when consuming both inputs and metadata.
+Keep the synchronous sink lightweight. The host owns its lifetime.
+
+A provider can call `commitMemory(_:revision:)` while a command is incomplete.
+Base the update on `channel.memory.checkpoint`. The return value acknowledges
+the update ID and committed memory revision. A retry of the latest identical
+update receives a fresh event ID at the same revision. Cancellation, stale
+steering and conflicting updates cannot advance memory. History retains the
+latest 128 entries within a session. Isolate sessions by sharing scope.
+
+Turn-based hosts use `GlideEngineSession.recordDelivery(_:for:)` on each
+terminal command. A rolling progress entry survives corrections until the
+batch report replaces it. Pass only the committed memory into a revised
+session. Reobserve before retrying uncertain input. Old commands, permissions
+and pending actions never transfer through memory. Set request budgets in the
+adapter so local checkpoints do not consume model requests.

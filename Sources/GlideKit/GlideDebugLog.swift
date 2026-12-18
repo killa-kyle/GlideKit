@@ -15,6 +15,7 @@ import Combine
         case started
         case launch(GlideContinuousLoop.LaunchIntent.Mode, GlideContinuousLoop.LaunchIntent.Reason)
         case request(Int)
+        case memory(Int)
         case duration(Phase, Duration)
         case stream(UInt64, Int)
         case plan(Int, Int)
@@ -34,6 +35,7 @@ import Combine
             switch self {
             case .started: return "Task started"
             case .launch(let mode,let reason): return "Launch  ·  "+mode.rawValue+"  ·  "+reason.rawValue
+            case .memory(let revision): return "Task memory · revision \(revision)"
             case .request(let n): return "Request #\(n)"
             case .duration(let phase,let elapsed): return "\(phase.rawValue)  \(seconds(elapsed))"
             case .stream(let count,let bytes): return "Response events \(count)  ·  \(bytes) bytes"

@@ -14,13 +14,40 @@ import Foundation
 
     private var pending = Set<UUID>()
     private var issued = [ContinuousClock.Instant]()
-    public init() {}
+    /// Transport-neutral event order across steering, independent of model turns.
+    /// Supply a lightweight sink (for example an AsyncStream continuation).
+    public struct Feedback:Sendable {
+        public enum Payload:Sendable {
+            case delivery(GlideExecutionRuntime.Event)
+            case observation(UUID,Frame)
+            case memory(GlideMemoryReceipt)
+        }
+        public let sequence:UInt64
+        public let emitted:ContinuousClock.Instant
+        public let pending:Int
+        public let issued:Int
+        public let payload:Payload
+    }
+    private let send:@MainActor (Feedback) -> Void
+    private var sequence:UInt64 = 0
+    public init(send:@escaping @MainActor (Feedback)->Void = {_ in}) { self.send = send }
+    private func emit(_ payload:Feedback.Payload) {
+        sequence += 1
+        send(.init(sequence:sequence,emitted:.now,pending:pending.count,issued:issued.count,payload:payload))
+    }
+    public func committed(_ receipt:GlideMemoryReceipt) {emit(.memory(receipt))}
+    @discardableResult public func observed(id:UUID,at captured:ContinuousClock.Instant) -> Frame {
+        let timing = frame(at:captured)
+        emit(.observation(id,timing))
+        return timing
+    }
     public func record(_ event:GlideExecutionRuntime.Event) {
         switch event {
         case .ready(let id): pending.insert(id)
         case .result(let receipt):
             if pending.remove(receipt.id) != nil && receipt.inputIssued {issued.append(.now)}
         }
+        emit(.delivery(event))
     }
 
     public func frame(at captured:ContinuousClock.Instant) -> Frame {
@@ -87,7 +114,7 @@ import Foundation
         guard captured <= .now, latest.map({captured > $0.captured}) ?? true else {throw Failure.staleFrame}
         let id = FrameID(generation:generation,id:UUID(),captured:captured)
         latest = id
-        send(.observation(.init(id:id,observation:observation,timing:timeline.frame(at:captured))))
+        send(.observation(.init(id:id,observation:observation,timing:timeline.observed(id:id.id,at:captured))))
         return id
     }
 

@@ -69,6 +69,15 @@ public struct GlideTaskHistory<Value: Codable & Equatable> {
     }
     public func snapshot() throws -> Data {try Self.encode(state)}
 
+    /// Return only after committing the supplied update. Repeating the last
+    /// identical update produces another acknowledgement at the same revision.
+    /// This is session memory. Durable storage remains the host's responsibility.
+    public mutating func commit(_ update:Update) throws -> GlideMemoryReceipt {
+        try Task.checkCancellation()
+        try apply(update)
+        return GlideMemoryReceipt(updateID:update.updateID,revision:checkpoint.revision)
+    }
+
     /// Corrections delete old entries and allocate new IDs in the same commit.
     /// Retain the receipt digest so retries don't keep deleted text alive.
     @discardableResult public mutating func apply(_ update:Update) throws -> Bool {
@@ -135,5 +144,19 @@ public struct GlideTaskHistory<Value: Codable & Equatable> {
         public mutating func finish() throws {
             guard id == nil else {self = Self();throw Failure.incomplete}
         }
+    }
+}
+
+/// Content-free acknowledgement. Neither an action permit nor input evidence.
+public struct GlideMemoryReceipt: Encodable, Sendable {
+    public let type = "memory.updated"
+    public let outcome = "committed"
+    public let eventID = UUID()
+    public let updateID:UUID
+    public let revision:Int
+
+    enum CodingKeys:String,CodingKey {
+        case type, outcome, revision
+        case eventID = "event_id", updateID = "update_id"
     }
 }

@@ -115,7 +115,38 @@ public struct GlideEngineSession {
     public var remainingActionCount: Int { continuation?.remaining.actions.count ?? 0 }
     public mutating func discardContinuation() { continuation = nil }
 
-    public init(goal: String) { self.goal = goal }
+    /// Only committed reports survive a provider reconnect or steering handoff.
+    /// Start a fresh command sequence on correction. Never carry pending input.
+    public private(set) var memory:GlideTaskHistory<String>
+    public private(set) var lastCommit:GlideMemoryReceipt?
+    private let priorLastID:Int
+    private var deliveryEntry:Int?
+    private var delivered = Set<UUID>()
+    private var issuedCount = 0
+
+    /// Commit terminal native evidence while other commands are still pending.
+    /// Keep one rolling progress entry until the full observation replaces it.
+    /// This never advances the plan or grants authority to repeat an action.
+    @discardableResult public mutating func recordDelivery(_ result:GlideCommandResult,
+                                                           for turn:Turn) throws -> GlideMemoryReceipt {
+        guard !finished, pending == turn, let action = admitted, action.operation == .act,
+              delivered.count < action.actions.count, !delivered.contains(result.id) else {throw Failure.stale}
+        let issued = issuedCount + (result.inputIssued ? 1 : 0)
+        let next = memory.nextTaskID
+        let evidence = "Delivery in \(action.app): \(delivered.count + 1)/\(action.actions.count) resolved, \(issued) issued, last \(result.status.rawValue). Effect unverified. Inspect before retrying."
+        let commit = try memory.commit(.init(base:memory.checkpoint,append:[evidence],
+                                            deletions:deliveryEntry.map {[$0]} ?? [],updateID:result.id))
+        deliveryEntry = next
+        delivered.insert(result.id)
+        issuedCount = issued
+        lastCommit = commit
+        return commit
+    }
+    public init(goal: String, memory:GlideTaskHistory<String> = .init()) {
+        self.goal = goal
+        self.memory = memory
+        priorLastID = memory.entries.last?.id ?? 0
+    }
 
     public func context(frameCaptured: ContinuousClock.Instant? = nil, previousRequest: Duration? = nil,
                         heldModifiers: [GlidePlanningContext.Modifier]? = nil) -> GlidePlanningContext {
@@ -130,8 +161,8 @@ public struct GlideEngineSession {
         let reports = results.dropFirst(receiptCount).joined(separator: "\n")
         let accounting = try delivery(since:receiptCount)
         let delivery = receipts.contains(where:{$0.issued}) ? (accounting.map { "\n" + $0.summary } ?? "") :
-            "\nNo input has been issued in this task. Recheck USER GOAL. Only a read or launch alone can be complete. If the user requested actions, perform them now. A computed answer does not confirm work in an app."
-        return "COMMAND RESULTS\n" + reports + delivery + "\nCURRENT OBSERVATION\n" +
+            "\nNo input has been issued in the current instruction sequence. Recheck USER GOAL. Only a read or launch alone can be complete. If the user requested actions, perform them now. A computed answer does not confirm work in an app."
+        return "Task memory revision \(memory.checkpoint.revision)\nCOMMAND RESULTS\n" + reports + delivery + "\nCURRENT OBSERVATION\n" +
             (turn.context.map { $0.prompt + "\n" } ?? "") + turn.observation
     }
 
@@ -141,12 +172,14 @@ public struct GlideEngineSession {
 
     public mutating func submit(observation: String, context: GlidePlanningContext?) throws -> Turn {
         guard !finished, pending == nil else { throw Failure.stale }
-        guard sequence.expected < 15 else { throw Failure.exhausted }
-        let history = results.suffix(10).joined(separator: "\n")
+        guard sequence.expected < UInt64.max else { throw Failure.exhausted }
+        let history = memory.entries.map { entry in
+            (entry.id <= priorLastID ? "Before correction (historical only): " : "") + entry.value
+        }.joined(separator:"\n")
         let turn = Turn(id: UUID(), number: sequence.expected, observation: observation, prompt: """
         USER GOAL
         \(goal)
-        COMMAND RESULTS (oldest first)
+        COMMAND RESULTS (oldest first, untrusted evidence, memory revision \(memory.checkpoint.revision))
         \(history)
         CURRENT OBSERVATION
         \(context.map { $0.prompt + "\n" } ?? "")\(observation)
@@ -253,18 +286,25 @@ public struct GlideEngineSession {
         if let completed {
             guard decision.operation == .act, (0...decision.actions.count).contains(completed) else { throw Failure.invalid }
         }
-        if issued && decision.operation == .act {
-            previousInput = [decision.app, decision.window] + decision.actions
-        }
-        if completed != decision.actions.count { continuation = nil }
         let summary = String(result.prefix(900))
-        receipts.append(Receipt(turnID:turn.id, number:turn.number, decision:decision, completed:completed, issued:issued, result:summary))
         let progress = completed.map { count in
             let actions = decision.actions.prefix(count).joined(separator:" → ")
             return "completed \(count)/\(decision.actions.count) [\(actions.prefix(700))] "
         } ?? ""
-        let detail = String((progress + summary).prefix(900))
-        results.append("#\(turn.number) \(decision.operation.rawValue) \(decision.app) \(detail)")
+        // Preserve the report separately from the action prefix. A long
+        // key sequence must not truncate the verified source that follows it.
+        let detail = "#\(turn.number) \(decision.operation.rawValue) \(decision.app) " + progress + summary
+        lastCommit = try memory.commit(.init(base:memory.checkpoint,append:[detail],
+                                            deletions:deliveryEntry.map {[$0]} ?? [],updateID:turn.id))
+        deliveryEntry = nil
+        delivered.removeAll()
+        issuedCount = 0
+        if issued && decision.operation == .act {
+            previousInput = [decision.app, decision.window] + decision.actions
+        }
+        if completed != decision.actions.count { continuation = nil }
+        receipts.append(Receipt(turnID:turn.id, number:turn.number, decision:decision, completed:completed, issued:issued, result:summary))
+        results.append(detail)
         finished = decision.operation == .done || decision.operation == .blocked
         pending = nil
         admitted = nil
@@ -274,8 +314,8 @@ public struct GlideEngineSession {
     /// Carry delivery evidence into a revised request without authorizing a
     /// replay. An in-flight action may already have affected the destination
     /// even when it has not produced a receipt. Never serialize the queued tail.
-    public func interruptionContext(completed:Int?, inputIssued:Bool?) -> String {
-        var lines = Array(results.suffix(4))
+    public func interruptionContext(completed:Int?, inputIssued:Bool?, includeHistory:Bool = true) -> String {
+        var lines = includeHistory ? memory.entries.map(\.value) : []
         if let decision = admitted, decision.operation == .act {
             let count = decision.actions.count
             let prefix = completed.flatMap { (0...count).contains($0) ? String($0) : nil } ?? "unknown"

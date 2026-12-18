@@ -91,6 +91,19 @@ public enum GlideAccessibility {
                CGRect(origin:origin,size:size) == bounds
     }
 
+    /// Return true only when both window selectors agree. The caller must
+    /// separately establish application activation and window eligibility.
+    public static func isFrontDocument(_ window:AXUIElement, in app:AXUIElement) -> Bool {
+        let keys = [kAXFocusedWindowAttribute,kAXMainWindowAttribute]
+        if let pair = attributes(app,keys) {
+            return CFEqual(pair[0],window) && CFEqual(pair[1],window)
+        }
+        return keys.allSatisfy {key in
+            guard let value = attribute(app,key) else {return false}
+            return CFEqual(value,window)
+        }
+    }
+
     public static func focusedWindow(in app: AXUIElement, among windows: [AXUIElement]) -> AXUIElement? {
         for key in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
             if let raw = attribute(app, key), let match = windows.first(where: { CFEqual($0, raw) }) {

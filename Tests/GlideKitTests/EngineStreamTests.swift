@@ -182,3 +182,95 @@ extension EngineStreamTests {
         XCTAssertFalse(watch.superseded)
     }
 }
+
+extension EngineStreamTests {
+    @MainActor func testMemoryCanAdvanceDuringGenerationAndSurviveSteering() throws {
+        var events = [GlideDeliveryTimeline.Feedback]()
+        let timeline = GlideDeliveryTimeline {events.append($0)}
+        let channel = GlideInferenceChannel<Int,String>(runtime:GlideExecutionRuntime(),timeline:timeline) {_,_,_,_ in XCTFail()}
+        defer {channel.stop()}
+        let initial = try channel.steer("Read")
+        let frame = try channel.observe(1,captured:.now,revision:initial)
+        let packet = UUID()
+        try channel.receive(.init(batch:0,updates:[.init(id:packet,op:.begin)]),for:frame,revision:initial)
+        let update = GlideTaskHistory<String>.Update(base:channel.memory.checkpoint,append:["evidence"])
+        let ack = try channel.commitMemory(update,revision:initial)
+        let retry = try channel.commitMemory(update,revision:initial)
+        XCTAssertEqual(retry.revision,1)
+        XCTAssertNotEqual(ack.eventID,retry.eventID)
+        let fields = try XCTUnwrap(try JSONSerialization.jsonObject(with:JSONEncoder().encode(ack)) as? [String:Any])
+        XCTAssertEqual(fields["type"] as? String,"memory.updated")
+        XCTAssertEqual(fields["outcome"] as? String,"committed")
+        XCTAssertEqual(fields["update_id"] as? String,update.updateID.uuidString)
+        XCTAssertEqual(Set(fields.keys),["type","update_id","outcome","revision","event_id"])
+        let correction = try channel.steer("Revise")
+        let next = GlideTaskHistory<String>.Update(base:channel.memory.checkpoint,append:["correction"])
+        XCTAssertThrowsError(try channel.commitMemory(next,revision:initial))
+        XCTAssertThrowsError(try channel.commitMemory(.init(base:update.base,append:["stale"]),revision:correction))
+        XCTAssertEqual(try channel.commitMemory(next,revision:correction).revision,2)
+        XCTAssertEqual(events.map(\.sequence),[1,2,3,4])
+        guard case .observation(let id,_) = events[0].payload else {return XCTFail()}
+        XCTAssertEqual(id,frame.id)
+        XCTAssertEqual(events.compactMap {event -> Int? in
+            if case .memory(let receipt) = event.payload {return receipt.revision}
+            return nil
+        },[1,1,2])
+        XCTAssertEqual(channel.memory.entries.map(\.value),["evidence","correction"])
+    }
+
+    func testRevisedGoalCarriesCommittedEvidenceWithoutPendingWork() throws {
+        var session = GlideEngineSession(goal:"Review")
+        for i in 1...17 {
+            let turn = try session.submit(observation:"page")
+            try session.admit(.init(operation:.inspect,app:"Reader"),for:turn)
+            try session.report("source-\(i).",for:turn)
+            XCTAssertEqual(session.lastCommit?.revision,i)
+            XCTAssertEqual(session.lastCommit?.updateID,turn.id)
+        }
+        let pending = try session.submit(observation:"page")
+        try session.admit(.init(operation:.act,app:"Reader",actions:["type pending-secret"]),for:pending)
+        var revised = GlideEngineSession(goal:"Compare",memory:session.memory)
+        let fresh = try revised.submit(observation:"new")
+        XCTAssertEqual(fresh.number,0)
+        XCTAssertTrue(fresh.prompt.contains("source-1."))
+        XCTAssertTrue(fresh.prompt.contains("source-17."))
+        XCTAssertFalse(fresh.prompt.contains("pending-secret"))
+        XCTAssertFalse(fresh.prompt.contains("type pending"))
+        XCTAssertTrue(revised.receipts.isEmpty)
+        XCTAssertThrowsError(try revised.report("late",for:pending))
+        try revised.admit(.init(operation:.inspect,app:"Reader"),for:fresh)
+        try revised.report("new",for:fresh)
+        XCTAssertEqual(revised.lastCommit?.revision,18)
+        XCTAssertEqual(session.memory.checkpoint.revision,17)
+    }
+}
+
+extension EngineStreamTests {
+    @MainActor func testLiveDeliveryIsVisibleToCorrectionBeforeBatchCompletes() async throws {
+        var session = GlideEngineSession(goal:"Review")
+        let turn = try session.submit(observation:"visible")
+        try session.admit(.init(operation:.act,app:"Reader",actions:["press down","press up"]),for:turn)
+        var snapshot:GlideTaskHistory<String>?
+        let runtime = GlideExecutionRuntime()
+        let results = try await runtime.submit([1,2],onEvent:{ event in
+            if case .result(let result) = event {
+                do {try session.recordDelivery(result,for:turn)} catch {XCTFail("Lost delivery")}
+            }
+        }) {index,_,ticket in
+            try ticket.check()
+            if index == 2 {snapshot = session.memory}
+        }
+        let prefix = try XCTUnwrap(snapshot)
+        XCTAssertEqual(prefix.checkpoint.revision,1)
+        XCTAssertTrue(prefix.entries.first?.value.contains("1/2 resolved") == true)
+        XCTAssertFalse(prefix.entries.first?.value.contains("press up") == true)
+        XCTAssertThrowsError(try session.recordDelivery(results[0],for:turn))
+        XCTAssertEqual(session.memory.entries.count,1)
+        try session.report("Observed",for:turn,completedActions:2)
+        XCTAssertEqual(session.memory.checkpoint.revision,3)
+        XCTAssertEqual(session.memory.entries.count,1)
+        XCTAssertFalse(session.memory.entries[0].value.contains("resolved"))
+        XCTAssertTrue(session.memory.entries[0].value.contains("Observed"))
+        XCTAssertEqual(prefix.checkpoint.revision,1)
+    }
+}

@@ -34,11 +34,22 @@ import Foundation
         }
     }
     private func accepts(_ id:UUID) -> Bool { !closed && revision == id && !current.closed }
+    /// Provider-owned notes are isolated from command authority and from
+    /// audio. Return the receipt to the sender on its own control lane.
+    public private(set) var memory = GlideTaskHistory<String>()
+    public func commitMemory(_ update:GlideTaskHistory<String>.Update,
+                             revision id:UUID) throws -> GlideMemoryReceipt {
+        try check(id)
+        let receipt = try memory.commit(update)
+        timeline.committed(receipt)
+        return receipt
+    }
+
     private var awaitingSpeech = false
     private var earliestFrame:ContinuousClock.Instant?
     public private(set) var revision = UUID()
     private let output:AsyncStream<Input>.Continuation
-    private let timeline = GlideDeliveryTimeline()
+    private let timeline:GlideDeliveryTimeline
     private let runtime:GlideExecutionRuntime
     private let dispatch:Stream.Dispatch
     private var current:Stream!
@@ -48,8 +59,9 @@ import Foundation
     private var sequence:UInt64 = 0
     private var closed = false
 
-    public init(runtime:GlideExecutionRuntime, dispatch:@escaping Stream.Dispatch) {
+    public init(runtime:GlideExecutionRuntime, timeline:GlideDeliveryTimeline? = nil, dispatch:@escaping Stream.Dispatch) {
         (events,output) = AsyncStream.makeStream(of:Input.self)
+        self.timeline = timeline ?? GlideDeliveryTimeline()
         self.runtime = runtime
         self.dispatch = dispatch
         connect()
