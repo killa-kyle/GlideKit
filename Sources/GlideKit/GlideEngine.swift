@@ -33,6 +33,7 @@ public struct GlideEngineSession {
     public enum Failure: Error { case stale, exhausted, invalid, repeated }
     /// Local delivery evidence. Completion does not imply the desired UI outcome.
     public struct Receipt: Equatable {
+        public let turnID: UUID
         public let number: UInt64
         public let decision: GlideDecision
         public let completed: Int?
@@ -85,6 +86,10 @@ public struct GlideEngineSession {
         """, context: context)
         pending = turn
         return turn
+    }
+
+    func awaiting(_ turn: Turn) -> Bool {
+        !finished && pending == turn && admitted == nil && continuation == nil
     }
 
     public mutating func admit(_ decision: GlideDecision, for turn: Turn) throws {
@@ -166,7 +171,7 @@ public struct GlideEngineSession {
         }
         if completed != decision.actions.count { continuation = nil }
         let summary = String(result.prefix(900))
-        receipts.append(Receipt(number:turn.number, decision:decision, completed:completed, issued:issued, result:summary))
+        receipts.append(Receipt(turnID:turn.id, number:turn.number, decision:decision, completed:completed, issued:issued, result:summary))
         let progress = completed.map { count in
             let actions = decision.actions.prefix(count).joined(separator:" → ")
             return "completed \(count)/\(decision.actions.count) [\(actions.prefix(700))] "
