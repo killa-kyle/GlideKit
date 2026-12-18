@@ -712,3 +712,9 @@ the next exchange to send those parts as the corresponding tool output.
 If that tail is missing, late or inconsistent, the next request uses the
 full body on a new socket. Never resubmit a prior decision to recover a
 connection.
+
+### Streaming independent inspections
+
+Use `GlideContinuousLoop.inspections` with a Responses WebSocket provider that supports parallel function calls. Pass an allowlist of read-only tool names and an async handler that checks arguments, current permission and target identity. Each completed call starts independently while the socket continues receiving. Handlers can overlap and must cooperate with cancellation. Keep desktop mutations on the ordered command feed.
+
+Receipts preserve call order and include receive, start and finish timestamps. Compare them with the stream completion timestamp to measure overlap. The next exchange includes each result once before your fresh incremental observations. Supply a self-contained full request for reconnects. Starting a new revision discards pending replies.

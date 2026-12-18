@@ -75,6 +75,7 @@ public actor GlideContinuousLoop {
             try Task.checkCancellation()
             if ContinuousClock.now >= current.next {
                 expired = id
+                for job in liveInspections {job.cancel()}
                 socket?.cancel(with:.goingAway,reason:nil)
                 return
             }
@@ -88,6 +89,8 @@ public actor GlideContinuousLoop {
     // to the task's request. They are unrelated to credential identity.
     private var preparedRequest:URLRequest?
     private var previous: String?
+    private var liveInspections = [Task<GlideInspectionStream.Receipt,Error>]()
+    private var pendingInspections:GlideInspectionStream?
     private var awaitingOutput:String?
     private var draining:Task<Void,Never>?
     private var active = false
@@ -111,6 +114,7 @@ public actor GlideContinuousLoop {
         guard let id = idleConnection else {return nil}
         previous = nil
         awaitingOutput = nil
+        pendingInspections = nil
         return id
     }
 
@@ -160,9 +164,11 @@ public actor GlideContinuousLoop {
     }
 
     private func reset() {
+        for job in liveInspections {job.cancel()}
         draining?.cancel()
         draining = nil
         awaitingOutput = nil
+        pendingInspections = nil
         timer?.cancel()
         timer = nil
         deadline = nil
@@ -240,22 +246,30 @@ public actor GlideContinuousLoop {
         }
     }
 
-    private enum Delivery { case response(Data), call(GlideFunctionStream.Call) }
+    enum Delivery { case response(Data), call(GlideFunctionStream.Call), inspections(GlideInspectionStream) }
 
-    private func receive(session: URLSession, request: URLRequest, body: Data,
+    func receive(session: URLSession, request: URLRequest, body: Data,
                          incrementalInput: Data, timeout: Duration = .seconds(40),
                          progressTimeout: ProgressTimeout? = nil,
                          sent: (@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil,
                          functions: GlideFunctionStream? = nil,
                          onCall: (@Sendable (GlideFunctionStream.Call) async throws -> Void)? = nil,
+                         inspect:GlideInspectionStream.Inspect? = nil,
                          tool:GlideDecisionTool?,
                          progress: (String) async throws -> Void) async throws -> Delivery {
-        guard (functions == nil) == (onCall == nil) else {throw Failure.invalidEvent}
+        guard (functions == nil) == (onCall == nil && inspect == nil),
+              inspect == nil || (onCall == nil && tool == nil) else {throw Failure.invalidEvent}
+        var reads = [(GlideFunctionStream.Call,Task<GlideInspectionStream.Receipt,Error>)]()
+
         var functions = tool.map {GlideFunctionStream(allowing:[$0.name])} ?? functions
         guard !stopped else { throw Failure.closed }
         guard !active else { throw Failure.busy }
         active = true
-        defer {active = false}
+        defer {
+            for job in liveInspections {job.cancel()}
+            liveInspections.removeAll()
+            active = false
+        }
         // A follow-up is ready before the response tail. Never make input
         // feedback wait behind that tail. The full request contains the
         // current goal, receipt history and observation for a new socket.
@@ -286,9 +300,11 @@ public actor GlideContinuousLoop {
             if draining == nil {deadline = nil; expired = nil; timer?.cancel(); timer = nil}
         }
         do {
-            let input = try awaitingOutput.map {try GlideDecisionTool.reply(to:$0,input:incrementalInput)} ?? incrementalInput
+            let input = try awaitingOutput.map {try GlideDecisionTool.reply(to:$0,input:incrementalInput)}
+                ?? pendingInspections?.replying(with:incrementalInput) ?? incrementalInput
             let message = try Self.create(body, previous: previous, input: input)
             awaitingOutput = nil
+            pendingInspections = nil
             return try await withTaskCancellationHandler {
                 try await task.send(.string(message))
                 try await sent?(.now)
@@ -317,7 +333,18 @@ public actor GlideContinuousLoop {
                                 draining = Task {await self.drain(task,stream:stream,call:call)}
                                 return .call(call)
                             }
-                            try await onCall?(call)
+                            if let inspect {
+                                let received = ContinuousClock.now
+                                let job = Task<GlideInspectionStream.Receipt,Error> {
+                                    try Task.checkCancellation()
+                                    let started = ContinuousClock.now
+                                    let output = try await inspect(call)
+                                    try Task.checkCancellation()
+                                    return .init(call:call,received:received,started:started,finished:.now,output:output)
+                                }
+                                liveInspections.append(job)
+                                reads.append((call,job))
+                            } else {try await onCall?(call)}
                             try Task.checkCancellation()
                             guard !stopped else {throw Failure.closed}
                         }
@@ -336,6 +363,25 @@ public actor GlideContinuousLoop {
                         guard let response = event["response"] as? [String:Any],
                               response["status"] as? String == "completed",
                               let id = response["id"] as? String, !id.isEmpty else { throw Failure.invalidEvent }
+                        if inspect != nil {
+                            let completed = ContinuousClock.now
+                            try GlideInspectionStream.validate(response,calls:reads.map { $0.0 })
+                            var receipts = [GlideInspectionStream.Receipt]()
+                            let jobs = reads.map { $0.1 }
+                            for job in jobs {
+                                let receipt = try await withTaskCancellationHandler {
+                                    try await job.value
+                                } onCancel: { for pending in jobs {pending.cancel()} }
+                                try Task.checkCancellation()
+                                guard !stopped, socket === task else {throw Failure.closed}
+                                guard ContinuousClock.now < next else {throw Failure.timedOut}
+                                receipts.append(receipt)
+                            }
+                            let result = GlideInspectionStream(receipts:receipts,completed:completed)
+                            previous = id
+                            pendingInspections = result
+                            return .inspections(result)
+                        }
                         previous = id
                         return .response(data)
                     case "error", "response.failed", "response.incomplete", "response.refusal.done":
