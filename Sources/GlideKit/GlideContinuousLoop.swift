@@ -93,7 +93,7 @@ public actor GlideContinuousLoop {
                   !items.isEmpty else { throw Failure.invalidEvent }
             event["input"] = items
         }
-        return String(decoding: try JSONSerialization.data(withJSONObject: event), as: UTF8.self)
+        return String(decoding: try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys]), as: UTF8.self)
     }
 
     /// OAuth adapter for the common open → input pair. The base schema and
@@ -174,6 +174,50 @@ public actor GlideContinuousLoop {
         result["properties"] = fields
         result["required"] = fields.keys.sorted()
         return result
+    }
+
+    /// Opt-in routing contract. A missing continuation is an explicit decision.
+    public static var plannedLaunchSchema: [String:Any] {
+        var result = launchSchema
+        var fields = result["properties"] as? [String:Any] ?? [:]
+        fields["actionMode"] = ["type":"string","enum":["sequence","write","observe"],
+            "description":"Select sequence for known keys including arithmetic, write for a known blank-document literal, observe only when no safe input is known yet. Consider only the first destination."] as [String:Any]
+        fields["observeReason"] = ["type":"string","enum":["none","needsView","noInput","notOpen"]]
+        result["properties"] = fields
+        result["required"] = fields.keys.sorted()
+        return result
+    }
+
+    public static let plannedLaunchInstructions = """
+    Commit to the first predictable action before considering later destinations. sequence requires a nonempty afterOpen of keys and press steps. write requires exactly one write. Both require operation open and observeReason none. For read-only or launch-only requests use observe with noInput, for an unknown layout or missing value use needsView, for inspect or blocked use notOpen. Observation requires an empty afterOpen. A future step needing a result does not defer the current sequence.
+    \(launchInstructions)
+    """
+
+    public struct LaunchIntent: Decodable {
+        public enum Mode: String, Decodable {case sequence, write, observe}
+        public enum Reason: String, Decodable {case none, needsView, noInput, notOpen}
+        public let actionMode: Mode
+        public let observeReason: Reason
+
+        public func accepts(_ decision: GlideDecision, response: TypedResponse) -> Bool {
+            guard response.windowTarget.accepts(decision), decision.actions.isEmpty else {return false}
+            let steps = response.afterOpen
+            switch actionMode {
+            case .sequence:
+                return decision.operation == .open && observeReason == .none &&
+                    !steps.isEmpty && steps.allSatisfy { $0.kind != .write }
+            case .write:
+                return decision.operation == .open && observeReason == .none &&
+                    steps.count == 1 && steps.first?.kind == .write
+            case .observe:
+                guard steps.isEmpty else {return false}
+                switch decision.operation {
+                case .open: return observeReason == .noInput || observeReason == .needsView
+                case .inspect, .blocked: return observeReason == .notOpen
+                default: return false
+                }
+            }
+        }
     }
 
     public struct Launch: Decodable {

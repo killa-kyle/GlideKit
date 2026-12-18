@@ -2,6 +2,32 @@ import XCTest
 @testable import GlideKit
 
 final class ContinuousLoopTests: XCTestCase {
+    func testLaunchIntentRequiresConsistentCommands() throws {
+        let schema = GlideContinuousLoop.plannedLaunchSchema
+        let fields = try XCTUnwrap(schema["properties"] as? [String:Any])
+        XCTAssertEqual(fields.keys.sorted(), schema["required"] as? [String])
+        XCTAssertNotNil(fields["actionMode"])
+        XCTAssertNotNil(fields["observeReason"])
+        func accepted(_ mode:String, _ reason:String, _ kinds:[String], _ op:GlideDecision.Operation = .open) throws -> Bool {
+            let data = try JSONSerialization.data(withJSONObject:[
+                "actionMode":mode, "observeReason":reason, "windowTarget":"focused", "onVerifiedWrite":"",
+                "afterOpen":kinds.map {["kind":$0,"value":"a"]}])
+            let intent = try JSONDecoder().decode(GlideContinuousLoop.LaunchIntent.self,from:data)
+            let response = try JSONDecoder().decode(GlideContinuousLoop.TypedResponse.self,from:data)
+            return intent.accepts(.init(operation:op,app:"Tool"),response:response)
+        }
+        XCTAssertTrue(try accepted("sequence","none",["press","keys"]))
+        XCTAssertTrue(try accepted("write","none",["write"]))
+        XCTAssertTrue(try accepted("observe","needsView",[]))
+        XCTAssertTrue(try accepted("observe","notOpen",[],.inspect))
+        XCTAssertFalse(try accepted("sequence","none",[]))
+        XCTAssertFalse(try accepted("write","none",["write","press"]))
+        XCTAssertFalse(try accepted("sequence","none",["write"]))
+        XCTAssertFalse(try accepted("observe","noInput",["press"]))
+        XCTAssertFalse(try accepted("observe","none",[]))
+        XCTAssertFalse(try accepted("sequence","none",["keys"],.inspect))
+    }
+
     func testLaunchHasOnlyOneInputChannel() throws {
         let schema = GlideContinuousLoop.launchSchema
         let fields = try XCTUnwrap(schema["properties"] as? [String:Any])

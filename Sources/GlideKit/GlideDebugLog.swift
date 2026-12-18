@@ -10,6 +10,7 @@ import Combine
     }
     public enum Event {
         case started
+        case launch(GlideContinuousLoop.LaunchIntent.Mode, GlideContinuousLoop.LaunchIntent.Reason)
         case request(Int)
         case duration(Phase, Duration)
         case stream(UInt64, Int)
@@ -27,6 +28,7 @@ import Combine
         public var line: String {
             switch self {
             case .started: return "Task started"
+            case .launch(let mode,let reason): return "Launch  ·  "+mode.rawValue+"  ·  "+reason.rawValue
             case .request(let n): return "Request #\(n)"
             case .duration(let phase,let elapsed): return "\(phase.rawValue)  \(seconds(elapsed))"
             case .stream(let count,let bytes): return "Response events \(count)  ·  \(bytes) bytes"
