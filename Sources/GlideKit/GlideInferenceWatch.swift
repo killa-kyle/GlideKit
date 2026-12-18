@@ -6,7 +6,11 @@ import Foundation
     public enum Failure:Error {case superseded, reused}
     private var started = false
     private var retire:(()->Void)?
-    private var confirmations:[UUID?:Task<Void,Never>] = [:]
+    private struct Confirmation {
+        let timer:Task<Void,Never>
+        let confirm:@MainActor () -> Bool
+    }
+    private var confirmations:[UUID?:Confirmation] = [:]
     public private(set) var superseded = false
     public private(set) var samples = 0
 
@@ -43,19 +47,20 @@ import Foundation
     /// matching scene can only dismiss a mismatch from that same source.
     public func observe(changed:Bool, source:UUID? = nil, after delay:Duration = .milliseconds(90),
                         confirm:@escaping @MainActor () -> Bool) {
-        guard retire != nil, !superseded else {return}
+        guard (retire != nil || sampling), !superseded else {return}
         if source == nil {lastSample = .now}
         samples += 1
-        guard changed else {confirmations.removeValue(forKey:source)?.cancel();return}
+        guard changed else {confirmations.removeValue(forKey:source)?.timer.cancel();return}
         guard confirmations[source] == nil else {return}
-        confirmations[source] = Task { [weak self] in
+        let timer = Task { [weak self] in
             do {try await Task.sleep(for:delay)} catch {return}
-            guard let self, !Task.isCancelled else {return}
+            guard let self, !Task.isCancelled, self.retire != nil else {return}
             self.confirmations[source] = nil
-            guard self.retire != nil, !self.superseded, confirm() else {return}
+            guard !self.superseded, confirm() else {return}
             self.superseded = true
             self.retire?()
         }
+        confirmations[source] = Confirmation(timer:timer,confirm:confirm)
     }
 
     /// Set maximumRefreshInterval when the host must recheck state outside
@@ -78,7 +83,7 @@ import Foundation
         retire = {request.cancel()}
         defer {
             retire = nil
-            for pending in confirmations.values {pending.cancel()}
+            for pending in confirmations.values {pending.timer.cancel()}
             confirmations.removeAll()
         }
         lastSample = .now
@@ -94,6 +99,14 @@ import Foundation
         try Task.checkCancellation()
         if superseded {throw Failure.superseded}
         if let sampleError {throw sampleError}
-        return try result.get()
+        let value = try result.get()
+        // A successful completion can beat the debounce timer or race a
+        // refresh already in flight. Recheck only unresolved sources now,
+        // on this actor, without adding a fixed delay to every decision.
+        for pending in confirmations.values where pending.confirm() {
+            superseded = true
+            throw Failure.superseded
+        }
+        return value
     }
 }
