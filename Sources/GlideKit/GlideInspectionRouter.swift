@@ -5,6 +5,7 @@ import Foundation
 public struct GlideInspectionRouter: Sendable {
     public struct Selection: Sendable {
         public let decision: GlideDecision
+        public let followingRead: GlideDecision?
         public let outcome: GlideEngineCommand.Outcome
     }
     private let endpoint: URL
@@ -38,12 +39,16 @@ public struct GlideInspectionRouter: Sendable {
         let names = Self.candidates(goal:goal,running:running)
         guard (1...12).contains(names.count), !Task.isCancelled else {return nil}
         let choices = Dictionary(uniqueKeysWithValues:names.enumerated().map { ("c\($0.offset)",$0.element) })
-        let questions:[[String:Any]] = [
+        var questions:[[String:Any]] = [
             ["id":"source","type":"choice","instructions":"Which running application should be read FIRST? Only choose a named information source that can be read before any input. Defer if a click, launch, navigation, calculation or search is needed first.",
              "criteria":choices.merging(["defer":"No directly readable named source"]){a,_ in a}],
-            ["id":"effect","type":"choice","instructions":"What final desktop effect is explicitly requested after reading? Use the latest instruction.",
-             "criteria":["edit":"Replace or edit existing content","read":"Read and answer without input","defer":"Write into a blank editor, perform a series of checks, other or uncertain"]]
+            ["id":"effect","type":"choice","instructions":"Classify the final deliverable, not intermediate app reads. The latest user instruction wins.",
+             "criteria":["edit":"Replace or edit existing content","read":"Answer a question or report findings only, including read-only comparisons. No requested edits.","defer":"Write into a blank editor, perform a series of checks, other or uncertain"]]
         ]
+        if names.count == 2 {
+            questions.append(["id":"batch","type":"choice","instructions":"Does the answer require reading the current contents of both named applications? 'Then' indicates order, not a dependency. If one app is needed only conditionally, defer.",
+                "criteria":["independent":"Two sources needed to answer, no edits or navigation.","defer":"Other tasks, edits, conditions or navigation."]])
+        }
         let args:[String:Any] = ["state":goal,"questions":questions]
         let params:[String:Any] = ["name":"jev_classify","arguments":args]
         var request = URLRequest(url:endpoint,timeoutInterval:0.65)
@@ -71,6 +76,12 @@ public struct GlideInspectionRouter: Sendable {
         guard let source = answers["source"], (0.7...1).contains(source.confidence),
               let name = choices[source.choice], let effect = answers["effect"],
               (0.8...1).contains(effect.confidence), ["edit","read"].contains(effect.choice) else {return nil}
-        return Selection(decision:.init(operation:.inspect,app:name),outcome:effect.choice == "edit" ? .input : .observe)
+        var second:GlideDecision?
+        if names.count == 2, effect.choice == "read", let batch = answers["batch"],
+           batch.choice == "independent", (0.85...1).contains(batch.confidence),
+           let other = names.first(where:{$0 != name}) {
+            second = .init(operation:.inspect,app:other)
+        }
+        return Selection(decision:.init(operation:.inspect,app:name),followingRead:second,outcome:effect.choice == "edit" ? .input : .observe)
     }
 }
