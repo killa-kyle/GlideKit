@@ -155,6 +155,9 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         }
     }
 
+    // Keep only an identity, never retain a second copy of the screen.
+    private var newestFrame:Frame?
+    public private(set) var deliveredFrame:Frame?
     private var awaiting:[Frame:CheckedContinuation<Observation,Error>] = [:]
     private var observers:[UUID:@MainActor (Frame,Observation)->Void] = [:]
     private var jobs:[UUID:Work] = [:]
@@ -178,6 +181,7 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
             for await event in events {
                 guard let self else {return}
                 if case .observation(_,let frame,let sample,_) = event {
+                    if self.newestFrame == frame {self.deliveredFrame = frame}
                     self.awaiting.removeValue(forKey:frame)?.resume(returning:sample)
                 }
                 feedback(event)
@@ -196,6 +200,8 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
     @discardableResult public func observe(_ value:Observation,captured:ContinuousClock.Instant) throws -> Frame {
         let current = revision
         let frame = try channel.observe(value,captured:captured,revision:current)
+        newestFrame = frame
+        deliveredFrame = nil
         if let targets {
             let signatures = targets(value)
             var next:[String:(signature:String,since:ContinuousClock.Instant)] = [:]
@@ -231,6 +237,8 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
     }
 
     private func retireFrames() {
+        newestFrame = nil
+        deliveredFrame = nil
         bindings.removeAll()
         observers.removeAll()
         for waiter in awaiting.values {waiter.resume(throwing:CancellationError())}

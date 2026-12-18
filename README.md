@@ -718,3 +718,38 @@ connection.
 Use `GlideContinuousLoop.inspections` with a Responses WebSocket provider that supports parallel function calls. Pass an allowlist of read-only tool names and an async handler that checks arguments, current permission and target identity. Each completed call starts independently while the socket continues receiving. Handlers can overlap and must cooperate with cancellation. Keep desktop mutations on the ordered command feed.
 
 Receipts preserve call order and include receive, start and finish timestamps. Compare them with the stream completion timestamp to measure overlap. The next exchange includes each result once before your fresh incremental observations. Supply a self-contained full request for reconnects. Starting a new revision discards pending replies.
+
+### Keep a provider stream open across snapshots
+
+Use `GlideProviderSession.liveCommandFeed` after the first `deliver` when a
+provider can echo a source ID for each command. Supply a complete target
+signature map at session creation and keep sending observation feedback
+alongside receipts. Use only independently final records. For a decision
+made from a single snapshot, the fixed-frame feed remains available.
+
+The decoder returns the sequence, observation UUID and typed command. The
+UUID must match the newest observation delivered to the host feedback
+callback. Publishing another observation immediately invalidates the old ID
+for new admissions. The stale callback consumes the sequence without
+executing the command. Reconsider the decision on the newest observation
+and send the next sequence number. Already accepted commands keep their
+original source and must pass the target check again before execution.
+Call the driver's check after suspension and verify actual native state
+immediately before input. Start a fresh feed after steering.
+
+Run LiveInspector with `--live` followed by allowed running bundle IDs.
+Read the initial JSON object with `apps` and `observation`. Send a newline-
+terminated JSON object with numeric `sequence` starting at zero, the
+`observation` UUID string and the bundle ID in `inspect`. Each accepted
+record echoes its source and the capture-to-admission duration. Match
+`ready` to the command result and terminal receipt. A fresh snapshot
+follows the receipt. A `stale` event replaces admission for a late record.
+Echoing an ID correlates a decision with feedback. It cannot prove what
+a remote model saw internally.
+
+For a local comparison use `--on-device --require-all` before the bundle IDs
+when the instruction requires every listed app. This withholds completion
+until each has an inspection receipt. It does not force a particular order.
+The final local answer uses the verified versions. Check its conclusion
+independently. Without this flag, a provider may decide it has enough
+evidence before reading the entire scope.

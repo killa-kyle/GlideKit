@@ -164,4 +164,46 @@ extension CommandFeedTests {
         do {_ = try await job.value(); XCTFail("Unexpected success")}
         catch Link.Channel.Failure.changedFrame {}
     }
+
+    @MainActor func testLiveFeedRejectsLateRecordThenUsesNextObservation() async throws {
+        let host = try Link(instruction:"read",targets:{["app":$0]}) { _ in }
+        defer {host.stop()}
+        let initial = try await host.deliver("A",captured:.now).0
+        var rejected = [UInt64]()
+        var received = [Link.Frame]()
+        var sent = [Link.Submission]()
+        var issued = [String]()
+        let feed = try host.liveCommandFeed(decode:{ bytes in
+            let row = try Self.decode(bytes)
+            return (row.sequence,try XCTUnwrap(UUID(uuidString:row.command)),"app")
+        },target:{$0},driver:{ command,_,_,check in
+            try check()
+            issued.append(command)
+        },stale:{ index,_ in rejected.append(index) },accepted:{ _,frame,job in
+            received.append(frame)
+            sent.append(job)
+        })
+        func line(_ n:Int,_ frame:Link.Frame) -> Data {
+            Data("{\"id\":\(n),\"action\":\"\(frame.id.uuidString)\"}\n".utf8)
+        }
+        let row = line(0,initial)
+        try feed.append(row.dropLast())
+        let newer = try host.observe("B",captured:.now)
+        XCTAssertNil(host.deliveredFrame)
+        try feed.append(Data([10]))
+        try feed.append(line(1,newer))
+        let latest = try await host.deliver("C",captured:.now).0
+        try feed.append(line(2,initial)+line(3,latest))
+        let first = try XCTUnwrap(sent.first)
+        _ = try await first.value()
+        let final = try await host.deliver("D",captured:.now).0
+        try feed.append(line(4,final))
+        try feed.finish()
+        _ = try await XCTUnwrap(sent.last).value()
+        XCTAssertEqual(rejected,[0,1,2])
+        XCTAssertEqual(received,[latest,final])
+        XCTAssertEqual(issued,["app","app"])
+        try host.steer("new goal")
+        XCTAssertNil(host.deliveredFrame)
+    }
 }

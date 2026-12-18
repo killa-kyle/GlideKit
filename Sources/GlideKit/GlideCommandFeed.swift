@@ -13,15 +13,23 @@ extension GlideProviderSession {
         private var sequence:GlideBatchSequence
         private var buffer = Data()
         private var consuming = false
-        private let decode:Decode
         public typealias Validation = @MainActor (Command) throws -> Void
-        private let validate:Validation
-        private let driver:Handler
-        private let accepted:@MainActor (UInt64,Submission) -> Void
+        public typealias LiveDecode = @MainActor (Data) throws -> (sequence:UInt64, observation:UUID, command:Command)
+        fileprivate typealias Record = (sequence:UInt64, observation:UUID?, command:Command)
+        fileprivate typealias Check = @MainActor (Frame,Command) throws -> Void
+        fileprivate typealias Dispatch = @MainActor (Frame,Command,GlideCommandBatch.Attempt,GlideInterruption.Ticket) async throws -> Void
+        private let decode:@MainActor (Data) throws -> Record
+        private let validate:Check
+        private let driver:Dispatch
+        private let accepted:@MainActor (UInt64,Frame,Submission) -> Void
+        private let stale:@MainActor (UInt64,UUID) -> Void
 
         fileprivate init(_ session:GlideProviderSession, frame:Frame, first:UInt64,
-                         decode:@escaping Decode, validate:@escaping Validation, driver:@escaping Handler,
-                         accepted:@escaping @MainActor (UInt64,Submission) -> Void) {
+                         decode:@escaping @MainActor (Data) throws -> Record,
+                         validate:@escaping Check, driver:@escaping Dispatch,
+                         stale:@escaping @MainActor (UInt64,UUID) -> Void,
+                         accepted:@escaping @MainActor (UInt64,Frame,Submission) -> Void) {
+            self.stale = stale
             self.session = session
             self.revision = session.revision
             self.frame = frame
@@ -59,17 +67,28 @@ extension GlideProviderSession {
                     _ = try current()
                     let record = try decode(buffer)
                     guard sequence.admit(record.sequence) else {throw Failure.invalidSequence}
-                    try validate(record.command)
-                    let update = try current().begin(on:frame)
-                    // The target can change while a previous command runs.
-                    // Keep this check alive even if the provider reached EOF.
+                    let owner = try current()
+                    let source:Frame
+                    if let requested = record.observation {
+                        guard let delivered = owner.deliveredFrame, delivered.id == requested else {
+                            // Consume the sequence even on rejection. A late decision
+                            // must never be silently rebound to a different scene.
+                            buffer.removeAll(keepingCapacity:true)
+                            stale(record.sequence,requested)
+                            continue
+                        }
+                        source = delivered
+                    } else {source = frame}
+                    try validate(source,record.command)
+                    let update = try current().begin(on:source)
+                    // Keep the exact source alive across queueing and EOF.
                     let receipt = try update.submit(record.command) { [validate,driver] command,attempt,ticket in
                         try ticket.check()
-                        try validate(command)
-                        try await driver(command,attempt,ticket)
+                        try validate(source,command)
+                        try await driver(source,command,attempt,ticket)
                     }
                     buffer.removeAll(keepingCapacity:true)
-                    accepted(record.sequence,receipt)
+                    accepted(record.sequence,source,receipt)
                 }
             } catch {
                 cancel()
@@ -117,12 +136,45 @@ extension GlideProviderSession {
             },accepted:accepted)
     }
 
+    /// One long-lived provider stream. Echo the UUID received in observation
+    /// feedback on each independently final record. Stale records consume their
+    /// sequence without admission. A changed target still invalidates queued work.
+    public func liveCommandFeed(first:UInt64 = 0,decode:@escaping CommandFeed.LiveDecode,
+        target:@escaping @MainActor (Command) -> String,
+        validate:@escaping @MainActor (Frame,Command) throws -> Void = {_,_ in},
+        driver:@escaping @MainActor (Command,GlideCommandBatch.Attempt,GlideInterruption.Ticket,
+                                     @MainActor () throws -> Void) async throws -> Void,
+        stale:@escaping @MainActor (UInt64,UUID) -> Void,
+        accepted:@escaping @MainActor (UInt64,Frame,Submission) -> Void) throws -> CommandFeed {
+        guard let start = deliveredFrame else {throw Channel.Failure.changedFrame}
+        try validateFeed(start,revision:revision)
+        let check:CommandFeed.Check = { [weak self] source,command in
+            guard let self else {throw Channel.Failure.closed}
+            try self.requireTarget(target(command),on:source)
+            try validate(source,command)
+        }
+        return CommandFeed(self,frame:start,first:first,decode:{ data in
+            let row = try decode(data)
+            return (row.sequence,row.observation,row.command)
+        },validate:check,driver:{ source,command,attempt,ticket in
+            try await driver(command,attempt,ticket) {
+                try ticket.check()
+                try check(source,command)
+            }
+        },stale:stale,accepted:accepted)
+    }
+
     public func commandFeed(on frame:Frame, first:UInt64 = 0,
                             decode:@escaping CommandFeed.Decode,
                             validate:@escaping CommandFeed.Validation = {_ in},
                             driver:@escaping Handler,
                             accepted:@escaping @MainActor (UInt64,Submission) -> Void) throws -> CommandFeed {
         try validateFeed(frame,revision:revision)
-        return CommandFeed(self,frame:frame,first:first,decode:decode,validate:validate,driver:driver,accepted:accepted)
+        return CommandFeed(self,frame:frame,first:first,decode:{ data in
+            let row = try decode(data)
+            return (row.sequence,nil,row.command)
+        },validate:{ _,command in try validate(command) },
+        driver:{ _,command,attempt,ticket in try await driver(command,attempt,ticket) },
+        stale:{ _,_ in },accepted:{ sequence,_,job in accepted(sequence,job) })
     }
 }
