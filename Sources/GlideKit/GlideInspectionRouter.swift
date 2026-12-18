@@ -40,7 +40,7 @@ public struct GlideInspectionRouter: Sendable {
         guard (1...12).contains(names.count), !Task.isCancelled else {return nil}
         let choices = Dictionary(uniqueKeysWithValues:names.enumerated().map { ("c\($0.offset)",$0.element) })
         var questions:[[String:Any]] = [
-            ["id":"source","type":"choice","instructions":"Which running application should be read FIRST? Only choose a named information source that can be read before any input. Defer if a click, launch, navigation, calculation or search is needed first.",
+            ["id":"source","type":"choice","instructions":"Which running app holds the first information the user asks to read? Choose the source named first for independent reads. Later edits or reasoning do not prevent a read. Defer if input is needed before any read.",
              "criteria":choices.merging(["defer":"No directly readable named source"]){a,_ in a}],
             ["id":"effect","type":"choice","instructions":"Classify the final deliverable, not intermediate app reads. The latest user instruction wins.",
              "criteria":["edit":"Replace or edit existing content","read":"Answer a question or report findings only, including read-only comparisons. No requested edits.","defer":"Write into a blank editor, perform a series of checks, other or uncertain"]]
