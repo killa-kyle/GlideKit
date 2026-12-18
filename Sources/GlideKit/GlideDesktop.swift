@@ -24,6 +24,30 @@ public enum GlideAccessibility {
         return values
     }
 
+    /// Batch optional metadata on one element. Unsupported attributes are
+    /// absent. A failed transport falls back to the original individual reads.
+    /// Values are deliberately excluded until the secure-field check succeeds.
+    public static func controlMetadata(_ element: AXUIElement) -> [String:AnyObject] {
+        let keys = [kAXRoleAttribute,kAXSubroleAttribute,kAXEnabledAttribute,kAXTitleAttribute,
+                    kAXDescriptionAttribute,kAXPlaceholderValueAttribute,kAXSelectedAttribute]
+        var raw: CFArray?
+        var result: [String:AnyObject] = [:]
+        guard AXUIElementCopyMultipleAttributeValues(element,keys as CFArray,[],&raw) == .success,
+              let raw, CFArrayGetCount(raw) == keys.count else {
+            for key in keys {result[key] = attribute(element,key)}
+            return result
+        }
+        for (key,value) in zip(keys,raw as [AnyObject]) {
+            if CFGetTypeID(value) == CFNullGetTypeID() {continue}
+            if CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetType(value as! AXValue) == .axError {
+                if key == kAXSubroleAttribute {result[key] = attribute(element,key)}
+                continue
+            }
+            result[key] = value
+        }
+        return result
+    }
+
     /// Fast path for an already focused, single standard document. The host
     /// still checks overlays and cancellation immediately before posting.
     public static func matchesKeyboardTarget(app:AXUIElement,window:AXUIElement,
@@ -52,8 +76,9 @@ public enum GlideAccessibility {
     }
 
     public static func bounds(of element: AXUIElement) -> CGRect? {
-        guard let pos = attribute(element, kAXPositionAttribute),
-              let size = attribute(element, kAXSizeAttribute),
+        let pair = attributes(element,[kAXPositionAttribute,kAXSizeAttribute])
+        guard let pos = pair?[0] ?? attribute(element, kAXPositionAttribute),
+              let size = pair?[1] ?? attribute(element, kAXSizeAttribute),
               CFGetTypeID(pos) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
         var point = CGPoint.zero, extent = CGSize.zero
         guard AXValueGetValue(pos as! AXValue, .cgPoint, &point),
