@@ -44,4 +44,15 @@ final class InspectionStreamTests:XCTestCase {
         }
         XCTAssertFalse(scheduler.isInspecting)
     }
+
+    func testVisualSourcesKeepOrderAndRejectAmbiguousLabels() throws {
+        let a = GlideVisionInput.Source(label:"left",jpeg:Data([255,216,255,1,255,217]))
+        let b = GlideVisionInput.Source(label:"right",jpeg:Data([255,216,255,2,255,217]))
+        let parts = try GlideVisionInput(prompt:"compare",sources:[b,a]).content
+        XCTAssertEqual(parts.compactMap {$0["text"]},["compare","right","left"])
+        XCTAssertEqual(parts.compactMap {$0["image_url"]},[b,a].map {"data:image/jpeg;base64,"+$0.jpeg.base64EncodedString()})
+        XCTAssertThrowsError(try GlideVisionInput(prompt:"compare",sources:[a,a]))
+        XCTAssertThrowsError(try GlideVisionInput(prompt:"compare",sources:[a,.init(label:"x",jpeg:Data())]))
+        XCTAssertThrowsError(try GlideVisionInput(prompt:"compare",sources:[]))
+    }
 }

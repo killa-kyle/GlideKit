@@ -26,6 +26,30 @@ public struct GlideVisionInput: Sendable {
     public enum Failure: Error { case invalidFrame }
     public let content: [[String: String]]
 
+    public struct Source:Sendable {
+        public let label:String
+        public let jpeg:Data
+
+        public init(label:String,jpeg:Data) {
+            self.label = label
+            self.jpeg = jpeg
+        }
+    }
+
+    /// Serialize in command order, keeping each source label adjacent to its
+    /// image even when the underlying inspections finished out of order.
+    public init(prompt:String,sources:[Source]) throws {
+        var parts = [["type":"input_text","text":prompt]]
+        var labels = Set<String>()
+        guard !sources.isEmpty else {throw Failure.invalidFrame}
+        for source in sources {
+            let label = source.label.trimmingCharacters(in:.whitespacesAndNewlines)
+            guard !label.isEmpty, labels.insert(label).inserted else {throw Failure.invalidFrame}
+            parts += try Self(prompt:label,jpeg:source.jpeg).content
+        }
+        content = parts
+    }
+
     public init(prompt: String, jpeg: Data? = nil) throws {
         var parts = [["type":"input_text", "text":prompt]]
         if let jpeg {
