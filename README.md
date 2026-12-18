@@ -229,3 +229,45 @@ For providers that accept structured output, Glide uses `plannedLaunchSchema` wi
 * `observe` carries no queued input. The reason distinguishes a request for no input, a missing observation, and a non-open operation.
 
 Clear the prior continuation and conditional reply before handling a new proposal. If the mode and steps disagree, discard the proposed input and use the normal observation path. Keep ordinary act commands separate from launch continuations. A matching intent does not authorize native events.
+
+### Streaming hosts
+
+Use `GlideEngineStream<Observation, Command>` for a provider that sends
+complete commands while it is still receiving observations. Keep one
+stream per steering generation and a dedicated execution runtime.
+Publish approved observations with their original monotonic acquisition
+time. Pass the returned frame ID back with zero-based, consecutively
+numbered packets. Keep frame IDs locally if the transport uses its own IDs.
+
+`enqueue` returns command IDs immediately. The synchronous event sink
+receives frames and individual ready and result events. Keep that sink
+short. Encode images and perform network I/O asynchronously. Receiving a
+newer frame does not obsolete an earlier instruction on its own. Check the
+live window, focus and authorization again in dispatch. Interrupt and
+create a new stream on retargeting or steering. On failure the stream
+accounts for unstarted commands as skipped and closes. Await `flush()` to
+join the current drain before teardown.
+
+```swift
+@MainActor
+func connect<Frame, Action>(
+    runtime: GlideExecutionRuntime,
+    send: @escaping @MainActor (GlideEngineStream<Frame, Action>.Event) -> Void,
+    verify: @escaping @MainActor (GlideEngineStream<Frame, Action>.FrameID, Action) throws -> Void,
+    post: @escaping @MainActor (Action) -> Void
+) -> GlideEngineStream<Frame, Action> {
+    GlideEngineStream(runtime: runtime, send: send) { frame, action, attempt, ticket in
+        try verify(frame, action)
+        try ticket.post {
+            post(action)
+            attempt.markIssued()
+        }
+    }
+}
+```
+
+The timeline counts receipts for issued input relative to each frame.
+A delayed receipt can follow the frame even if input already reached the
+app. Only a fresh observation can establish the effect. Request/response
+adapters can use `GlideDeliveryTimeline` independently without executing
+incomplete provider output.

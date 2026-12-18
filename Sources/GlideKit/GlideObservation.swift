@@ -57,6 +57,7 @@ public final class GlideInterruption: @unchecked Sendable {
                 operation()
             }
         }
+        var isCurrent:Bool {owner.lock.withLock {owner.generation == generation}}
         public func check() throws {
             try Task.checkCancellation()
             guard owner.lock.withLock({owner.generation == generation}) else {throw CancellationError()}

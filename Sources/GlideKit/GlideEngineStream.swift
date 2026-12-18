@@ -1,0 +1,150 @@
+import Foundation
+
+/// Task-local causality. A receipt before capture does not prove the UI has repainted.
+@MainActor public final class GlideDeliveryTimeline {
+    public struct Frame: Sendable, Equatable {
+        public let captured: ContinuousClock.Instant
+        public let issuedBeforeCapture: Int
+        public let issuedSinceCapture: Int
+        public let pending: Int
+        public var prompt:String {
+            "input_receipts_before_frame=\(issuedBeforeCapture) after_frame=\(issuedSinceCapture) pending=\(pending). Delivery may precede repaint. Never replay uncertain input."
+        }
+    }
+
+    private var pending = Set<UUID>()
+    private var issued = [ContinuousClock.Instant]()
+    public init() {}
+    public func record(_ event:GlideExecutionRuntime.Event) {
+        switch event {
+        case .ready(let id): pending.insert(id)
+        case .result(let receipt):
+            if pending.remove(receipt.id) != nil && receipt.inputIssued {issued.append(.now)}
+        }
+    }
+
+    public func frame(at captured:ContinuousClock.Instant) -> Frame {
+        var low = 0, high = issued.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if issued[mid] <= captured {low = mid + 1} else {high = mid}
+        }
+        return Frame(captured:captured,issuedBeforeCapture:low,issuedSinceCapture:issued.count-low,pending:pending.count)
+    }
+}
+
+/// One steering generation per stream. Observations and complete command
+/// packets can arrive independently. The host owns authorization and transport.
+@MainActor public final class GlideEngineStream<Observation,Command> {
+    public enum Failure:Error {case closed, invalidSequence, staleFrame, empty}
+    public struct FrameID:Hashable,Sendable {
+        fileprivate let generation:UUID
+        public let id:UUID
+        public let captured:ContinuousClock.Instant
+    }
+    public struct Frame {
+        public let id:FrameID
+        public let observation:Observation
+        public let timing:GlideDeliveryTimeline.Frame
+    }
+    public enum Event {
+        case observation(Frame)
+        case command(GlideExecutionRuntime.Event)
+        case stopped
+    }
+    public typealias Dispatch = @MainActor (FrameID,Command,GlideCommandBatch.Attempt,GlideInterruption.Ticket) async throws -> Void
+    private struct Packet {
+        let batch:GlideCommandBatch
+        let frame:FrameID
+        let commands:[Command]
+    }
+    private let runtime:GlideExecutionRuntime
+    private let ticket:GlideInterruption.Ticket
+    private let timeline = GlideDeliveryTimeline()
+    private let send:@MainActor (Event)->Void
+    private let dispatch:Dispatch
+    private var sequence = GlideBatchSequence()
+    private let generation = UUID()
+    private var latest:FrameID?
+    private var queue = ArraySlice<Packet>()
+    private var worker:Task<Void,Never>?
+    public private(set) var closed = false
+
+    /// Use a runtime dedicated to this connection. Interrupt cancels its active inspection and input.
+    public init(runtime:GlideExecutionRuntime, send:@escaping @MainActor (Event)->Void,
+                dispatch:@escaping Dispatch) {
+        self.runtime = runtime
+        self.ticket = runtime.streamTicket()
+        self.send = send
+        self.dispatch = dispatch
+    }
+
+    /// Supply the acquisition instant, never the time encoding finished.
+    @discardableResult public func publish(_ observation:Observation, captured:ContinuousClock.Instant) throws -> FrameID {
+        guard !closed else {throw Failure.closed}
+        try ticket.check()
+        guard captured <= .now, latest.map({captured > $0.captured}) ?? true else {throw Failure.staleFrame}
+        let id = FrameID(generation:generation,id:UUID(),captured:captured)
+        latest = id
+        send(.observation(.init(id:id,observation:observation,timing:timeline.frame(at:captured))))
+        return id
+    }
+
+    /// Accept only complete authorized commands. Never enqueue a provider delta.
+    /// Dispatch must recheck the live target, including after any earlier packet.
+    @discardableResult public func enqueue(_ commands:[Command], sequence number:UInt64,
+                                          frame:FrameID) throws -> [UUID] {
+        guard !closed else {throw Failure.closed}
+        try ticket.check()
+        guard frame.generation == generation else {throw Failure.staleFrame}
+        guard !commands.isEmpty else {throw Failure.empty}
+        guard sequence.admit(number) else {throw Failure.invalidSequence}
+        let batch = GlideCommandBatch(count:commands.count)
+        queue.append(Packet(batch:batch,frame:frame,commands:commands))
+        if worker == nil {worker = Task {await drain()}}
+        for id in batch.ids {emit(.ready(id))}
+        return batch.ids
+    }
+
+    private func emit(_ event:GlideExecutionRuntime.Event) {
+        timeline.record(event)
+        send(.command(event))
+    }
+
+    private func drain() async {
+        defer {worker = nil}
+        while let packet = queue.popFirst() {
+            if queue.isEmpty {queue = []}
+            else if queue.startIndex >= 64 && queue.startIndex >= queue.count {
+                // Release consumed payloads even for a continuously busy host.
+                queue = ArraySlice(Array(queue))
+            }
+            if closed {
+                packet.batch.skipRemaining()
+                for receipt in packet.batch.results() {emit(.result(receipt))}
+                continue
+            }
+            do {
+                try await runtime.execute([packet.batch],ticket:ticket,onEvent:{ [self] event in
+                    if case .result = event {emit(event)}
+                }) { [dispatch] ticket in
+                    try await packet.batch.perform(packet.commands,ticket:ticket) {command,attempt in
+                        attempt.beginDispatch()
+                        try await dispatch(packet.frame,command,attempt,ticket)
+                    }
+                }
+            } catch {
+                if !closed {closed = true; runtime.interrupt(ifCurrent:ticket)}
+            }
+        }
+        if closed {send(.stopped)}
+    }
+
+    public func flush() async {await worker?.value}
+    public func interrupt() {
+        guard !closed else {return}
+        closed = true
+        runtime.interrupt(ifCurrent:ticket)
+        if worker == nil {send(.stopped)}
+    }
+}

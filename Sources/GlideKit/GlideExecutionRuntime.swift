@@ -23,6 +23,13 @@ import Foundation
         self.fence = fence
     }
 
+    func streamTicket() -> GlideInterruption.Ticket {interruption.ticket()}
+
+    // A retiring stream must not cancel a newer steering generation.
+    func interrupt(ifCurrent ticket:GlideInterruption.Ticket) {
+        if ticket.isCurrent {interrupt()}
+    }
+
     public func interrupt() {
         interruption.interrupt()
         scheduler.cancelAll()
