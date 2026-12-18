@@ -552,6 +552,26 @@ This adapter uses guided generation on local accessibility text. It does
 not consume screenshots, switch to a hosted provider or execute commands.
 Generation streams internally. Only a complete decision is returned.
 
+When calling `propose` for a read-only turn, pass only eligible unread
+apps in `unreadSources`. For up to twelve named candidates the local model
+selects sources from the goal alone. A completed inspect selection can return
+before the model has generated the rest of the list. Check
+`proposal.streamedInspection` to identify this route. It does not measure
+the time saved or prove that more tokens were pending. Recheck the turn
+and target before inspection. Set `streamInspections: false` to compare
+with selection inside the full decision.
+
+For multi-source readings, `GlideDeviceInference.summarize(goal:readings:)`
+keeps the host's source lines and asks a separate local session for any
+requested conclusion. The desktop adapter and LiveInspector share this
+step. For one decimal per reading the model can choose a
+`GlideReadingReduction.Operation` and Swift computes the result from the
+source values. Other providers can call `GlideReadingReduction` directly.
+Use the locale of the readings. The parser cannot verify comparable units,
+identify version semantics or determine which calculation the user intended.
+Unsupported formats fall back to local text generation. Validate the
+conclusion and recheck observation freshness before presenting it.
+
 The optional returned `WriteReply` is conditional. Resolve it only against
 the admitted turn after delivery and an exact, fresh editor readback. If that
 check fails, continue observing. Successful delivery alone cannot verify
