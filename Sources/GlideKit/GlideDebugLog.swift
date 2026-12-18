@@ -16,6 +16,7 @@ import Combine
         case plan(Int, Int)
         case decision(Int, GlideDecision.Operation, Int, Duration)
         case queue(Int), continued(Int), fallback, refresh
+        case rejected(GlideCommandContinuation.Rejection)
         case targets(Int, Int)
         case ended(Int, Int, Bool)
 
@@ -34,6 +35,7 @@ import Combine
                 return "#\(n)  \(op.rawValue)  ·  \(count) actions  ·  \(seconds(duration))"
             case .queue(let n): return "Continuation proposed  ·  \(n) items"
             case .continued(let n): return "Continued locally  ·  \(n) actions"
+            case .rejected(let reason): return "Continuation  ·  "+reason.rawValue
             case .fallback: return "Continuation dropped  ·  requesting a new plan"
             case .refresh: return "View changed  ·  refreshing"
             case .targets(let blocked,let total): return "Covered controls  \(blocked)/\(total)"

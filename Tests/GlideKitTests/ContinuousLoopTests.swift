@@ -2,6 +2,35 @@ import XCTest
 @testable import GlideKit
 
 final class ContinuousLoopTests: XCTestCase {
+    @MainActor func testDestinationBoundContinuation() async throws {
+        var session = GlideEngineSession(goal:"Use an editor")
+        let open = try session.submit(observation:"desktop")
+        try session.admit(.init(operation:.open,app:"Editor",window:"Draft"),for:open)
+        try session.report("opened",for:open)
+        let next = try session.submit(observation:"focused")
+        var clock = GlideObservationClock()
+        let frame = clock.observe(target:UUID())
+        let changed = clock.observe(target:frame.target)
+        func staged() -> GlideCommandContinuation {
+            let command = GlideCommandContinuation(turn:open,actions:["keys abc"],blank:false,reply:nil)
+            XCTAssertTrue(command.bind(after:open,to:frame))
+            return command
+        }
+        let valid = staged()
+        let step = try valid.claim(in:session,for:next,frame:frame,app:"Editor",title:"Draft")
+        XCTAssertEqual(step.actions.count,3)
+        XCTAssertThrowsError(try valid.claim(in:session,for:next,frame:frame,app:"Editor",title:"Draft"))
+        let stale = staged()
+        XCTAssertThrowsError(try stale.claim(in:session,for:next,frame:changed,app:"Editor",title:"Draft"))
+        XCTAssertThrowsError(try stale.claim(in:session,for:next,frame:frame,app:"Editor",title:"Draft"))
+        XCTAssertThrowsError(try staged().claim(in:session,for:next,frame:frame,app:"Editor",title:"Other"))
+        XCTAssertThrowsError(try staged().claim(in:session,for:next,frame:frame,app:"Other",title:"Draft"))
+        XCTAssertThrowsError(try staged().claim(in:session,for:open,frame:frame,app:"Editor",title:"Draft"))
+        XCTAssertFalse(staged().bind(after:open,to:changed))
+        let modal = clock.observe(target:frame.target,overlay:.sheet)
+        XCTAssertThrowsError(try staged().claim(in:session,for:next,frame:modal,app:"Editor",title:"Draft"))
+    }
+
     func testWindowTargetSeparatesBlankFromNamedDocuments() throws {
         typealias Target = GlideContinuousLoop.WindowTarget
         let unnamed = GlideDecision(operation:.open, app:"Editor")
