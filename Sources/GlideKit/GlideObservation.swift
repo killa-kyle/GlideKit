@@ -74,14 +74,34 @@ public final class GlideInterruption: @unchecked Sendable {
 /// Hosts must verify live identity and sharing before use, retire on input,
 /// and revalidate after inference. This never authorizes input.
 public struct GlidePlanningFrame {
+    /// Snapshot before starting asynchronous AX or pixel acquisition.
+    /// Retiring an empty slot also invalidates work still being encoded.
+    public struct Fence: Equatable, Sendable {
+        fileprivate let id: UUID
+    }
+    public private(set) var fence = Fence(id:UUID())
+    private var retiredThrough: ContinuousClock.Instant?
     private var pending: (GlideObservation, ContinuousClock.Instant)?
     public init() {}
 
     public mutating func register(_ observation: GlideObservation, captured: ContinuousClock.Instant) {
-        pending = (observation, captured)
+        register(observation,captured:captured,under:fence)
     }
 
-    public mutating func retire() { pending = nil }
+    @discardableResult public mutating func register(_ observation: GlideObservation,
+        captured: ContinuousClock.Instant, under submission: Fence) -> Bool {
+        guard submission == fence, captured <= .now,
+              retiredThrough.map({captured > $0}) ?? true,
+              pending.map({captured > $0.1}) ?? true else {return false}
+        pending = (observation, captured)
+        return true
+    }
+
+    public mutating func retire() {
+        if let time = pending?.1 {retiredThrough = time}
+        pending = nil
+        fence = Fence(id:UUID())
+    }
 
     public mutating func take(_ observation: GlideObservation, captured: ContinuousClock.Instant,
                               now: ContinuousClock.Instant = .now) -> Bool {

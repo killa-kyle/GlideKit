@@ -263,22 +263,43 @@ final class ContinuousLoopTests: XCTestCase {
 
     func testPlanningFrameIsFreshSingleUseAndBoundToOneObservation() {
         var clock = GlideObservationClock()
-        let target = UUID(), stamp = clock.observe(target:target), time = ContinuousClock.now
+        let target = UUID(), stamp = clock.observe(target:target)
+        var time = ContinuousClock.now.advanced(by:.seconds(-1))
         var frame = GlidePlanningFrame()
         frame.register(stamp,captured:time)
         XCTAssertTrue(frame.take(stamp,captured:time,now:time.advanced(by:.milliseconds(250))))
         XCTAssertFalse(frame.take(stamp,captured:time,now:time))
+        time = time.advanced(by:.milliseconds(1))
         frame.register(stamp,captured:time)
         XCTAssertFalse(frame.take(clock.observe(target:target),captured:time,now:time))
         XCTAssertFalse(frame.take(stamp,captured:time,now:time))
+        time = time.advanced(by:.milliseconds(1))
         frame.register(stamp,captured:time)
         XCTAssertFalse(frame.take(stamp,captured:time,now:time.advanced(by:.milliseconds(251))))
+        time = time.advanced(by:.milliseconds(1))
         frame.register(stamp,captured:time)
         frame.retire()
         XCTAssertFalse(frame.take(stamp,captured:time,now:time))
         let menu = clock.observe(target:target,overlay:.menu)
+        time = time.advanced(by:.milliseconds(1))
         frame.register(menu,captured:time)
         XCTAssertFalse(frame.take(menu,captured:time,now:time))
+    }
+
+    func testCaptureRetirementRejectsLateEncodersWithoutReplacingNewerPixels() {
+        var clock = GlideObservationClock()
+        let stamp = clock.observe(target:UUID())
+        var frame = GlidePlanningFrame()
+        let original = frame.fence
+        frame.retire()
+        XCTAssertFalse(frame.register(stamp,captured:.now,under:original))
+        let active = frame.fence, t = ContinuousClock.now.advanced(by:.milliseconds(-1))
+        XCTAssertTrue(frame.register(stamp,captured:t,under:active))
+        XCTAssertFalse(frame.register(stamp,captured:t.advanced(by:.milliseconds(-1)),under:active))
+        XCTAssertTrue(frame.take(stamp,captured:t,now:t))
+        XCTAssertFalse(frame.register(stamp,captured:t,under:frame.fence))
+        XCTAssertFalse(frame.register(stamp,captured:.now,under:active))
+        XCTAssertTrue(frame.register(stamp,captured:.now,under:frame.fence))
     }
 
     func testLaunchIntentRequiresConsistentCommands() throws {
