@@ -536,3 +536,9 @@ The result proposes a read-only inspection and an expected task outcome. It cann
 Glide opts in when launched with both `GLIDE_JEV_MCP_URL` and `GLIDE_JEV_TOKEN` in its environment. It additionally requires full access, a current task sharing grant and a ChatGPT session. It prepares the primary connection during classification. The app does not persist either variable.
 
 For two explicitly named sources, `followingRead` can propose a second independent inspection. A host should retain the first observation only for that pair, check its identity and grant again, and attach both observations to one planning request in receipt order. Always schedule the reads individually, with separate results. Discard the continuation when the first inspection fails, the target changes, or the user steers the session.
+
+## Updating a decision in flight
+
+Use `session.begin(on: frame, observing: callback)` to receive the next live frames for an individual generation. The callback receives the generation, fresh frame ID and typed observation synchronously on the main actor. It can forward the observation to a provider or call `generation.cancel()` to reject a late completion without interrupting unrelated generations. Keep network work off the callback. A replacement started on the fresh frame will receive subsequent observations.
+
+Callbacks end on cancellation, submission, steering, speech interruption or session stop. Canceling a generation prevents submission of its draft. The host still owns cancellation of a running provider request. Once submitted, commands report results through the session feedback handler.

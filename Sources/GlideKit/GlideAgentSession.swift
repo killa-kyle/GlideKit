@@ -10,6 +10,7 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
 @MainActor public final class GlideProviderSession<Observation:Sendable,Command:Sendable> {
     public typealias Channel = GlideInferenceChannel<Observation,Command>
     public typealias Frame = Channel.Stream.FrameID
+    public typealias Observer = @MainActor (Generation,Frame,Observation) -> Void
     public typealias Driver = @MainActor (GlideCommandBatch.Attempt,GlideInterruption.Ticket) async throws -> Void
     public typealias Handler = @MainActor (Command,GlideCommandBatch.Attempt,GlideInterruption.Ticket) async throws -> Void
 
@@ -31,7 +32,8 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         deinit {
             guard let session else {return}
             let packet = Channel.Generation.Batch(batch:nextBatch,updates:[.init(id:id,op:.cancelled)])
-            Task { @MainActor [weak session,frame,revision] in
+            Task { @MainActor [weak session,frame,revision,id] in
+                session?.observers[id] = nil
                 _ = try? session?.channel.receive(packet,for:frame,revision:revision)
             }
         }
@@ -53,6 +55,7 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         }
 
         public func cancel() {
+            session?.observers[id] = nil
             _ = try? send(.cancelled)
             session = nil
         }
@@ -64,6 +67,7 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
             guard let owner = session, let key = try send(.ready,command:[command]).first else {
                 throw Channel.Failure.invalidPacket
             }
+            owner.observers[id] = nil
             session = nil
             let submission = Submission(owner,key,revision)
             owner.jobs[key] = Work(driver,submission)
@@ -116,6 +120,7 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         }
     }
     private var awaiting:[Frame:CheckedContinuation<Observation,Error>] = [:]
+    private var observers:[UUID:@MainActor (Frame,Observation)->Void] = [:]
     private var jobs:[UUID:Work] = [:]
     private var reader:Task<Void,Never>?
     private var closed = false
@@ -152,7 +157,15 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
     deinit {reader?.cancel()}
 
     @discardableResult public func observe(_ value:Observation,captured:ContinuousClock.Instant) throws -> Frame {
-        try channel.observe(value,captured:captured,revision:revision)
+        let current = revision
+        let frame = try channel.observe(value,captured:captured,revision:current)
+        // Snapshot the IDs. A callback can cancel, submit or start a replacement.
+        // Never replay this observation to the replacement it just created.
+        for key in observers.keys where !closed && current == revision {
+            observers[key]?(frame,value)
+        }
+        guard !closed, current == revision else {throw CancellationError()}
+        return frame
     }
 
     /// Deliver the reviewed observation in order with receipts and steering.
@@ -172,6 +185,7 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
     }
 
     private func retireFrames() {
+        observers.removeAll()
         for waiter in awaiting.values {waiter.resume(throwing:CancellationError())}
         awaiting.removeAll()
     }
@@ -196,10 +210,20 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         }
     }
 
-    public func begin(on frame:Frame) throws -> Generation {
+    /// Forward fresh observations synchronously before a late completion
+    /// can submit on this actor. Cancel only the affected generation, or
+    /// forward the sample to a duplex provider. Keep this callback nonblocking.
+    public func begin(on frame:Frame, observing:Observer? = nil) throws -> Generation {
         try Task.checkCancellation()
         guard !closed else {throw CancellationError()}
-        return try Generation(self,frame)
+        let update = try Generation(self,frame)
+        if let observing {
+            observers[update.id] = { [weak update] next,sample in
+                guard let update else {return}
+                observing(update,next,sample)
+            }
+        }
+        return update
     }
 }
 

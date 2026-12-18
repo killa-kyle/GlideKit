@@ -641,3 +641,33 @@ extension EngineStreamTests {
         XCTAssertNil(GlideInspectionRouter(endpoint:URL(string:"http://localhost")!,bearer:"test"))
     }
 }
+
+extension EngineStreamTests {
+    @MainActor func testNewEvidenceCanRetireOneGenerationBeforeLateSubmit() async throws {
+        typealias Session = GlideProviderSession<String,String>
+        let link = try Session(instruction:"compare") {_ in}
+        defer {link.stop()}
+        let original = try link.observe("original",captured:.now)
+        var replacement:Session.Generation?
+        var observed = [String]()
+        var executed = [String]()
+        let first = try link.begin(on:original) { update,next,value in
+            observed.append(value)
+            update.cancel()
+            replacement = try? link.begin(on:next) {_,_,_ in XCTFail("Replayed old sample")}
+        }
+        let other = try link.begin(on:original)
+        try first.append("in flight")
+        try link.observe("changed",captured:.now)
+        XCTAssertEqual(observed,["changed"])
+        XCTAssertThrowsError(try first.submit("obsolete") {_,_,_ in XCTFail()})
+        let driver:Session.Handler = {command,_,_ in executed.append(command)}
+        let one = try other.submit("independent",driver:driver)
+        let two = try XCTUnwrap(replacement).submit("updated",driver:driver)
+        _ = try await one.value()
+        _ = try await two.value()
+        try link.observe("after",captured:.now)
+        XCTAssertEqual(executed,["independent","updated"])
+        XCTAssertEqual(observed,["changed"])
+    }
+}
