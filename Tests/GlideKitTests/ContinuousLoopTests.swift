@@ -2,6 +2,35 @@ import XCTest
 @testable import GlideKit
 
 final class ContinuousLoopTests: XCTestCase {
+    @MainActor func testCompactCommandOnlyReleasesReplyThroughBoundWrite() throws {
+        func decode(_ kind:String,_ steps:[String],_ summary:String = "") throws -> GlideEngineCommand {
+            let data = try JSONSerialization.data(withJSONObject:["command":kind,"destination":"Editor",
+                "window":"","steps":steps,"summary":summary] as [String:Any])
+            return try JSONDecoder().decode(GlideEngineCommand.self,from:data)
+        }
+        var session = GlideEngineSession(goal:"Draft a line")
+        let turn = try session.submit(observation:"Source")
+        let command = try decode("draftAndFinish",["A line"],"Complete")
+        let open = try command.decision(initial:false)
+        XCTAssertEqual(open,GlideDecision(operation:.open,app:"Editor"))
+        let input = try XCTUnwrap(command.continuation(for:turn))
+        XCTAssertTrue(input.blank)
+        XCTAssertEqual(input.reply,"Complete")
+        XCTAssertThrowsError(try decode("draftAndFinish",["Text"]).decision(initial:false))
+        XCTAssertThrowsError(try decode("openKeys",["press command+q"]).continuation(for:turn))
+        for bad in [["keys "],["keys 1 2"],["keys "+String(repeating:"a",count:37)],
+                    ["press return","keys 2"],["press command+q"],["press ;"]] {
+            XCTAssertThrowsError(try decode("openKeys",bad).decision(initial:true))
+        }
+        XCTAssertNoThrow(try decode("openKeys",["press escape","keys 5*4","press return"]).decision(initial:true))
+        XCTAssertThrowsError(try decode("draft",[" "]).decision(initial:true))
+        XCTAssertThrowsError(try decode("act",[]).decision(initial:false))
+        XCTAssertThrowsError(try decode("inspect",["press return"]).decision(initial:false))
+        XCTAssertThrowsError(try decode("act",["press return"]).decision(initial:true))
+        XCTAssertThrowsError(try decode("done",[],"Complete").decision(initial:true))
+        XCTAssertNoThrow(try JSONSerialization.data(withJSONObject:GlideEngineCommand.schema(initial:false)))
+    }
+
     func testTerminalCorrectionCannotDispatchInput() throws {
         func decode(_ op:String, _ text:String) throws -> GlideDecision {
             let data = try JSONSerialization.data(withJSONObject:["operation":op,"message":text])
