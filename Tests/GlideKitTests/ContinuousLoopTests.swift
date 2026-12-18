@@ -673,3 +673,29 @@ extension ContinuousLoopTests {
         XCTAssertThrowsError(try actions(["lines":[] as [String]]))
     }
 }
+
+extension ContinuousLoopTests {
+    func testSeriesRetryRequiresFlatActionsAndStillDeclaresChecks() throws {
+        let schema = GlideEngineCommand.schema(initial:true,allowDone:false,sourceChecks:true,recovering:.series)
+        let fields = try XCTUnwrap(schema["properties"] as? [String:Any])
+        let kinds = try XCTUnwrap((fields["command"] as? [String:Any])?["enum"] as? [String])
+        XCTAssertFalse(kinds.contains("openKeySeries"))
+        XCTAssertTrue(kinds.contains("openKeysAndReturn"))
+        XCTAssertTrue((schema["required"] as? [String])?.contains("checks") == true)
+        let items = (fields["steps"] as? [String:Any])?["items"] as? [String:String]
+        XCTAssertEqual(items?["type"],"string")
+    }
+
+    func testSingleExplicitGroupStillRequiresMatchingCheckAndFinalKey() throws {
+        func route(_ checks:[String],_ steps:[String]) throws -> GlideEngineCommand {
+            let data = try JSONSerialization.data(withJSONObject:["aim":"desktopInput","checks":checks,
+                "command":"openKeySeries","destination":"Source","window":"","steps":[steps],"summary":""] as [String:Any])
+            return try GlideEngineCommand.initialRoute(data).command
+        }
+        let keys = ["press escape","keys a","press return"]
+        XCTAssertEqual(try route(["one"],keys).expandedGroups(),[["press escape","press a","press return"]])
+        XCTAssertThrowsError(try route([],keys))
+        XCTAssertThrowsError(try route(["one","two"],keys))
+        XCTAssertThrowsError(try route(["one"],Array(keys.dropLast())))
+    }
+}

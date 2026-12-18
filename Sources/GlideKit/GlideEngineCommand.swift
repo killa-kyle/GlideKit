@@ -105,27 +105,28 @@ public struct GlideEngineCommand: Decodable {
     }
 
     public static func schema(initial:Bool, allowDone:Bool, sourceChecks:Bool = false,
-                              pendingChecks:Bool = false) -> [String:Any] {
+                              pendingChecks:Bool = false,recovering rejection:RouteRejection? = nil) -> [String:Any] {
         makeSchema(initial:initial,declareOutcome:initial,allowDone:allowDone,
-                   declareChecks:initial && sourceChecks,pendingChecks:pendingChecks)
+                   declareChecks:initial && sourceChecks,pendingChecks:pendingChecks,allowSeries:rejection != .series)
     }
 
     private static func makeSchema(initial:Bool,declareOutcome:Bool,allowDone:Bool,
-                                   declareChecks:Bool = false,pendingChecks:Bool = false) -> [String:Any] {
+                                   declareChecks:Bool = false,pendingChecks:Bool = false,allowSeries:Bool = true) -> [String:Any] {
+        let series = declareChecks && allowSeries
         let kinds = Kind.allCases.filter { kind in
-            if kind == .openKeySeries {return declareChecks}
+            if kind == .openKeySeries {return series}
             if pendingChecks && [.draft,.draftAndFinish,.done].contains(kind) {return false}
             if kind == .done {return !initial && allowDone}
             return !initial || kind != .act
         }
-        let seriesFormat = declareChecks ? " For openKeySeries use one nested array of actions per check. Each starts with press escape and ends with press return. No equals. Leave summary empty." : ""
+        let seriesFormat = series ? " For openKeySeries use one nested array of actions per check. Each starts with press escape and ends with press return. No equals. Leave summary empty." : ""
         let string = ["type":"string"]
         let lines:[String:Any] = ["type":"object","additionalProperties":false,"required":["lines"],
             "properties":["lines":["type":"array","items":string,"minItems":1,"maxItems":400] as [String:Any]],
             "description":"Insert text once. One literal string per line, including empty lines."]
         let group:[String:Any] = ["type":"array","items":string,"minItems":3,"maxItems":GlideDecision.planLimit,
             "description":"One independent group of keyboard actions in execution order."]
-        let step:[String:Any] = initial && !declareChecks ? string :
+        let step:[String:Any] = initial && !series ? string :
             ["anyOf":[string as [String:Any],initial ? group : lines]]
         var fields: [String:Any] = [
             "command":["type":"string","enum":kinds.map(\.rawValue)] as [String:Any],
@@ -165,7 +166,7 @@ public struct GlideEngineCommand: Decodable {
             switch self {
             case .malformed: reason = "Return one complete command matching the response schema."
             case .declaration: reason = "Declare aim and checks. Use unique nonempty check labels up to 80 characters, or [] for no checks."
-            case .series: reason = "For openKeySeries give one nested array per check containing press escape, keys LITERAL and press return. No equals. Keep summary empty. At most 36 presses total."
+            case .series: reason = "Retain all required check labels in order. Perform only the first check now with openKeys or openKeysAndReturn using flat action strings. If that requires inspecting the destination first, use open."
             case .command: reason = "Use the exact steps and summary format for the chosen command."
             }
             return "Initial command rejected before execution. No input issued. " + reason
@@ -260,7 +261,7 @@ public struct GlideEngineCommand: Decodable {
     public func expandedGroups() throws -> [[String]] {
         let invalid = GlideEngineSession.Failure.invalid
         guard command == .openKeySeries, outcome == .draft || outcome == .input,
-              let checks, checks.count >= 2, summary.isEmpty else {throw invalid}
+              let checks, !checks.isEmpty, summary.isEmpty else {throw invalid}
         _ = try SourceChecks(checks)
         let groups = try actionGroups ?? steps.map {step -> [String] in
             let fields = step.components(separatedBy:" ")
