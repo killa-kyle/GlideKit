@@ -22,6 +22,16 @@ import Foundation
         self.reply = reply
     }
 
+    /// An unnamed literal write must resolve to an empty editor. Never relax
+    /// a named target and never infer an editor from a future step in the goal.
+    public convenience init(turn: GlideEngineSession.Turn, response: GlideContinuousLoop.Response) {
+        let literal = response.afterOpen.count == 1 &&
+            response.afterOpen[0].trimmingCharacters(in:.whitespacesAndNewlines).lowercased().hasPrefix("type ")
+        self.init(turn:turn, actions:response.afterOpen,
+                  blank:response.windowTarget == .blankEditor || (response.windowTarget == .focused && literal),
+                  reply:response.onVerifiedWrite)
+    }
+
     /// An intervening capture must not silently rebind a queued command.
     @discardableResult public func bind(after turn: GlideEngineSession.Turn, to frame: GlideObservation) -> Bool {
         guard !consumed, destination == nil, origin == turn.id, frame.overlay == nil else {

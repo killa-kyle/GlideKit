@@ -2,6 +2,22 @@ import XCTest
 @testable import GlideKit
 
 final class ContinuousLoopTests: XCTestCase {
+    @MainActor func testEditorRequirementFollowsOnlyCurrentAction() async throws {
+        var session = GlideEngineSession(goal:"Use two apps")
+        let turn = try session.submit(observation:"desktop")
+        func command(_ actions:[String], _ target:String = "focused") throws -> GlideCommandContinuation {
+            let data = try JSONSerialization.data(withJSONObject:["windowTarget":target,"afterOpen":actions])
+            return try GlideCommandContinuation(turn:turn,response:JSONDecoder().decode(GlideContinuousLoop.Response.self,from:data))
+        }
+        XCTAssertFalse(try command(["press escape","keys 123","press return"]).blank)
+        XCTAssertTrue(try command(["type hello"]).blank)
+        XCTAssertFalse(try command(["type hello"],"exact").blank)
+        XCTAssertTrue(try command(["keys abc"],"blankEditor").blank)
+        let fields = try XCTUnwrap(GlideContinuousLoop.commandSchema["properties"] as? [String:Any])
+        let selector = try XCTUnwrap(fields["windowTarget"] as? [String:Any])
+        XCTAssertEqual(selector["enum"] as? [String],["focused","exact"])
+    }
+
     @MainActor func testDestinationBoundContinuation() async throws {
         var session = GlideEngineSession(goal:"Use an editor")
         let open = try session.submit(observation:"desktop")

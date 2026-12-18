@@ -134,6 +134,20 @@ public actor GlideContinuousLoop {
         return result
     }
 
+    /// When the engine emits a typed continuation, the action determines
+    /// editor eligibility. The model only needs to select the current window.
+    public static var commandSchema: [String:Any] {
+        var result = targetedSchema
+        var fields = result["properties"] as? [String:Any] ?? [:]
+        fields["windowTarget"] = ["type":"string", "enum":["focused","exact"]]
+        result["properties"] = fields
+        return result
+    }
+
+    public static let commandInstructions = """
+    Select only the destination of THIS command. Use windowTarget focused with window "" for unnamed destinations including blank documents. Use exact only for a literal title from the user or observation. Always attach known keystrokes to open in afterOpen now. Do not wait to inspect before proposing them. For a blank document attach one type action. The client checks the matching destination before dispatching either kind of input.
+    """
+
     public static let targetInstructions = """
     Set windowTarget to focused and window to "" by default. For open into an unnamed blank document use windowTarget blankEditor, window "", and include the complete literal in afterOpen now. The client checks that the only document is unsaved, empty and focused. Use exact only for a specific title supplied by the user or observed on screen. Never infer a name from an app or a description.
     """
