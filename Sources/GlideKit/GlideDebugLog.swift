@@ -7,6 +7,7 @@ import Combine
         case observe, validate, select, input, execute, replan
         case frameToRequest = "frame-to-request"
         case firstChunk = "First chunk"
+        case routeTimeout = "route-timeout"
     }
     public enum Event {
         case started

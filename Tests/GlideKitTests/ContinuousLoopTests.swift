@@ -354,6 +354,29 @@ final class ContinuousLoopTests: XCTestCase {
         XCTAssertNil(reply.resolve(in:session,verified:true))
     }
 
+    func testStreamProgressDeadlineCannotReopenOrOutliveTheAttempt() {
+        let start = ContinuousClock.now
+        func time(_ seconds:Int) -> ContinuousClock.Instant {start.advanced(by:.seconds(seconds))}
+        var deadline = GlideContinuousLoop.Deadline(now:start,timeout:.seconds(18),
+            progress:.init(first:.seconds(12),idle:.seconds(6)))
+        XCTAssertEqual(deadline.next,time(12))
+        deadline.receivedText(at:time(1))
+        XCTAssertEqual(deadline.next,time(7))
+        deadline.receivedText(at:time(6))
+        XCTAssertEqual(deadline.next,time(12))
+        deadline.receivedText(at:time(12))
+        XCTAssertEqual(deadline.next,time(12))
+        var retry = GlideContinuousLoop.Deadline(now:start,timeout:.seconds(18),
+            progress:.init(first:.seconds(12),idle:.seconds(6)))
+        XCTAssertNotEqual(retry.id,deadline.id)
+        retry.receivedText(at:time(11))
+        retry.receivedText(at:time(16))
+        XCTAssertEqual(retry.next,time(18))
+        var standard = GlideContinuousLoop.Deadline(now:start,timeout:.seconds(40),progress:nil)
+        standard.receivedText(at:time(1))
+        XCTAssertEqual(standard.next,time(40))
+    }
+
     func testStopIsTerminal() async throws {
         let loop = GlideContinuousLoop()
         await loop.stop()

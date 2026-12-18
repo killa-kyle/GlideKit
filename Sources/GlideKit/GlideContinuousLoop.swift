@@ -3,7 +3,53 @@ import Foundation
 /// One Responses connection per goal. The caller supplies its authenticated
 /// request and session. No pending command queue or automatic replay.
 public actor GlideContinuousLoop {
-    public enum Failure: Error { case busy, closed, invalidEvent, rejected }
+    public enum Failure: Error { case busy, closed, invalidEvent, rejected, timedOut }
+    public struct ProgressTimeout: Sendable {
+        public let first: Duration
+        public let idle: Duration
+        public init(first: Duration, idle: Duration) {
+            self.first = first
+            self.idle = idle
+        }
+    }
+
+    struct Deadline {
+        let id = UUID()
+        let limit: ContinuousClock.Instant
+        private let progress: ProgressTimeout?
+        private(set) var next: ContinuousClock.Instant
+
+        init(now: ContinuousClock.Instant, timeout: Duration, progress: ProgressTimeout?) {
+            limit = now.advanced(by:timeout)
+            self.progress = progress
+            next = now.advanced(by:min(timeout,progress?.first ?? timeout))
+        }
+
+        mutating func receivedText(at now: ContinuousClock.Instant) {
+            guard now < next, let progress else {return}
+            next = min(limit,now.advanced(by:progress.idle))
+        }
+    }
+    private var deadline: Deadline?
+    private var expired: UUID?
+    private var timer: Task<Void,Error>?
+
+    private func arm(_ id:UUID) {
+        timer?.cancel()
+        timer = Task {try await watch(id)}
+    }
+
+    private func watch(_ id: UUID) async throws {
+        while let current = deadline, current.id == id, !stopped {
+            try Task.checkCancellation()
+            if ContinuousClock.now >= current.next {
+                expired = id
+                socket?.cancel(with:.goingAway,reason:nil)
+                return
+            }
+            try await Task.sleep(until:current.next,clock:.continuous)
+        }
+    }
     private var socket: URLSessionWebSocketTask?
     private var previous: String?
     private var active = false
@@ -17,6 +63,9 @@ public actor GlideContinuousLoop {
     }
 
     private func reset() {
+        timer?.cancel()
+        timer = nil
+        deadline = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         previous = nil
@@ -28,6 +77,7 @@ public actor GlideContinuousLoop {
     /// all receipts since the last response for a continuation.
     public func exchange(session: URLSession, request: URLRequest, body: Data,
                          incrementalInput: Data, timeout: Duration = .seconds(40),
+                         progressTimeout: ProgressTimeout? = nil,
                          progress: (String) async throws -> Void) async throws -> Data {
         guard !stopped else { throw Failure.closed }
         guard !active else { throw Failure.busy }
@@ -40,16 +90,18 @@ public actor GlideContinuousLoop {
             task.maximumMessageSize = 2_097_152
             task.resume()
         }
-        let deadline = Task {
-            try await Task.sleep(for: timeout)
-            task.cancel(with: .goingAway, reason: nil)
-        }
-        defer { deadline.cancel() }
+        let timing = Deadline(now:.now,timeout:timeout,progress:progressTimeout)
+        deadline = timing
+        arm(timing.id)
+        defer { deadline = nil; expired = nil; timer?.cancel(); timer = nil }
         do {
             let message = try Self.create(body, previous: previous, input: incrementalInput)
             return try await withTaskCancellationHandler {
                 try await task.send(.string(message))
                 while true {
+                    try Task.checkCancellation()
+                    guard !stopped else {throw Failure.closed}
+                    guard let next = deadline?.next, ContinuousClock.now < next else {throw Failure.timedOut}
                     let data: Data
                     switch try await task.receive() {
                     case .string(let text): data = Data(text.utf8)
@@ -57,11 +109,17 @@ public actor GlideContinuousLoop {
                     @unknown default: throw Failure.invalidEvent
                     }
                     try Task.checkCancellation()
-                    guard !stopped, let event = try JSONSerialization.jsonObject(with: data) as? [String:Any],
+                    guard !stopped else {throw Failure.closed}
+                    guard ContinuousClock.now < next else {throw Failure.timedOut}
+                    guard let event = try JSONSerialization.jsonObject(with: data) as? [String:Any],
                           let type = event["type"] as? String else { throw Failure.invalidEvent }
                     switch type {
                     case "response.output_text.delta":
                         guard let delta = event["delta"] as? String else { throw Failure.invalidEvent }
+                        if !delta.isEmpty {
+                            deadline?.receivedText(at:.now)
+                            if let revised = deadline?.next, revised < next {arm(timing.id)}
+                        }
                         try await progress(delta)
                     case "response.completed":
                         guard let response = event["response"] as? [String:Any],
@@ -77,6 +135,9 @@ public actor GlideContinuousLoop {
             } onCancel: { task.cancel(with: .goingAway, reason: nil) }
         } catch {
             reset()
+            try Task.checkCancellation()
+            guard !stopped else {throw Failure.closed}
+            if expired == timing.id {throw Failure.timedOut}
             throw error
         }
     }
