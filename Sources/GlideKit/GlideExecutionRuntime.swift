@@ -41,6 +41,41 @@ import Foundation
         try await scheduler.withInspection(timeout:timeout,read)
     }
 
+    /// Independent read request. A retired read still owes a terminal receipt.
+    /// A successful capture is evidence only and never acquires a mutation lease.
+    public func inspect<T>(id:UUID, timeline:GlideDeliveryTimeline, timeout:Duration = .seconds(3),
+                           onState:@escaping @MainActor (GlideDeliveryTimeline.Inspection) -> Void = {_ in},
+                           validate:@escaping @MainActor () throws -> Void = {},
+                           _ read:@escaping @MainActor () async throws -> T) async throws -> T {
+        let ticket = interruption.ticket()
+        func notify(_ phase:GlideDeliveryTimeline.Inspection) {
+            onState(phase)
+            timeline.inspection(id,phase)
+        }
+        notify(.started)
+        do {
+            try ticket.check()
+            try validate()
+            let value = try await observe(timeout:timeout) {
+                try ticket.check()
+                try validate()
+                return try await read()
+            }
+            try ticket.check()
+            try validate()
+            notify(.succeeded)
+            return value
+        } catch {
+            let outcome:GlideDeliveryTimeline.Inspection
+            if error is CancellationError || !ticket.isCurrent || Task.isCancelled {outcome = .retired}
+            else if let reason = error as? GlideCommandScheduler.InspectionError {
+                outcome = reason == .pending ? .pending : .timeout
+            } else {outcome = .failed}
+            notify(outcome)
+            throw error
+        }
+    }
+
     /// Serialize legacy single operations with command batches.
     public func withLease<T>(_ body:@escaping @MainActor () async throws -> T) async throws -> T {
         try await scheduler.withLease(body)

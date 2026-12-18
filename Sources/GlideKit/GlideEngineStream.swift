@@ -14,6 +14,21 @@ import Foundation
 
     private var pending = Set<UUID>()
     private var issued = [ContinuousClock.Instant]()
+    public enum Inspection: String,Sendable {
+        case started, succeeded
+        case pending = "inspection_pending"
+        case timeout = "inspection_timeout"
+        case retired = "turn_ended"
+        case failed = "execution_failed"
+        public var status:String? {
+            switch self {
+            case .started: return nil
+            case .succeeded: return "succeeded"
+            case .pending: return "skipped"
+            case .timeout, .retired, .failed: return "failed"
+            }
+        }
+    }
     /// Transport-neutral event order across steering, independent of model turns.
     /// Supply a lightweight sink (for example an AsyncStream continuation).
     public struct Feedback:Sendable {
@@ -21,6 +36,7 @@ import Foundation
             case delivery(GlideExecutionRuntime.Event)
             case observation(UUID,Frame)
             case memory(GlideMemoryReceipt)
+            case inspection(UUID,Inspection)
         }
         public let sequence:UInt64
         public let emitted:ContinuousClock.Instant
@@ -35,6 +51,7 @@ import Foundation
         sequence += 1
         send(.init(sequence:sequence,emitted:.now,pending:pending.count,issued:issued.count,payload:payload))
     }
+    func inspection(_ id:UUID,_ state:Inspection) {emit(.inspection(id,state))}
     public func committed(_ receipt:GlideMemoryReceipt) {emit(.memory(receipt))}
     @discardableResult public func observed(id:UUID,at captured:ContinuousClock.Instant) -> Frame {
         let timing = frame(at:captured)

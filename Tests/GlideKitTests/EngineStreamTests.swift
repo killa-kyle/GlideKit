@@ -274,3 +274,54 @@ extension EngineStreamTests {
         XCTAssertEqual(prefix.checkpoint.revision,1)
     }
 }
+
+extension EngineStreamTests {
+    @MainActor func testReadOverlapsDeliveryAndReportsRetirementAfterSteering() async throws {
+        var reads = [UUID:[GlideDeliveryTimeline.Inspection]]()
+        let timeline = GlideDeliveryTimeline {event in
+            if case .inspection(let id,let phase) = event.payload {reads[id,default:[]].append(phase)}
+        }
+        let runtime = GlideExecutionRuntime()
+        let channel = GlideInferenceChannel<Int,String>(runtime:runtime,timeline:timeline) {_,_,_,_ in XCTFail()}
+        defer {channel.stop()}
+        let generation = try channel.steer("Read")
+        let id = UUID(), other = UUID()
+        var gate:CheckedContinuation<Void,Never>?
+        let read = Task { @MainActor in
+            try await channel.inspect(id:id,revision:generation) {
+                await withCheckedContinuation {gate = $0}
+                return 42
+            }
+        }
+        while gate == nil {await Task.yield()}
+        defer {gate?.resume()}
+        do {
+            try await channel.inspect(id:other,revision:generation) {XCTFail()}
+            XCTFail("A second inspection ran")
+        } catch GlideCommandScheduler.InspectionError.pending {}
+        XCTAssertEqual(reads[other],[.started,.pending])
+        let results = try await runtime.submit([1]) {_,attempt,ticket in
+            try ticket.post {attempt.markIssued()}
+        }
+        XCTAssertTrue(results[0].inputIssued)
+        XCTAssertEqual(reads[id],[.started])
+        try channel.steer("Correction")
+        gate?.resume()
+        gate = nil
+        do {_ = try await read.value; XCTFail("Retired detail escaped")} catch {}
+        XCTAssertEqual(reads[id],[.started,.retired])
+        XCTAssertEqual(reads[id]?.last?.status,"failed")
+        channel.stop()
+        await channel.flush()
+        var order = [String]()
+        for await input in channel.inputs {
+            switch input {
+            case .inspection(let revision,let request,let phase) where revision == generation && request == id:
+                order.append(phase.rawValue)
+            case .retired(let revision) where revision == generation: order.append("retired")
+            default:break
+            }
+        }
+        XCTAssertEqual(order,["started","turn_ended","retired"])
+    }
+}

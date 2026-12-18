@@ -14,6 +14,8 @@ import Foundation
         case instruction(UUID, ContinuousClock.Instant, String)
         case speechCommitted(UUID, ContinuousClock.Instant, String?)
         case delivery(UUID, GlideExecutionRuntime.Event)
+        case inspection(UUID, UUID, GlideDeliveryTimeline.Inspection)
+        case memory(UUID, GlideMemoryReceipt)
         case retired(UUID)
     }
 
@@ -25,7 +27,7 @@ import Foundation
     public var inputs:AsyncFilterSequence<AsyncStream<Input>> {
         events.filter { [weak self] event in
             switch event {
-            case .delivery, .retired: return true
+            case .delivery, .inspection, .memory, .retired: return true
             case .audio(let id,_,_), .instruction(let id,_,_), .speechStarted(let id,_),
                  .speechCommitted(let id,_,_),
                  .observation(let id,_,_,_):
@@ -41,6 +43,7 @@ import Foundation
                              revision id:UUID) throws -> GlideMemoryReceipt {
         try check(id)
         let receipt = try memory.commit(update)
+        output.yield(.memory(id,receipt))
         timeline.committed(receipt)
         return receipt
     }
@@ -56,6 +59,9 @@ import Foundation
     private var active = [UUID:Stream]()
     private var pending = [UUID:(Stream.FrameID,Generation)]()
     private var terminal = Set<UUID>()
+    private struct Read:Hashable {let revision:UUID; let id:UUID}
+    private var reads = [Read:[CheckedContinuation<Void,Never>]]()
+    private var stopped = Set<UUID>()
     private var sequence:UInt64 = 0
     private var closed = false
 
@@ -78,12 +84,19 @@ import Foundation
                 output.yield(.observation(id,frame.id,frame.observation,frame.timing))
             case .command(let event): output.yield(.delivery(id,event))
             case .stopped:
-                output.yield(.retired(id))
-                self?.active[id] = nil
-                if self?.closed == true && self?.active.isEmpty == true {output.finish()}
+                self?.stopped.insert(id)
+                self?.retireIfDrained(id)
             }
         },dispatch:dispatch)
         active[id] = current
+    }
+
+    private func retireIfDrained(_ id:UUID) {
+        guard stopped.contains(id), !reads.keys.contains(where:{$0.revision == id}) else {return}
+        stopped.remove(id)
+        active[id] = nil
+        output.yield(.retired(id))
+        if closed && active.isEmpty {output.finish()}
     }
 
     @discardableResult public func observe(_ value:Observation, captured:ContinuousClock.Instant,
@@ -91,6 +104,28 @@ import Foundation
         try check(id)
         guard earliestFrame.map({captured >= $0}) ?? true else {throw Failure.changedFrame}
         return try current.publish(value,captured:captured)
+    }
+
+    /// Run in a child task so decoding and input can continue during capture.
+    /// Return detail to the caller without replacing a newer planning frame.
+    public func inspect<T:Sendable>(id:UUID,revision generation:UUID,timeout:Duration = .seconds(3),
+                                    _ read:@escaping @MainActor () async throws -> T) async throws -> T {
+        try check(generation)
+        guard !awaitingSpeech, pending[id] == nil, terminal.insert(id).inserted else {throw Failure.invalidPacket}
+        let key = Read(revision:generation,id:id)
+        reads[key] = []
+        defer {
+            let waiters = reads.removeValue(forKey:key) ?? []
+            retireIfDrained(generation)
+            for waiter in waiters {waiter.resume()}
+        }
+        let result = try await runtime.inspect(id:id,timeline:timeline,timeout:timeout,onState:{ [output] state in
+            output.yield(.inspection(generation,id,state))
+        },validate:{ [self] in
+            try check(generation)
+        },read)
+        try check(generation)
+        return result
     }
 
     public func audio(_ bytes:Data, captured:ContinuousClock.Instant, revision id:UUID) throws {
@@ -178,6 +213,10 @@ import Foundation
 
     public func flush() async {
         let streams = Array(active.values)
+        let inspections = Array(reads.keys)
         for stream in streams {await stream.flush()}
+        for key in inspections where reads[key] != nil {
+            await withCheckedContinuation {reads[key,default:[]].append($0)}
+        }
     }
 }

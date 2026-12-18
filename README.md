@@ -351,3 +351,18 @@ batch report replaces it. Pass only the committed memory into a revised
 session. Reobserve before retrying uncertain input. Old commands, permissions
 and pending actions never transfer through memory. Set request budgets in the
 adapter so local checkpoints do not consume model requests.
+
+### Concurrent inspection
+
+Call `channel.inspect(id:revision:timeout:_:)` from a child task with a fresh
+request ID and a read-only operation. Keep decoding commands while it runs.
+A successful read returns detail to the caller. Use the original revision
+when publishing a frame. Never stamp a delayed image with the current time.
+
+The input stream carries inspection start and terminal events with revision
+and request IDs. A second concurrent request is skipped. Timeout and retirement
+are reported separately. A new instruction can start immediately while old
+receipts drain. Each retired revision emits its final inspection and delivery
+receipts before `retired`. Memory acknowledgements also appear on this stream.
+If using both the return value and stream, send each acknowledgement once.
+Call `stop()` and await `flush()` before tearing down the transport.
