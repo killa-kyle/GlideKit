@@ -7,6 +7,7 @@ import Combine
         case observe, validate, select, input, execute, replan
         case restoreFocus = "Restore original window"
         case frameToRequest = "frame-to-request"
+        case firstRead = "Inspection router"
         case firstChunk = "First chunk"
         case generation = "First to last text"
         case completion = "Last text to response"

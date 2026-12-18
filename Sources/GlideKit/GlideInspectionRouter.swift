@@ -1,0 +1,76 @@
+import Foundation
+
+/// Optional first-read provider. The service chooses an index, never a command,
+/// window title or free-form destination. Hosts must revalidate before admission.
+public struct GlideInspectionRouter: Sendable {
+    public struct Selection: Sendable {
+        public let decision: GlideDecision
+        public let outcome: GlideEngineCommand.Outcome
+    }
+    private let endpoint: URL
+    private let bearer: String
+    public init?(endpoint:URL, bearer:String) {
+        guard endpoint.scheme == "https", endpoint.host != nil, endpoint.user == nil,
+              endpoint.password == nil, !bearer.isEmpty, !bearer.contains(where:{$0.isWhitespace}) else {return nil}
+        self.endpoint = endpoint
+        self.bearer = bearer
+    }
+
+    private final class Direct: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session:URLSession,task:URLSessionTask,
+                        willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,
+                        completionHandler:@escaping @Sendable (URLRequest?)->Void) {completionHandler(nil)}
+    }
+    private static let client = URLSession(configuration:.ephemeral,delegate:Direct(),delegateQueue:nil)
+
+    /// Only explicit names are eligible. No inventory of unrelated apps is sent.
+    public static func candidates(goal:String, running:[String]) -> [String] {
+        running.filter { name in
+            guard !name.isEmpty, running.filter({$0.caseInsensitiveCompare(name) == .orderedSame}).count == 1 else {return false}
+            let pattern = #"(?<![\w.-])"# + NSRegularExpression.escapedPattern(for:name) + #"(?![\w-]|\.\w)"#
+            return goal.range(of:pattern,options:.regularExpression) != nil
+        }.sorted()
+    }
+
+    /// Return nil on ambiguity, an expired deadline or unavailable service.
+    /// Only the current goal and eligible names enter this request.
+    public func inspect(goal:String,running:[String]) async throws -> Selection? {
+        let names = Self.candidates(goal:goal,running:running)
+        guard (1...12).contains(names.count), !Task.isCancelled else {return nil}
+        let choices = Dictionary(uniqueKeysWithValues:names.enumerated().map { ("c\($0.offset)",$0.element) })
+        let questions:[[String:Any]] = [
+            ["id":"source","type":"choice","instructions":"Which running application should be read FIRST? Only choose a named information source that can be read before any input. Defer if a click, launch, navigation, calculation or search is needed first.",
+             "criteria":choices.merging(["defer":"No directly readable named source"]){a,_ in a}],
+            ["id":"effect","type":"choice","instructions":"What final desktop effect is explicitly requested after reading? Use the latest instruction.",
+             "criteria":["edit":"Replace or edit existing content","read":"Read and answer without input","defer":"Write into a blank editor, perform a series of checks, other or uncertain"]]
+        ]
+        let args:[String:Any] = ["state":goal,"questions":questions]
+        let params:[String:Any] = ["name":"jev_classify","arguments":args]
+        var request = URLRequest(url:endpoint,timeoutInterval:0.65)
+        request.httpMethod = "POST"
+        request.httpShouldHandleCookies = false
+        request.setValue("Bearer "+bearer,forHTTPHeaderField:"Authorization")
+        request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        request.setValue("application/json, text/event-stream",forHTTPHeaderField:"Accept")
+        request.httpBody = try JSONSerialization.data(withJSONObject:["jsonrpc":"2.0","id":1,"method":"tools/call","params":params])
+        let (data,response) = try await Self.client.data(for:request)
+        try Task.checkCancellation()
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {return nil}
+        let payload:Data
+        if response.mimeType == "text/event-stream" {
+            guard let line = String(decoding:data,as:UTF8.self).split(separator:"\n").first(where:{$0.hasPrefix("data:")}) else {return nil}
+            payload = Data(line.dropFirst(5).utf8)
+        } else {payload = data}
+        guard let packet = try JSONSerialization.jsonObject(with:payload) as? [String:Any],
+              packet["id"] as? Int == 1, packet["error"] == nil,
+              let result = packet["result"] as? [String:Any], result["isError"] as? Bool != true,
+              let text = (result["content"] as? [[String:Any]])?.first?["text"] as? String else {return nil}
+        struct Answer:Decodable {let choice:String; let confidence:Double}
+        struct Reply:Decodable {let answers:[String:Answer]}
+        let answers = try JSONDecoder().decode(Reply.self,from:Data(text.utf8)).answers
+        guard let source = answers["source"], (0.7...1).contains(source.confidence),
+              let name = choices[source.choice], let effect = answers["effect"],
+              (0.8...1).contains(effect.confidence), ["edit","read"].contains(effect.choice) else {return nil}
+        return Selection(decision:.init(operation:.inspect,app:name),outcome:effect.choice == "edit" ? .input : .observe)
+    }
+}

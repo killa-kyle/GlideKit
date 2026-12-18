@@ -631,3 +631,13 @@ extension EngineStreamTests {
         } catch Recovery.lost {}
     }
 }
+
+extension EngineStreamTests {
+    func testFirstReadOnlyIncludesUnambiguousNamedApplications() {
+        XCTAssertEqual(GlideInspectionRouter.candidates(goal:"Read Safari then edit TextEdit.",
+            running:["Safari","TextEdit","Notes","TextEdit","Edit"]),["Safari"])
+        XCTAssertTrue(GlideInspectionRouter.candidates(goal:"Check example.org and MyNotes",
+            running:["Example","Notes"]).isEmpty)
+        XCTAssertNil(GlideInspectionRouter(endpoint:URL(string:"http://localhost")!,bearer:"test"))
+    }
+}

@@ -526,3 +526,11 @@ Discard the continuation and reobserve if validation fails.
 Other providers can use `GlideCommandContinuation` directly. Supply
 `opening:` with the decision that produced the queued input. Claim checks
 the admitted open receipt against that proposal before releasing any actions.
+
+## Optional first inspection with Jev
+
+A host can construct `GlideInspectionRouter(endpoint:bearer:)` with a separately configured HTTPS MCP endpoint exposing `jev_classify`. Pass only trusted, running, visible application names to `try await router.inspect(goal:running:)`. The service receives the current instruction and matching app names. It receives no screenshots, desktop contents, or OAuth session from the adapter. The instruction itself can contain sensitive information. Enable routing only for goals the user allows this service to process.
+
+The result proposes a read-only inspection and an expected task outcome. It cannot carry input, a window title or an arbitrary target. Bind the selection to a live window, check the original revision and grant, then submit the decision on the same provider session as the primary planner. Pass the inspection receipt, original goal and current observation to that planner. On nil or error, fall back to regular planning. Interruption still takes precedence.
+
+Glide opts in when launched with both `GLIDE_JEV_MCP_URL` and `GLIDE_JEV_TOKEN` in its environment. It additionally requires full access, a current task sharing grant and a ChatGPT session. It prepares the primary connection during classification. The app does not persist either variable.
