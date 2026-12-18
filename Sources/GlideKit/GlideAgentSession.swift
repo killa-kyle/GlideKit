@@ -2,27 +2,127 @@ import Foundation
 import CoreMedia
 import CoreGraphics
 
-/// Connect an authorized host driver to a provider without giving the provider
-/// closures or native input authority. Commands may be submitted independently.
-@MainActor public final class GlideAgentSession<Observation:Sendable> {
-    public typealias Channel = GlideInferenceChannel<Observation,UUID>
+/// Convenience session for hosts whose actions live entirely inside the driver.
+public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<Observation,Void>
+
+/// A single channel carries provider deltas, approved typed commands, live
+/// observations, and receipts. Each generation is bound to one frame and revision.
+@MainActor public final class GlideProviderSession<Observation:Sendable,Command:Sendable> {
+    public typealias Channel = GlideInferenceChannel<Observation,Command>
     public typealias Frame = Channel.Stream.FrameID
     public typealias Driver = @MainActor (GlideCommandBatch.Attempt,GlideInterruption.Ticket) async throws -> Void
+    public typealias Handler = @MainActor (Command,GlideCommandBatch.Attempt,GlideInterruption.Ticket) async throws -> Void
+
+    @MainActor public final class Generation {
+        public let id = UUID()
+        public let frame:Frame
+        public let revision:UUID
+        public private(set) var nextBatch:UInt64 = 0
+        public private(set) var deltaBytes = 0
+        private weak var session:GlideProviderSession?
+
+        fileprivate init(_ owner:GlideProviderSession,_ source:Frame) throws {
+            session = owner
+            revision = owner.revision
+            frame = source
+            _ = try send(.begin)
+        }
+
+        deinit {
+            guard let session else {return}
+            let packet = Channel.Generation.Batch(batch:nextBatch,updates:[.init(id:id,op:.cancelled)])
+            Task { @MainActor [weak session,frame,revision] in
+                _ = try? session?.channel.receive(packet,for:frame,revision:revision)
+            }
+        }
+
+        private func send(_ op:Channel.Generation.Update.Operation, text:String? = nil,
+                          command:[Command]? = nil) throws -> [UUID] {
+            guard let session else {throw Channel.Failure.invalidPacket}
+            let ids = try session.channel.receive(.init(batch:nextBatch,updates:[
+                .init(id:id,op:op,append:text,command:command)
+            ]),for:frame,revision:revision)
+            nextBatch += 1
+            return ids
+        }
+
+        public func append(_ fragment:String) throws {
+            try Task.checkCancellation()
+            _ = try send(.delta,text:fragment)
+            deltaBytes += fragment.utf8.count
+        }
+
+        public func cancel() {
+            _ = try? send(.cancelled)
+            session = nil
+        }
+
+        /// Submit only a completed, approved command. The stream worker
+        /// cannot begin dispatch until this actor returns to its executor.
+        public func submit(_ command:Command, driver:@escaping Handler) throws -> Submission {
+            try Task.checkCancellation()
+            guard let owner = session, let key = try send(.ready,command:[command]).first else {
+                throw Channel.Failure.invalidPacket
+            }
+            session = nil
+            let submission = Submission(owner,key,revision)
+            owner.jobs[key] = Work(driver,submission)
+            return submission
+        }
+    }
+
+    @MainActor public final class Submission {
+        public let id:UUID
+        private let revision:UUID
+        private var owner:GlideProviderSession?
+        private var result:Result<GlideCommandResult,Error>?
+        private var waiters:[CheckedContinuation<GlideCommandResult,Error>] = []
+
+        fileprivate init(_ owner:GlideProviderSession,_ id:UUID,_ revision:UUID) {
+            self.owner = owner
+            self.id = id
+            self.revision = revision
+        }
+
+        fileprivate func finish(_ result:Result<GlideCommandResult,Error>) {
+            self.result = result
+            owner = nil
+            for waiter in waiters {waiter.resume(with:result)}
+            waiters.removeAll()
+        }
+
+        /// Wait for this command only. Cancellation of the issuing task
+        /// stops the active revision, never a later correction.
+        public func value() async throws -> GlideCommandResult {
+            if let result {return try result.get()}
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation {waiters.append($0)}
+            } onCancel: { [weak self] in
+                Task { @MainActor in
+                    guard let self, let owner = self.owner, owner.revision == self.revision else {return}
+                    owner.stop()
+                }
+            }
+        }
+    }
+
     private final class Work {
-        let driver:Driver
+        let driver:Handler
+        let submission:Submission
         var error:Error?
-        var waiter:CheckedContinuation<GlideCommandResult,Error>?
-        init(_ driver:@escaping Driver) {self.driver = driver}
+        init(_ driver:@escaping Handler,_ submission:Submission) {
+            self.driver = driver
+            self.submission = submission
+        }
     }
     private var awaiting:[Frame:CheckedContinuation<Observation,Error>] = [:]
     private var jobs:[UUID:Work] = [:]
-    private var receipts:[UUID:UUID] = [:]
     private var reader:Task<Void,Never>?
     private var closed = false
     public private(set) var revision = UUID()
-    private lazy var channel = Channel(runtime:GlideExecutionRuntime()) { [weak self] _,key,attempt,ticket in
-        guard let work = self?.jobs[key] else {throw CancellationError()}
-        do {try ticket.check();try await work.driver(attempt,ticket)}
+    private lazy var channel = Channel(runtime:GlideExecutionRuntime()) { [weak self] _,command,attempt,ticket in
+        guard let work = self?.jobs[attempt.id] else {throw CancellationError()}
+        do {try ticket.check();try await work.driver(command,attempt,ticket)}
         catch {work.error = error;throw error}
     }
 
@@ -40,11 +140,10 @@ import CoreGraphics
                 }
                 feedback(event)
                 if case .delivery(_, .result(let result)) = event,
-                   let key = self.receipts.removeValue(forKey:result.id),
-                   let job = self.jobs.removeValue(forKey:key) {
-                    if let error = job.error {job.waiter?.resume(throwing:error)}
-                    else if result.status == .succeeded {job.waiter?.resume(returning:result)}
-                    else {job.waiter?.resume(throwing:CancellationError())}
+                   let job = self.jobs.removeValue(forKey:result.id) {
+                    if let error = job.error {job.submission.finish(.failure(error))}
+                    else if result.status == .succeeded {job.submission.finish(.success(result))}
+                    else {job.submission.finish(.failure(CancellationError()))}
                 }
             }
         }
@@ -97,26 +196,17 @@ import CoreGraphics
         }
     }
 
-    /// Await only this receipt. No stream-wide flush or wait for later commands.
-    @discardableResult public func execute(on frame:Frame,driver:@escaping Driver) async throws -> GlideCommandResult {
+    public func begin(on frame:Frame) throws -> Generation {
         try Task.checkCancellation()
         guard !closed else {throw CancellationError()}
-        let submitted = revision
-        let key = UUID()
-        let job = Work(driver)
-        let ids = try channel.receive(.init(batch:0,updates:[
-            .init(id:key,op:.begin),.init(id:key,op:.ready,command:[key])
-        ]),for:frame,revision:revision)
-        guard let id = ids.first else {throw Channel.Failure.invalidPacket}
-        jobs[key] = job
-        receipts[id] = key
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation {job.waiter = $0}
-        } onCancel: { [weak self] in
-            Task { @MainActor in
-                guard let self, self.revision == submitted, self.jobs[key] != nil else {return}
-                self.stop()
-            }
-        }
+        return try Generation(self,frame)
+    }
+}
+
+extension GlideProviderSession where Command == Void {
+    @discardableResult public func execute(on frame:Frame,driver:@escaping Driver) async throws -> GlideCommandResult {
+        let update = try begin(on:frame)
+        let submission = try update.submit(()) { _,attempt,ticket in try await driver(attempt,ticket) }
+        return try await submission.value()
     }
 }

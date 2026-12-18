@@ -2,6 +2,42 @@ import XCTest
 @testable import GlideKit
 
 final class EngineStreamTests:XCTestCase {
+    @MainActor func testIndependentTypedSubmissionsAndStreamingFeedback() async throws {
+        var values = [Int]()
+        var completed = [UUID]()
+        let link = try GlideProviderSession<String,Int>(instruction:"first") { input in
+            if case .delivery(_, .result(let result)) = input {completed.append(result.id)}
+        }
+        defer {link.stop()}
+        let frame = try link.observe("source",captured:.now)
+        let a = try link.begin(on:frame)
+        let b = try link.begin(on:frame)
+        try a.append("one")
+        try b.append("two")
+        XCTAssertTrue(values.isEmpty)
+        var gate:CheckedContinuation<Void,Never>?
+        let first = try a.submit(7) { value,_,_ in
+            values.append(value)
+            await withCheckedContinuation {gate = $0}
+        }
+        while gate == nil {await Task.yield()}
+        try b.append(" more")
+        let second = try b.submit(8) { value,_,_ in values.append(value) }
+        XCTAssertEqual(b.deltaBytes,8)
+        XCTAssertThrowsError(try b.append("late"))
+        let (fresh,_) = try await link.deliver("mid-flight",captured:.now)
+        XCTAssertEqual(values,[7])
+        XCTAssertTrue(completed.isEmpty)
+        gate?.resume()
+        _ = try await second.value()
+        _ = try await first.value()
+        XCTAssertEqual(values,[7,8])
+        XCTAssertEqual(completed,[first.id,second.id])
+        let stale = try link.begin(on:fresh)
+        try link.steer("revision")
+        XCTAssertThrowsError(try stale.submit(9) {_,_,_ in XCTFail("stale")})
+    }
+
     @MainActor func testNativeReceiptsPrecedeParentAndSurviveSteering() async throws {
         var order = [String]()
         var revisions = Set<UUID>()

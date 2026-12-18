@@ -274,27 +274,39 @@ incomplete provider output.
 
 ### Using the same session as Glide
 
-Glide uses `GlideAgentSession<Observation>` to pair each reviewed decision
-with a local driver. Create the session on the main actor. Pass a feedback
+Glide uses `GlideProviderSession<Observation, GlideDecision>` to send
+provider output through the same channel that drives the desktop. A host
+can use its own Sendable command type. `GlideAgentSession<Observation>`
+remains available for closure-only drivers. Create the session on the main actor. Pass a feedback
 closure that hands events to your provider adapter without blocking the actor.
 Use `deliver(_:captured:)` for the observation that starts inference and
 `observe(_:captured:)` for live updates while the provider works.
 
 ```swift
 @MainActor
-func dispatch<Observation: Sendable>(
-    session: GlideAgentSession<Observation>,
-    frame: GlideAgentSession<Observation>.Frame,
+func enqueue<Observation: Sendable, Command: Sendable>(
+    update: GlideProviderSession<Observation, Command>.Generation,
+    approved: Command,
     runtime: GlideExecutionRuntime,
     batch: GlideCommandBatch,
-    perform: @escaping @MainActor (GlideInterruption.Ticket) async throws -> Void
-) async throws -> GlideCommandResult {
-    try await session.execute(on: frame) { attempt, ticket in
+    perform: @escaping @MainActor (Command, GlideInterruption.Ticket) async throws -> Void,
+    session: GlideProviderSession<Observation, Command>
+) throws -> GlideProviderSession<Observation, Command>.Submission {
+    try update.submit(approved) { command, attempt, ticket in
         try await runtime.execute([batch], ticket: ticket,
-            onEvent: session.nativeReporter(for: attempt), perform)
+            onEvent: session.nativeReporter(for: attempt)) { ticket in
+            try await perform(command, ticket)
+        }
     }
 }
 ```
+
+Call `session.begin(on: frame)` once per independently executable update.
+Feed response fragments to `update.append(_:)` as they arrive. On refusal,
+cancellation or failed validation call `update.cancel()`. Only submit after
+provider completion, decoding and local review. The returned submission
+exposes an ID immediately. You may submit another approved update while
+the first is executing, then await `submission.value()` for each receipt.
 
 Use a fresh batch for each dispatch. The host-provided closure must verify
 the live target and perform that batch using the supplied ticket.
