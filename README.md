@@ -679,6 +679,21 @@ observation and start a new feed for the next decision. The same session
 can continue after a pre-input rejection. For direct drivers,
 `requireTarget(_:on:)` performs the same observation check.
 
+### Protect a replacement across native commands
+
+Before issuing Select All, capture the focused editor with
+`GlideEditorSnapshot.focused(in:window:includeTextFields:)`. Keep the
+snapshot local. When selection settles, call `checkReplacement(in:)`
+immediately before posting the first text event on the main actor.
+It verifies the window, field, document identity, content digest and
+full UTF-16 selection. Missing or changed evidence stops the replacement.
+Preserve the selection receipt and report that no replacement was issued.
+
+This check covers the interval between selection and replacement. It cannot
+make two separate OS events atomic. Continue to verify focus, overlays and
+interruption for every event. Secure fields, unsupported selections and
+values larger than 1 MiB are excluded.
+
 ### Use an independently final decision tool
 
 For a provider supporting strict Responses function tools, use
