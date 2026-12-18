@@ -599,3 +599,20 @@ receipt, current revision, grant, target identity and unambiguous window
 before submitting it. Drop the read on steering or a changed target.
 Report both observations before allowing an edit. Omitting candidates
 preserves the single-command schema.
+
+### Run the standalone read-only host
+
+[LiveInspector](Examples/LiveInspector.swift) is a separate executable that imports
+the public module. Add it as the entry point of a macOS executable target
+depending on GlideKit. Pass the bundle IDs of already running apps as
+arguments. The host pins those instances and never launches an app or posts
+desktop input. Only app identifiers, foreground state and requested bundle
+versions are exposed.
+
+The provider reads the initial app list from stdout and sends one UTF-8 JSON
+line per inspection to stdin, for example `{"sequence":0,"inspect":"com.apple.calculator"}`.
+Keep stdin open. Match the ready ID with the observation's command ID and
+the final receipt's command_id before reasoning over the result. Foreground
+changes can arrive between them. Sequence numbers start at zero. Close stdin
+when finished. The executable deliberately leaves provider selection and
+authentication to the caller.

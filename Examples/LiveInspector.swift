@@ -1,0 +1,90 @@
+// A separate read-only host. Pass allowed running bundle identifiers on the
+// command line. The provider can inspect only those exact app instances.
+import AppKit
+import GlideKit
+
+@main @MainActor struct LiveInspector {
+    struct Read: Decodable { let sequence: UInt64; let inspect: String }
+    struct App: Codable, Sendable, Equatable {
+        let bundle: String
+        let active: Bool
+    }
+    enum Failure: Error { case missingScope, ambiguousApp, staleApp, outsideScope }
+    typealias Session = GlideProviderSession<[App], String>
+
+    static func emit<T: Encodable>(_ value: T) {
+        guard var bytes = try? JSONEncoder().encode(value) else {return}
+        bytes.append(10)
+        FileHandle.standardOutput.write(bytes)
+    }
+
+    static func main() async throws {
+        let ids = Array(CommandLine.arguments.dropFirst())
+        guard !ids.isEmpty, Set(ids).count == ids.count else {throw Failure.missingScope}
+        var apps = [String:NSRunningApplication]()
+        for id in ids {
+            let matches = NSRunningApplication.runningApplications(withBundleIdentifier:id)
+            guard matches.count == 1, let app = matches.first else {throw Failure.ambiguousApp}
+            apps[id] = app
+        }
+        func snapshot() throws -> [App] {
+            try ids.map { id in
+                guard let app = apps[id], !app.isTerminated, app.bundleIdentifier == id else {throw Failure.staleApp}
+                return App(bundle:id,active:app.isActive)
+            }
+        }
+        let session = try Session(instruction:"Inspect the selected running apps") { event in
+            switch event {
+            case .observation(_,_,let apps,_): emit(apps)
+            case .delivery(_, .result(let receipt)): emit(receipt)
+            default: break
+            }
+        }
+        defer {session.stop()}
+        let initial = try snapshot()
+        let (frame,_) = try await session.deliver(initial,captured:.now)
+        let monitor = Task { @MainActor in
+            var last = initial
+            while !Task.isCancelled {
+                try await Task.sleep(for:.milliseconds(200))
+                guard let next = try? snapshot() else {session.stop();return}
+                if next != last {
+                    _ = try session.observe(next,captured:.now)
+                    last = next
+                }
+            }
+        }
+        defer {monitor.cancel()}
+        var latest:Session.Submission?
+        let feed = try session.commandFeed(on:frame,decode:{ bytes in
+            let read = try JSONDecoder().decode(Read.self,from:bytes)
+            guard ids.contains(read.inspect) else {throw Failure.outsideScope}
+            return (read.sequence,read.inspect)
+        },driver:{ bundle,attempt,ticket in
+            try ticket.check()
+            let current = try snapshot()
+            guard let app = current.first(where:{$0.bundle == bundle}),
+                  let url = apps[bundle]?.bundleURL, let info = Bundle(url:url),
+                  let version = info.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String
+            else {throw Failure.staleApp}
+            emit(["command":attempt.id.uuidString,"bundle":bundle,"active":String(app.active),"version":version])
+        },accepted:{ sequence,submission in
+            latest = submission
+            emit(["ready":submission.id.uuidString,"sequence":String(sequence)])
+        })
+        defer {feed.cancel()}
+        // Keep stdin open across actions. Never block the channel reader
+        // while waiting for the next provider record.
+        var chunk = Data()
+        for try await byte in FileHandle.standardInput.bytes {
+            chunk.append(byte)
+            if byte == 10 || chunk.count == 4096 {
+                try feed.append(chunk)
+                chunk.removeAll(keepingCapacity:true)
+            }
+        }
+        try feed.append(chunk)
+        try feed.finish()
+        _ = try await latest?.value()
+    }
+}
