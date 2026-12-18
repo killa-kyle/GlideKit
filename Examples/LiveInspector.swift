@@ -37,7 +37,9 @@ import GlideKit
         }
         let goal = device ? (readLine() ?? "") : "Inspect the selected running apps"
         guard !goal.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {throw Failure.missingScope}
-        let session = try Session(instruction:goal) { event in
+        let session = try Session(instruction:goal,targets:{ sample in
+            Dictionary(uniqueKeysWithValues:sample.map {($0.bundle,String($0.active))})
+        }) { event in
             switch event {
             case .observation(_,_,let apps,_): emit(apps)
             case .delivery(_, .result(let receipt)): emit(receipt)
@@ -62,31 +64,32 @@ import GlideKit
         var latest:Session.Submission?
         var lastVersion:(UUID,String)?
         var callID:String?
-        let feed = try session.commandFeed(on:frame,decode:{ bytes in
-            let read = try JSONDecoder().decode(Read.self,from:bytes)
-            guard ids.contains(read.inspect) else {throw Failure.outsideScope}
-            return (read.sequence,read.inspect)
-        },validate:{ bundle in
-            // A focus change matters only for the requested instance.
-            let current = try snapshot()
-            guard current.first(where:{$0.bundle == bundle}) == initial.first(where:{$0.bundle == bundle})
-            else {throw Failure.staleApp}
-        },driver:{ bundle,attempt,ticket in
-            try ticket.check()
-            let current = try snapshot()
-            guard let app = current.first(where:{$0.bundle == bundle}),
-                  let url = apps[bundle]?.bundleURL, let info = Bundle(url:url),
-                  let version = info.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String
-            else {throw Failure.staleApp}
-            lastVersion = (attempt.id,version)
-            emit(["command":attempt.id.uuidString,"bundle":bundle,"active":String(app.active),"version":version])
-        },accepted:{ sequence,submission in
-            latest = submission
-            var ready = ["ready":submission.id.uuidString,"sequence":String(sequence)]
-            if let callID {ready["call_id"] = callID}
-            emit(ready)
-        })
-        defer {feed.cancel()}
+        func makeFeed(_ frame:Session.Frame, _ baseline:[App], first:UInt64) throws -> Session.CommandFeed {
+            try session.targetedCommandFeed(on:frame,first:first,decode:{ bytes in
+                let read = try JSONDecoder().decode(Read.self,from:bytes)
+                guard ids.contains(read.inspect) else {throw Failure.outsideScope}
+                return (read.sequence,read.inspect)
+            },target:{$0},validate:{ bundle in
+                // A focus change matters only for the requested instance.
+                let current = try snapshot()
+                guard current.first(where:{$0.bundle == bundle}) == baseline.first(where:{$0.bundle == bundle})
+                else {throw Failure.staleApp}
+            },driver:{ bundle,attempt,_,check in
+                try check()
+                let current = try snapshot()
+                guard let app = current.first(where:{$0.bundle == bundle}),
+                      let url = apps[bundle]?.bundleURL, let info = Bundle(url:url),
+                      let version = info.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String
+                else {throw Failure.staleApp}
+                lastVersion = (attempt.id,version)
+                emit(["command":attempt.id.uuidString,"bundle":bundle,"active":String(app.active),"version":version])
+            },accepted:{ sequence,submission in
+                latest = submission
+                var ready = ["ready":submission.id.uuidString,"sequence":String(sequence)]
+                if let callID {ready["call_id"] = callID}
+                emit(ready)
+            })
+        }
         if device {
             guard #available(macOS 26.0,*) else {throw Failure.missingScope}
             let names = try ids.map {id -> String in
@@ -99,13 +102,12 @@ import GlideKit
             var verified = [String]()
             let scope = "Read-only version inspections available: "+names.joined(separator:", ")
             while true {
-                let state = try snapshot()
+                let (source,state) = try await session.deliver(snapshot(),captured:.now)
                 let facts = ([scope] + verified).joined(separator:"\n")
                 let turn = try planner.submit(observation:facts)
                 let result = try await GlideDeviceInference.decide(turn,goal:goal,boundApp:bound,
                     readOnly:true,allowsDone:bound != nil)
                 let decision = result.decision
-                guard try snapshot() == state else {throw Failure.staleApp}
                 if decision.operation == .done || decision.operation == .blocked {
                     try planner.admit(decision,for:turn)
                     try planner.report(decision.message,for:turn)
@@ -123,7 +125,9 @@ import GlideKit
                 try planner.admit(.init(operation:.inspect,app:names[i]),for:turn)
                 var line = try JSONEncoder().encode(Read(sequence:UInt64(reads.count-1),inspect:ids[i]))
                 line.append(10)
+                let feed = try makeFeed(source,state,first:UInt64(reads.count-1))
                 try feed.append(line)
+                try feed.finish()
                 guard let latest else {throw Failure.staleApp}
                 let receipt = try await latest.value()
                 guard let (id,version) = lastVersion, id == receipt.id else {throw Failure.staleApp}
@@ -132,9 +136,10 @@ import GlideKit
                 verified.append(lineResult)
                 try planner.report(lineResult,for:turn)
             }
-            try feed.finish()
             return
         }
+        let feed = try makeFeed(frame,initial,first:0)
+        defer {feed.cancel()}
         // Keep stdin open across actions. Never block the channel reader
         // while waiting for the next provider record.
         if responses {

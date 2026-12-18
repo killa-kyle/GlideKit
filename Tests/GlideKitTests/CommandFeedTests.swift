@@ -104,3 +104,64 @@ extension CommandFeedTests {
         } catch TargetError.changed {}
     }
 }
+
+extension CommandFeedTests {
+    @MainActor func testQueuedTargetReplacedAndRestoredRequiresFreshEvidence() async throws {
+        typealias Host = GlideProviderSession<[String:String],String>
+        var results = [GlideCommandResult]()
+        let host = try Host(instruction:"inspect",targets:{$0}) { event in
+            if case .delivery(_, .result(let result)) = event {results.append(result)}
+        }
+        defer {host.stop()}
+        let first = try host.observe(["doc":"one","other":"A"],captured:.now)
+        var jobs = [Host.Submission]()
+        var executed = [String]()
+        func submit(_ source:Host.Frame) throws {
+            let feed = try host.targetedCommandFeed(on:source,decode:Self.decode,target:{$0},
+                driver:{ key,_,_,check in
+                    try check()
+                    executed.append(key)
+                },accepted:{ _,job in jobs.append(job) })
+            try feed.append(Data("{\"id\":0,\"action\":\"doc\"}\n".utf8))
+            try feed.finish()
+        }
+        _ = try host.observe(["doc":"one","other":"B"],captured:.now)
+        try host.requireTarget("doc",on:first)
+        XCTAssertThrowsError(try host.requireTarget("other",on:first))
+        try submit(first)
+        try submit(first)
+        _ = try host.observe([:],captured:.now)
+        _ = try host.observe(["doc":"one"],captured:.now)
+        XCTAssertThrowsError(try submit(first))
+        for job in jobs {
+            do {_ = try await job.value(); XCTFail("Obsolete command ran")} catch {}
+        }
+        XCTAssertTrue(executed.isEmpty)
+        XCTAssertEqual(results.map(\.status),[.failed,.skipped])
+        XCTAssertFalse(results.contains(where: \.inputIssued))
+        let fresh = try await host.deliver(["doc":"one"],captured:.now).0
+        try submit(fresh)
+        let final = try XCTUnwrap(jobs.last)
+        _ = try await final.value()
+        XCTAssertEqual(executed,["doc"])
+        XCTAssertEqual(results.map(\.id),jobs.map(\.id))
+    }
+
+    @MainActor func testTargetChangedDuringDriverSuspension() async throws {
+        let session = try Link(instruction:"read",targets:{ ["doc":$0] }) {_ in}
+        defer {session.stop()}
+        let source = try session.observe("one",captured:.now)
+        var pending:Link.Submission?
+        let feed = try session.targetedCommandFeed(on:source,decode:Self.decode,target:{$0},
+            driver:{ _,_,_,check in
+                _ = try await session.deliver("two",captured:.now)
+                try check()
+                XCTFail("Changed target reached an effect")
+            },accepted:{ _,job in pending = job })
+        try feed.append(Data("{\"id\":0,\"action\":\"doc\"}\n".utf8))
+        try feed.finish()
+        let job = try XCTUnwrap(pending)
+        do {_ = try await job.value(); XCTFail("Unexpected success")}
+        catch Link.Channel.Failure.changedFrame {}
+    }
+}

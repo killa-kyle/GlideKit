@@ -662,6 +662,23 @@ runs at admission and again immediately before the driver starts, so keep it
 side-effect free. Recheck after any suspension before posting input. A changed
 target requires a fresh observation and new feed. Preserve prior receipts.
 
+### Invalidate only changed targets
+
+Pass a pure `targets:` projection to `GlideProviderSession`. Return a complete
+dictionary keyed by the stable target ID with a signature derived from the
+process instance, window and relevant document identity. Keep unrelated
+animation out of the signature. Omission means the target disappeared.
+Use `targetedCommandFeed` and map each decoded command to its target ID.
+The session checks that binding at admission and dispatch. Call the supplied
+`check()` after a suspension and immediately before input. Also validate the
+live target, since a change may precede the next observation.
+
+Once a signature changes, returning to the previous signature cannot revive
+an old command. Preserve the failed and skipped receipts, deliver a fresh
+observation and start a new feed for the next decision. The same session
+can continue after a pre-input rejection. For direct drivers,
+`requireTarget(_:on:)` performs the same observation check.
+
 ### Use an independently final decision tool
 
 For a provider supporting strict Responses function tools, use

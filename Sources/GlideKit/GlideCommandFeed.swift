@@ -93,6 +93,30 @@ extension GlideProviderSession {
         }
     }
 
+    /// Enforce the observation binding at admission and again at driver entry.
+    /// Use the supplied check after suspension just before issuing input.
+    /// The host must also check live state that has not reached observe yet.
+    public func targetedCommandFeed(on frame:Frame, first:UInt64 = 0,
+                            decode:@escaping CommandFeed.Decode,
+                            target:@escaping @MainActor (Command) -> String,
+                            validate:@escaping CommandFeed.Validation = {_ in},
+                            driver:@escaping @MainActor (Command, GlideCommandBatch.Attempt,
+                                  GlideInterruption.Ticket, @MainActor () throws -> Void) async throws -> Void,
+                            accepted:@escaping @MainActor (UInt64,Submission) -> Void) throws -> CommandFeed {
+        let check:CommandFeed.Validation = { [weak self] command in
+            guard let self else {throw Channel.Failure.closed}
+            try self.requireTarget(target(command),on:frame)
+            try validate(command)
+        }
+        return try commandFeed(on:frame,first:first,decode:decode,validate:check,
+            driver:{ command,attempt,ticket in
+                try await driver(command,attempt,ticket) {
+                    try ticket.check()
+                    try check(command)
+                }
+            },accepted:accepted)
+    }
+
     public func commandFeed(on frame:Frame, first:UInt64 = 0,
                             decode:@escaping CommandFeed.Decode,
                             validate:@escaping CommandFeed.Validation = {_ in},

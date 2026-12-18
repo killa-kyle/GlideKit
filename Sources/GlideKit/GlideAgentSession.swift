@@ -139,6 +139,22 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
             self.submission = submission
         }
     }
+    /// Project each complete observation into stable target IDs and signatures.
+    /// Include only fields that invalidate commands, such as instance, window
+    /// and document identity. An omitted target is no longer available.
+    public typealias Targets = @MainActor (Observation) -> [String:String]
+    private let targets:Targets?
+    private var bindings:[String:(signature:String,since:ContinuousClock.Instant)] = [:]
+
+    /// Check immediately before an effect, including after any suspension.
+    /// A target that vanished and returned needs a new source observation.
+    public func requireTarget(_ key:String, on source:Frame) throws {
+        try validateFeed(source,revision:revision)
+        guard let binding = bindings[key], binding.since <= source.captured else {
+            throw Channel.Failure.changedFrame
+        }
+    }
+
     private var awaiting:[Frame:CheckedContinuation<Observation,Error>] = [:]
     private var observers:[UUID:@MainActor (Frame,Observation)->Void] = [:]
     private var jobs:[UUID:Work] = [:]
@@ -151,7 +167,8 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         catch {work.error = error;throw error}
     }
 
-    public init(instruction:String, feedback:@escaping @MainActor (Channel.Input)->Void) throws {
+    public init(instruction:String, targets:Targets? = nil, feedback:@escaping @MainActor (Channel.Input)->Void) throws {
+        self.targets = targets
         revision = try channel.steer(instruction)
         channel.onDiscard = { [weak self] frame in
             self?.awaiting.removeValue(forKey:frame)?.resume(throwing:Channel.Failure.changedFrame)
@@ -179,6 +196,15 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
     @discardableResult public func observe(_ value:Observation,captured:ContinuousClock.Instant) throws -> Frame {
         let current = revision
         let frame = try channel.observe(value,captured:captured,revision:current)
+        if let targets {
+            let signatures = targets(value)
+            var next:[String:(signature:String,since:ContinuousClock.Instant)] = [:]
+            for (key,signature) in signatures {
+                if let prior = bindings[key], prior.signature == signature {next[key] = prior}
+                else {next[key] = (signature,captured)}
+            }
+            bindings = next
+        }
         // Snapshot the IDs. A callback can cancel, submit or start a replacement.
         // Never replay this observation to the replacement it just created.
         for key in observers.keys where !closed && current == revision {
@@ -205,6 +231,7 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
     }
 
     private func retireFrames() {
+        bindings.removeAll()
         observers.removeAll()
         for waiter in awaiting.values {waiter.resume(throwing:CancellationError())}
         awaiting.removeAll()
