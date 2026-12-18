@@ -658,3 +658,18 @@ extension ContinuousLoopTests {
         } catch GlideContinuousLoop.Failure.closed {}
     }
 }
+
+extension ContinuousLoopTests {
+    func testLineBoundariesAreExplicitAndLiteralBackslashesSurvive() throws {
+        func actions(_ step:Any) throws -> [String] {
+            let data = try JSONSerialization.data(withJSONObject:["command":"act","destination":"Editor",
+                "window":"","steps":["press command+a",step] as [Any],"summary":""] as [String:Any])
+            return try JSONDecoder().decode(GlideEngineCommand.self,from:data).decision(initial:false).actions
+        }
+        XCTAssertEqual(try actions(["lines":["Heading","","Body"]]).last,"type \"Heading\n\nBody\"")
+        XCTAssertEqual(try actions(["lines":[#"C:\new"#]]).last,"type \"C:\\new\"")
+        XCTAssertThrowsError(try actions(#"type "Heading\nBody""#))
+        XCTAssertThrowsError(try actions(["lines":["Heading\nBody"]]))
+        XCTAssertThrowsError(try actions(["lines":[] as [String]]))
+    }
+}

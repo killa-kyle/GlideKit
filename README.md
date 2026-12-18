@@ -366,3 +366,13 @@ receipts drain. Each retired revision emits its final inspection and delivery
 receipts before `retired`. Memory acknowledgements also appear on this stream.
 If using both the return value and stream, send each acknowledgement once.
 Call `stop()` and await `flush()` before tearing down the transport.
+
+### Text in structured commands
+
+In an `act` command use a lines object as one step, for example
+`"steps":["press command+a",{"lines":["Heading","","Body"]}]`.
+The client joins the lines with line feeds and performs a single text
+insertion. Empty lines and literal backslashes are preserved. A legacy
+`type` string containing an ambiguous backslash followed by n or r is
+rejected before input. Use a one-element lines object for a literal
+containing that sequence. Older nested line arrays remain decodable.
