@@ -57,6 +57,10 @@ public struct GlideEngineSession {
         let number: UInt64
     }
     private var continuation: Continuation?
+    /// Observation that admitted a final press-only continuation. This is a
+    /// freshness hint, never input authority. Hosts must validate native keys,
+    /// live focus, AX content, sharing and cancellation at dispatch.
+    public private(set) var finalKeyCheckpoint: GlideObservation?
     public var remainingActionCount: Int { continuation?.remaining.actions.count ?? 0 }
     public mutating func discardContinuation() { continuation = nil }
 
@@ -157,7 +161,11 @@ public struct GlideEngineSession {
               fresh.session == queued.source.session, fresh.target == queued.source.target,
               fresh.sequence > queued.source.sequence, fresh.id != queued.source.id,
               fresh.overlay == nil else { return nil }
-        return try admitPlan(queued.remaining, for:turn, from:fresh)
+        let batch = try admitPlan(queued.remaining, for:turn, from:fresh)
+        if continuation == nil, batch.actions.allSatisfy({$0.hasPrefix("press ")}) {
+            finalKeyCheckpoint = fresh
+        }
+        return batch
     }
 
     /// Consume a decision once, including a failed or stale execution.
@@ -192,6 +200,7 @@ public struct GlideEngineSession {
         finished = decision.operation == .done || decision.operation == .blocked
         pending = nil
         admitted = nil
+        finalKeyCheckpoint = nil
     }
 
     /// Carry delivery evidence into a revised request without authorizing a
@@ -216,6 +225,7 @@ public struct GlideEngineSession {
     }
 
     public mutating func stop() {
+        finalKeyCheckpoint = nil
         continuation = nil
         pending = nil
         admitted = nil

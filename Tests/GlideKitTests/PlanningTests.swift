@@ -117,6 +117,29 @@ final class ContinuationTests: XCTestCase {
         XCTAssertEqual(session.receipts.map(\.number),[0,1,2])
     }
 
+    func testFinalKeyCheckpointRequiresVerifiedTerminalPressSlice() throws {
+        for tail in [["press 2"], ["click Next"], Array(repeating:"press 2",count:13)] {
+            var session = GlideEngineSession(goal:"Edit")
+            var clock = GlideObservationClock()
+            let target = UUID()
+            let turn = try session.submit(observation:"Ready")
+            let plan = Array(repeating:"press 1",count:12) + tail
+            _ = try session.admitPlan(.init(operation:.act,app:"Editor",actions:plan),
+                                      for:turn,from:clock.observe(target:target))
+            XCTAssertNil(session.finalKeyCheckpoint)
+            try session.report("changed",for:turn,completedActions:12)
+            let next = try session.submit(observation:"Changed")
+            let fresh = clock.observe(target:target)
+            let batch = try XCTUnwrap(session.admitNext(for:next,from:fresh,verifiedProgress:true))
+            XCTAssertEqual(session.finalKeyCheckpoint,tail == ["press 2"] ? fresh : nil)
+            var cancelled = session
+            cancelled.stop()
+            XCTAssertNil(cancelled.finalKeyCheckpoint)
+            try session.report("receipt",for:next,completedActions:batch.actions.count)
+            XCTAssertNil(session.finalKeyCheckpoint)
+        }
+    }
+
     func testFenceFailuresRetireUnsentActions() throws {
         for reason in ["partial","unknown","same","session","window","sheet","progress","cancel","discard"] {
             var session = GlideEngineSession(goal:"Process selected items")
