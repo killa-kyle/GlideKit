@@ -2,6 +2,15 @@ import XCTest
 import GlideKit
 
 final class PlanningTests: XCTestCase {
+    func testKeyboardFocusIsReportedOnlyWhenObserved() {
+        func prompt(_ focus:Bool?) -> String {
+            GlideDesktopPrompt.window(app:"Editor",facts:"",controls:[],editableFocus:focus)
+        }
+        XCTAssertFalse(prompt(nil).contains("Keyboard focus"))
+        XCTAssertTrue(prompt(false).contains("no editable target"))
+        XCTAssertTrue(prompt(true).contains("Keyboard focus: editable"))
+    }
+
     func testObservationReusesSpaceAndMarksOmissions() {
         let passage = "Start " + String(repeating:"é",count:300) + " end"
         let blocks = ["A",passage,"B"]
