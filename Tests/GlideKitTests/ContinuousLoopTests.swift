@@ -2,6 +2,19 @@ import XCTest
 @testable import GlideKit
 
 final class ContinuousLoopTests: XCTestCase {
+    func testWindowTargetSeparatesBlankFromNamedDocuments() throws {
+        typealias Target = GlideContinuousLoop.WindowTarget
+        let unnamed = GlideDecision(operation:.open, app:"Editor")
+        let named = GlideDecision(operation:.open, app:"Editor", window:"Draft 2")
+        XCTAssertTrue(Target.blankEditor.accepts(unnamed))
+        XCTAssertFalse(Target.blankEditor.accepts(named))
+        XCTAssertFalse(Target.blankEditor.accepts(.init(operation:.act)))
+        XCTAssertFalse(Target.focused.accepts(named))
+        XCTAssertFalse(Target.exact.accepts(unnamed))
+        XCTAssertTrue(Target.exact.accepts(named))
+        XCTAssertTrue(try XCTUnwrap(GlideContinuousLoop.targetedSchema["required"] as? [String]).contains("windowTarget"))
+    }
+
     func testChainUsesNewInputOnlyAfterCompletion() throws {
         let full = Data(#"{"input":[{"role":"user","content":"goal"}],"stream":true,"store":false}"#.utf8)
         let next = Data(#"[{"role":"user","content":"receipt"}]"#.utf8)

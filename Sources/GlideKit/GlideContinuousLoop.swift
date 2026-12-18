@@ -111,11 +111,39 @@ public actor GlideContinuousLoop {
         return schema
     }
 
+    /// A blank editor is a live UI constraint, never a guessed window title.
+    public enum WindowTarget: String, Decodable {
+        case focused, blankEditor, exact
+
+        public func accepts(_ decision: GlideDecision) -> Bool {
+            switch self {
+            case .focused: return decision.window.isEmpty
+            case .blankEditor: return decision.operation == .open && decision.window.isEmpty
+            case .exact: return !decision.window.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }
+    }
+
+    public static var targetedSchema: [String:Any] {
+        var result = schema
+        var fields = result["properties"] as? [String:Any] ?? [:]
+        fields["windowTarget"] = ["type":"string", "enum":["focused","blankEditor","exact"]]
+        fields["window"] = ["type":"string", "description":"Empty unless windowTarget is exact. Never invent a title for an unnamed document."]
+        result["properties"] = fields
+        result["required"] = fields.keys.sorted()
+        return result
+    }
+
+    public static let targetInstructions = """
+    Set windowTarget to focused and window to "" by default. For open into an unnamed blank document use windowTarget blankEditor, window "", and include the complete literal in afterOpen now. The client checks that the only document is unsaved, empty and focused. Use exact only for a specific title supplied by the user or observed on screen. Never infer a name from an app or a description.
+    """
+
     public static let instructions = """
     Include afterOpen (array of action strings) in every decision. Default []. When opening a named app, include the next predictable keyboard actions in afterOpen if the user specified the input and it does not depend on reading the destination. For predictable keyboard entry, use ["keys abc123"] with the entire contiguous string (allowed characters a-z, 0-9, + - * / = . with no spaces). Use ASCII operators. For a complete expression include "press escape" first to clear and "press return" last to evaluate in the same plan. Each character counts as one key, up to 36 including special keys. Do not split at 12. The client observes between batches. For writing into a requested blank document use one type "literal" in afterOpen. Glide will observe the destination first and drop the continuation if it cannot bind it. Keep actions empty on open. Leave afterOpen empty for all other operations, shortcuts, forms, submissions and steps requiring new information. Always include onVerifiedWrite, normally "". Only when the sole remaining task is writing one literal into a requested blank document, set onVerifiedWrite to your concise final reply including any requested answer. Use this with open plus a single afterOpen type "literal", or act with one fill or type. Base the text and reply on already observed results. The client will deliver this reply only if the exact text is verified in the same editor. Never use it for sending, saving, navigation or when anything else remains to be done. Otherwise verify on the next observation.
     """
 
     public struct Response: Decodable {
+        public let windowTarget: WindowTarget?
         public let afterOpen: [String]
         public let onVerifiedWrite: String?
     }
