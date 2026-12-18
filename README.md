@@ -168,3 +168,9 @@ The default queue has no count limit. Clients that must reject concurrent reques
 Use `try await scheduler.withInspection { ... }` for a read-only capture that can overlap native work. Each scheduler admits one inspection independently of its command lease. A second request throws `InspectionError.pending` without executing its closure. The default deadline is three seconds. A timed-out read throws `InspectionError.timeout` and releases its slot even if the system callback is outstanding.
 
 Use `cancelInspection()` when a target changes or `cancelAll()` when a session ends. A late callback cannot publish into a replacement request. Keep the closure free of side effects and validate the window and capture time before acting on its result. Overlapping a read with a command does not establish that the read reflects the completed command.
+
+### Continuous desktop commands
+
+For a new OAuth driver, send `GlideContinuousLoop.launchSchema` with `launchInstructions` before the first observation. Decode `Launch.decision()` and `TypedResponse` from the same completed response. Later turns use `typedSchema`, `typedInstructions` and the normal desktop plan rules. Decode a `GlideDecision` and `TypedResponse` on those turns. Validate the window selector before admitting either kind of decision.
+
+Only an admitted open may carry a continuation. Call `continuation(for:)`, observe the actual destination, then bind the continuation to its stamp. Report the open and submit the new observation. Claim the continuation once on that next turn. A claim returns a proposed plan. The host still validates the native focus and destination, enforces empty-editor checks for unnamed writes and checks interruption before posting. Discard a failed claim. Record the rejection category and replan from current evidence. Use `admitPlan` and `admitNext` for ordered plans spanning multiple batches.

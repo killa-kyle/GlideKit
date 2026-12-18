@@ -2,6 +2,20 @@ import XCTest
 @testable import GlideKit
 
 final class ContinuousLoopTests: XCTestCase {
+    func testLaunchHasOnlyOneInputChannel() throws {
+        let schema = GlideContinuousLoop.launchSchema
+        let fields = try XCTUnwrap(schema["properties"] as? [String:Any])
+        XCTAssertNil(fields["actions"])
+        XCTAssertNotNil(fields["afterOpen"])
+        XCTAssertEqual(schema["required"] as? [String],fields.keys.sorted())
+        func decode(_ op:String) throws -> GlideDecision {
+            let data = try JSONSerialization.data(withJSONObject:["operation":op,"app":"Tool","window":"","message":""])
+            return try JSONDecoder().decode(GlideContinuousLoop.Launch.self,from:data).decision()
+        }
+        XCTAssertEqual(try decode("open"),GlideDecision(operation:.open,app:"Tool"))
+        XCTAssertThrowsError(try decode("act"))
+    }
+
     @MainActor func testTypedContinuationNeverSplitsLiteralIntoCommands() async throws {
         var session = GlideEngineSession(goal:"Write")
         let turn = try session.submit(observation:"initial")
