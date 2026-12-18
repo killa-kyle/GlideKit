@@ -103,10 +103,11 @@ public struct GlideEngineSession {
     private struct Continuation {
         let source: GlideObservation
         let remaining: GlideDecision
-        let inspectAfterReturn: Bool
+        let checkpoints: [Int]
         let number: UInt64
     }
     private var continuation: Continuation?
+    public private(set) var endsCheckpoint = false
     /// Observation that admitted a final press-only continuation. This is a
     /// freshness hint, never input authority. Hosts must validate native keys,
     /// live focus, AX content, sharing and cancellation at dispatch.
@@ -175,13 +176,25 @@ public struct GlideEngineSession {
         }
         guard sequence.admit(turn.number) else { throw Failure.stale }
         continuation = nil
+        endsCheckpoint = false
         admitted = decision
     }
 
     /// The caller must validate every action in the plan before dispatching any.
     /// Execute only the returned slice. Normal admission discards a queued tail.
     public mutating func admitPlan(_ plan: GlideDecision, for turn: Turn,
-                                   from source: GlideObservation, inspectAfterReturn:Bool = false) throws -> GlideDecision {
+                                   from source: GlideObservation, inspectAfterReturn:Bool = false,
+                                   checkpoints:[Int] = []) throws -> GlideDecision {
+        // Offsets count expanded actions. A checkpoint can follow any primitive.
+        guard !inspectAfterReturn || checkpoints.isEmpty else {throw Failure.invalid}
+        let stops = inspectAfterReturn ? plan.actions.indices.compactMap {
+            plan.actions[$0] == "press return" ? $0+1 : nil
+        } : checkpoints
+        var prior = 0
+        for stop in stops {
+            guard stop > prior, stop <= plan.actions.count else {throw Failure.invalid}
+            prior = stop
+        }
         guard plan.operation == .act, source.overlay == nil,
               plan.actions.count <= GlideDecision.planLimit,
               plan.actions.allSatisfy({ !$0.isEmpty && $0.count <= 500 }) else { throw Failure.invalid }
@@ -190,13 +203,14 @@ public struct GlideEngineSession {
                           actions:Array(actions), message:plan.message)
         }
         // A result boundary takes priority over the ordinary slice size.
-        let prefix = plan.actions.prefix(GlideDecision.actionLimit)
-        let boundary = inspectAfterReturn ? prefix.firstIndex(of:"press return") : nil
-        let batch = slice(boundary.map {prefix[...$0]} ?? prefix)
+        let limit = min(GlideDecision.actionLimit,stops.first ?? GlideDecision.actionLimit)
+        let batch = slice(plan.actions.prefix(limit))
         let tail = plan.actions.dropFirst(batch.actions.count)
         try admit(batch, for:turn)
+        endsCheckpoint = stops.first == batch.actions.count
         if !tail.isEmpty {
-            continuation = Continuation(source:source, remaining:slice(tail), inspectAfterReturn:inspectAfterReturn, number:turn.number)
+            let remainingStops = stops.filter {$0 > batch.actions.count}.map {$0 - batch.actions.count}
+            continuation = Continuation(source:source, remaining:slice(tail), checkpoints:remainingStops, number:turn.number)
         }
         return batch
     }
@@ -215,7 +229,7 @@ public struct GlideEngineSession {
               fresh.session == queued.source.session, fresh.target == queued.source.target,
               fresh.sequence > queued.source.sequence, fresh.id != queued.source.id,
               fresh.overlay == nil else { return nil }
-        let batch = try admitPlan(queued.remaining, for:turn, from:fresh,inspectAfterReturn:queued.inspectAfterReturn)
+        let batch = try admitPlan(queued.remaining, for:turn, from:fresh,checkpoints:queued.checkpoints)
         if continuation == nil, batch.actions.allSatisfy({$0.hasPrefix("press ")}) {
             finalKeyCheckpoint = fresh
         }

@@ -54,6 +54,8 @@ public struct GlideEngineCommand: Decodable {
     public let command: Kind
     public let destination: String
     public let steps: [String]
+    /// Explicit groups use normal desktop primitives. Legacy strings remain decodable.
+    public let actionGroups:[[String]]?
     public let summary: String
     public let window: String
 
@@ -65,6 +67,12 @@ public struct GlideEngineCommand: Decodable {
         destination = try fields.decode(String.self,forKey:.destination)
         window = try fields.decode(String.self,forKey:.window)
         summary = try fields.decode(String.self,forKey:.summary)
+        if command == .openKeySeries, let groups = try? fields.decode([[String]].self,forKey:.steps) {
+            actionGroups = groups
+            steps = groups.flatMap {$0}
+            return
+        }
+        actionGroups = nil
         var items = try fields.nestedUnkeyedContainer(forKey:.steps)
         var actions = [String]()
         while !items.isAtEnd {
@@ -101,11 +109,14 @@ public struct GlideEngineCommand: Decodable {
             if kind == .done {return !initial && allowDone}
             return !initial || kind != .act
         }
-        let seriesFormat = declareChecks ? " For openKeySeries use one distinct 'escape LITERAL return' per check in order, without '='. Use blankDraft and empty summary." : ""
+        let seriesFormat = declareChecks ? " For openKeySeries use one nested array of actions per check. Each starts with press escape and ends with press return. No equals. Leave summary empty." : ""
         let string = ["type":"string"]
         let lines:[String:Any] = ["type":"array","items":string,"minItems":2,"maxItems":400,
             "description":"One multiline text insertion. One literal string per line."]
-        let step:[String:Any] = initial ? string : ["anyOf":[string as [String:Any],lines]]
+        let group:[String:Any] = ["type":"array","items":string,"minItems":3,"maxItems":GlideDecision.planLimit,
+            "description":"One independent group of keyboard actions in execution order."]
+        let step:[String:Any] = initial && !declareChecks ? string :
+            ["anyOf":[string as [String:Any],initial ? group : lines]]
         var fields: [String:Any] = [
             "command":["type":"string","enum":kinds.map(\.rawValue)] as [String:Any],
             "destination":["type":"string","description":"Exact Mac app name, Current for explicit foreground, empty for done or blocked."],
@@ -144,7 +155,7 @@ public struct GlideEngineCommand: Decodable {
             switch self {
             case .malformed: reason = "Return one complete command matching the response schema."
             case .declaration: reason = "Declare aim and checks. Use unique nonempty check labels up to 80 characters, or [] for no checks."
-            case .series: reason = "Use one distinct escape LITERAL return per check with empty summary and at most 36 total presses. If unavailable, declare all checks and perform only the first."
+            case .series: reason = "For openKeySeries give one nested array per check containing press escape, keys LITERAL and press return. No equals. Keep summary empty. At most 36 presses total."
             case .command: reason = "Use the exact steps and summary format for the chosen command."
             }
             return "Initial command rejected before execution. No input issued. " + reason
@@ -231,18 +242,36 @@ public struct GlideEngineCommand: Decodable {
 
     /// Only explicitly separated, independent input groups. Each group
     /// includes its own reset and final key. Never infer either from text.
-    private func seriesActions() throws -> [String] {
-        guard outcome == .draft, let checks, checks.count >= 2, checks.count == steps.count,
-              Set(steps).count == steps.count, summary.isEmpty else {throw GlideEngineSession.Failure.invalid}
+    public func expandedGroups() throws -> [[String]] {
+        let invalid = GlideEngineSession.Failure.invalid
+        guard command == .openKeySeries, outcome == .draft || outcome == .input,
+              let checks, checks.count >= 2, summary.isEmpty else {throw invalid}
         _ = try SourceChecks(checks)
-        var actions = [String]()
-        for step in steps {
+        let groups = try actionGroups ?? steps.map {step -> [String] in
             let fields = step.components(separatedBy:" ")
-            guard fields.count == 3, fields[0] == "escape", fields[2] == "return",
-                  !fields[1].contains("=") else {throw GlideEngineSession.Failure.invalid}
-            actions += ["press escape","keys " + fields[1],"press return"]
+            guard fields.count == 3, fields[0] == "escape", fields[2] == "return" else {throw invalid}
+            return ["press escape","keys " + fields[1],"press return"]
         }
-        return try GlideDesktopPrompt.expandedPlan(.init(operation:.act,app:destination,actions:actions)).actions
+        guard groups.count == checks.count else {throw invalid}
+        var expanded = [[String]]()
+        var remaining = GlideDecision.planLimit
+        for group in groups {
+            let actions = try GlideDesktopPrompt.expandedPlan(.init(operation:.act,app:destination,actions:group)).actions
+            guard (3...GlideDecision.planLimit).contains(actions.count), actions.count <= remaining,
+                  actions.first == "press escape", actions.last == "press return",
+                  actions.dropFirst().dropLast().allSatisfy({ action in
+                      let key = action.dropFirst(6)
+                      return action.hasPrefix("press ") && key.utf8.count == 1 &&
+                          "abcdefghijklmnopqrstuvwxyz0123456789+-*/.".contains(key)
+                  }), !expanded.contains(actions) else {throw invalid}
+            remaining -= actions.count
+            expanded.append(actions)
+        }
+        return expanded
+    }
+
+    private func seriesActions() throws -> [String] {
+        try expandedGroups().flatMap {$0}
     }
 
     public var intent: GlideContinuousLoop.LaunchIntent {

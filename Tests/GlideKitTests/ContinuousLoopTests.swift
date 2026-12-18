@@ -65,6 +65,37 @@ final class ContinuousLoopTests: XCTestCase {
         rejected(try data(),.command)
     }
 
+    func testGroupedActionsAndIndependentCheckpointOffsets() throws {
+        func command(_ groups:[[String]]) throws -> GlideEngineCommand {
+            let data = try JSONSerialization.data(withJSONObject:["aim":"desktopInput","checks":["a","b"],
+                "command":"openKeySeries","destination":"Source","window":"","steps":groups,"summary":""] as [String:Any])
+            return try GlideEngineCommand.initialRoute(data).command
+        }
+        let a = ["press escape","keys ab","press return"]
+        let b = ["press escape","press b","press return"]
+        let grouped = try command([a,b])
+        XCTAssertEqual(try grouped.expandedGroups(),[["press escape","press a","press b","press return"],b])
+        XCTAssertThrowsError(try command([a,Array(b.dropLast())]))
+        XCTAssertThrowsError(try command([a,["press escape","press a","press b","press return"]]))
+        XCTAssertThrowsError(try command([a,["press escape","press command+q","press return"]]))
+        var session = GlideEngineSession(goal:"Check two views")
+        var clock = GlideObservationClock()
+        let target = UUID()
+        let first = clock.observe(target:target)
+        let turn = try session.submit(observation:"Window")
+        let plan = GlideDecision(operation:.act,app:"Source",actions:["click A","click B","click C"])
+        for stops in [[0],[4],[2,1],[1,1]] {
+            XCTAssertThrowsError(try session.admitPlan(plan,for:turn,from:first,checkpoints:stops))
+        }
+        XCTAssertEqual(try session.admitPlan(plan,for:turn,from:first,checkpoints:[1,3]).actions,["click A"])
+        XCTAssertTrue(session.endsCheckpoint)
+        try session.report("Changed",for:turn,completedActions:1)
+        let next = try session.submit(observation:"Updated")
+        let tail = try session.admitNext(for:next,from:clock.observe(target:target),verifiedProgress:true)
+        XCTAssertEqual(tail?.actions,["click B","click C"])
+        XCTAssertTrue(session.endsCheckpoint)
+    }
+
     @MainActor func testSeriesRequiresExplicitGroupsAndSeparateFreshReceipts() throws {
         func decode(_ steps:[String]) throws -> GlideEngineCommand {
             let data = try JSONSerialization.data(withJSONObject:["aim":"blankDraft","checks":["one","two"],
