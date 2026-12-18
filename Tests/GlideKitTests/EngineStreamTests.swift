@@ -2,6 +2,43 @@ import XCTest
 @testable import GlideKit
 
 final class EngineStreamTests:XCTestCase {
+    @MainActor func testInspectionDuringGenerationCannotOutliveSteering() async throws {
+        var phases = [UUID:[GlideDeliveryTimeline.Inspection]]()
+        var retired = Set<UUID>()
+        let link = try GlideProviderSession<String,Int>(instruction:"read") { input in
+            switch input {
+            case .inspection(_,let id,let phase): phases[id,default:[]].append(phase)
+            case .retired(let revision): retired.insert(revision)
+            default: break
+            }
+        }
+        defer {link.stop()}
+        let frame = try link.observe("source",captured:.now)
+        let update = try link.begin(on:frame)
+        let first = UUID(), second = UUID()
+        try update.append("header")
+        let value = try await update.inspect(id:first) { 42 }
+        XCTAssertEqual(value,42)
+        var gate:CheckedContinuation<Void,Never>?
+        let read = Task { @MainActor in
+            try await update.inspect(id:second) {
+                await withCheckedContinuation {gate = $0}
+                return 99
+            }
+        }
+        while gate == nil {await Task.yield()}
+        try update.append("payload")
+        try link.steer("correction")
+        gate?.resume()
+        do {_ = try await read.value; XCTFail("Retired inspection escaped")} catch {}
+        let deadline = ContinuousClock.now.advanced(by:.seconds(1))
+        while !retired.contains(update.revision), ContinuousClock.now < deadline {await Task.yield()}
+        XCTAssertTrue(retired.contains(update.revision))
+        XCTAssertEqual(phases[first],[.started,.succeeded])
+        XCTAssertEqual(phases[second],[.started,.retired])
+        do {_ = try await update.inspect { 0 }; XCTFail("Read admitted on old revision")} catch {}
+    }
+
     @MainActor func testIndependentTypedSubmissionsAndStreamingFeedback() async throws {
         var values = [Int]()
         var completed = [UUID]()

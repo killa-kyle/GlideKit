@@ -308,6 +308,15 @@ provider completion, decoding and local review. The returned submission
 exposes an ID immediately. You may submit another approved update while
 the first is executing, then await `submission.value()` for each receipt.
 
+During decoding, run independent reads in a child task with
+`try await update.inspect(id: requestID) { ... }`. The closure can look up
+a trusted destination using native metadata. It must never activate an app
+or issue input. The feedback stream reports the inspection ID and terminal
+state. The result belongs to the caller and does not authorize input.
+Discard stale results and verify the final command against the live target.
+Use `GlideAccessibility.containerLabel(forStaticText:in:)` to distinguish
+displayed values that belong to separately labeled groups.
+
 Use a fresh batch for each dispatch. The host-provided closure must verify
 the live target and perform that batch using the supplied ticket.
 `nativeDelivery` carries each action's readiness and result under the original

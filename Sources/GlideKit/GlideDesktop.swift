@@ -44,6 +44,24 @@ public enum GlideAccessibility {
         return metadata(element,keys)
     }
 
+    /// Preserve the label of a displayed value when moving between apps.
+    /// Never read a parent field's contents or walk outside the selected window.
+    public static func containerLabel(forStaticText element:AXUIElement, in window:AXUIElement) -> String? {
+        guard let pair = attributes(element,[kAXRoleAttribute,kAXParentAttribute]),
+              pair[0] as? String == "AXStaticText",
+              CFGetTypeID(pair[1]) == AXUIElementGetTypeID() else {return nil}
+        let parent = pair[1] as! AXUIElement
+        let info = metadata(parent,[kAXWindowAttribute,kAXRoleAttribute,kAXDescriptionAttribute,kAXTitleAttribute])
+        guard let owner = info[kAXWindowAttribute], CFEqual(owner,window),
+              let role = info[kAXRoleAttribute] as? String, ["AXGroup","AXScrollArea"].contains(role) else {return nil}
+        for key in [kAXDescriptionAttribute,kAXTitleAttribute] {
+            guard let name = info[key] as? String, !name.isEmpty, name.utf8.count <= 96,
+                  name.rangeOfCharacter(from:.controlCharacters) == nil else {continue}
+            return name
+        }
+        return nil
+    }
+
     /// Re-read static evidence without enumerating a large tree. A sample can
     /// invalidate an inference but cannot establish that the full view is stable.
     public static func staticEvidence(_ element:AXUIElement, in window:AXUIElement) -> String? {

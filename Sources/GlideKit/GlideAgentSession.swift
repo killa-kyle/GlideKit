@@ -54,6 +54,26 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
             deltaBytes += fragment.utf8.count
         }
 
+        /// Run an independent read while this generation continues to decode.
+        /// The supplied closure must not issue input. Feedback contains the read
+        /// ID and phase; its value stays with the caller, never a new frame.
+        /// A correction, cancellation or committed generation retires late reads.
+        public func inspect<Value:Sendable>(id request:UUID = UUID(),timeout:Duration = .seconds(3),
+                                            _ read:@escaping @MainActor () async throws -> Value) async throws -> Value {
+            try Task.checkCancellation()
+            guard let owner = session, owner.channel.accepts(revision,frame) else {throw CancellationError()}
+            let result = try await owner.channel.inspect(id:request,revision:revision,timeout:timeout) { [self] in
+                guard session === owner else {throw CancellationError()}
+                let value = try await read()
+                try Task.checkCancellation()
+                guard session === owner else {throw CancellationError()}
+                return value
+            }
+            try Task.checkCancellation()
+            guard session === owner, owner.channel.accepts(revision,frame) else {throw CancellationError()}
+            return result
+        }
+
         public func cancel() {
             session?.observers[id] = nil
             _ = try? send(.cancelled)
