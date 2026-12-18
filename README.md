@@ -148,3 +148,11 @@ Create a `GlideDebugLog` on the main actor and set `enabled = true` while a diag
     return log
 }
 ```
+
+## Schedule native commands
+
+Share one `GlideCommandScheduler` between operations that control the same input device. Run a complete operation with `try await scheduler.withLease { ... }`. Keep observation and inference outside the lease when they do not issue input. Avoid nested leases on the same scheduler.
+
+Call `scheduler.cancelAll()` on stop or correction. It cancels the current operation, discards waiting commands and suppresses late results. The next operation waits for the previous one to unwind. Check cancellation before each side effect and release held inputs in a defer block. Already delivered input cannot be undone by cancellation.
+
+The default queue has no count limit. Clients that must reject concurrent requests can use `GlideCommandScheduler(capacity: 0)`.
