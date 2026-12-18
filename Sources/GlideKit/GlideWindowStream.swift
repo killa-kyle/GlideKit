@@ -14,6 +14,11 @@ public final class GlideWindowStream: NSObject, SCStreamOutput, SCStreamDelegate
     @MainActor private var afterInput:CMTime?
     @MainActor private var recovery:Task<Void,Never>?
     @MainActor public func requireCapture(after time:CMTime,window:SCWindow) {
+        requireCapture(after:time,window:window,delay:.milliseconds(350))
+    }
+
+    /// Arm a fallback for a quiet window without waiting on the input path.
+    @MainActor public func requireCapture(after time:CMTime,window:SCWindow,delay:Duration) {
         guard time.isNumeric, afterInput.map({time >= $0}) ?? true, window.windowID == sourceID else {return}
         recovery?.cancel()
         afterInput = time
@@ -23,7 +28,7 @@ public final class GlideWindowStream: NSObject, SCStreamOutput, SCStreamDelegate
         let deadline = ContinuousClock.now.advanced(by:InspectionTimeout.budget)
         recovery = Task { [weak self] in
             do {
-                try await Task.sleep(for:.milliseconds(350))
+                try await Task.sleep(for:max(.zero,delay))
                 guard let self, self.stream === source, !CaptureFocus.shared.editing else {return}
                 let filter = SCContentFilter(desktopIndependentWindow:window)
                 let config = Self.configuration(window,filter:filter)

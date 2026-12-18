@@ -5,6 +5,7 @@ import Combine
 @MainActor public final class GlideDebugLog: ObservableObject {
     public enum Phase: String, Sendable {
         case observe, validate, select, input, execute, replan
+        case restoreFocus = "Restore original window"
         case frameToRequest = "frame-to-request"
         case firstChunk = "First chunk"
         case generation = "First to last text"

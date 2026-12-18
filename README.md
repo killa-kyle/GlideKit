@@ -272,6 +272,42 @@ app. Only a fresh observation can establish the effect. Request/response
 adapters can use `GlideDeliveryTimeline` independently without executing
 incomplete provider output.
 
+### Using the same session as Glide
+
+Glide uses `GlideAgentSession<Observation>` to pair each reviewed decision
+with a local driver. Create the session on the main actor. Pass a feedback
+closure that hands events to your provider adapter without blocking the actor.
+Use `deliver(_:captured:)` for the observation that starts inference and
+`observe(_:captured:)` for live updates while the provider works.
+
+```swift
+@MainActor
+func dispatch<Observation: Sendable>(
+    session: GlideAgentSession<Observation>,
+    frame: GlideAgentSession<Observation>.Frame,
+    runtime: GlideExecutionRuntime,
+    batch: GlideCommandBatch,
+    perform: @escaping @MainActor (GlideInterruption.Ticket) async throws -> Void
+) async throws -> GlideCommandResult {
+    try await session.execute(on: frame) { attempt, ticket in
+        try await runtime.execute([batch], ticket: ticket,
+            onEvent: session.nativeReporter(for: attempt), perform)
+    }
+}
+```
+
+Use a fresh batch for each dispatch. The host-provided closure must verify
+the live target and perform that batch using the supplied ticket.
+`nativeDelivery` carries each action's readiness and result under the original
+revision and parent ID. `delivery` reports the enclosing decision. A receipt
+confirms delivery only. Inspect the resulting desktop before reporting success.
+
+Call `steer(_:)` for a typed correction, or `beginSpeech()` at voice onset
+and `commitSpeech(_:)` when the transcript arrives. Cancel any superseded
+provider request and request a new frame. A provider that only accepts
+turns can consume changes on the next request. A streaming provider can
+consume them as they arrive. Call `stop()` on teardown.
+
 ### Concurrent inference and interruption
 
 Use `GlideInferenceChannel<Observation, Command>` with a dedicated
