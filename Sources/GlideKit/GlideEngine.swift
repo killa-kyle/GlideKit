@@ -103,6 +103,7 @@ public struct GlideEngineSession {
     private struct Continuation {
         let source: GlideObservation
         let remaining: GlideDecision
+        let inspectAfterReturn: Bool
         let number: UInt64
     }
     private var continuation: Continuation?
@@ -180,7 +181,7 @@ public struct GlideEngineSession {
     /// The caller must validate every action in the plan before dispatching any.
     /// Execute only the returned slice. Normal admission discards a queued tail.
     public mutating func admitPlan(_ plan: GlideDecision, for turn: Turn,
-                                   from source: GlideObservation) throws -> GlideDecision {
+                                   from source: GlideObservation, inspectAfterReturn:Bool = false) throws -> GlideDecision {
         guard plan.operation == .act, source.overlay == nil,
               plan.actions.count <= GlideDecision.planLimit,
               plan.actions.allSatisfy({ !$0.isEmpty && $0.count <= 500 }) else { throw Failure.invalid }
@@ -188,11 +189,14 @@ public struct GlideEngineSession {
             GlideDecision(operation:.act, app:plan.app, window:plan.window,
                           actions:Array(actions), message:plan.message)
         }
-        let batch = slice(plan.actions.prefix(GlideDecision.actionLimit))
+        // A result boundary takes priority over the ordinary slice size.
+        let prefix = plan.actions.prefix(GlideDecision.actionLimit)
+        let boundary = inspectAfterReturn ? prefix.firstIndex(of:"press return") : nil
+        let batch = slice(boundary.map {prefix[...$0]} ?? prefix)
         let tail = plan.actions.dropFirst(batch.actions.count)
         try admit(batch, for:turn)
         if !tail.isEmpty {
-            continuation = Continuation(source:source, remaining:slice(tail), number:turn.number)
+            continuation = Continuation(source:source, remaining:slice(tail), inspectAfterReturn:inspectAfterReturn, number:turn.number)
         }
         return batch
     }
@@ -211,7 +215,7 @@ public struct GlideEngineSession {
               fresh.session == queued.source.session, fresh.target == queued.source.target,
               fresh.sequence > queued.source.sequence, fresh.id != queued.source.id,
               fresh.overlay == nil else { return nil }
-        let batch = try admitPlan(queued.remaining, for:turn, from:fresh)
+        let batch = try admitPlan(queued.remaining, for:turn, from:fresh,inspectAfterReturn:queued.inspectAfterReturn)
         if continuation == nil, batch.actions.allSatisfy({$0.hasPrefix("press ")}) {
             finalKeyCheckpoint = fresh
         }

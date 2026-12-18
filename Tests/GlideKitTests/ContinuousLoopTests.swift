@@ -2,6 +2,48 @@ import XCTest
 @testable import GlideKit
 
 final class ContinuousLoopTests: XCTestCase {
+    @MainActor func testSeriesRequiresExplicitGroupsAndSeparateFreshReceipts() throws {
+        func decode(_ steps:[String]) throws -> GlideEngineCommand {
+            let data = try JSONSerialization.data(withJSONObject:["aim":"blankDraft","checks":["one","two"],
+                "command":"openKeySeries","destination":"Source","window":"","steps":steps,"summary":""] as [String:Any])
+            return try JSONDecoder().decode(GlideEngineCommand.self,from:data)
+        }
+        let first = "escape 12345678901 return"
+        for bad in [[first],[first,first],[first,"escape 3= return"],[first,"keys 9"],
+                    [first,"escape x return return"],[first,"escape " + String(repeating:"x",count:22) + " return"]] {
+            XCTAssertThrowsError(try decode(bad).decision(initial:true))
+        }
+        let command = try decode([first,"escape 7+9 return"])
+        XCTAssertThrowsError(try command.decision(initial:false))
+        var session = GlideEngineSession(goal:"Compare")
+        let start = try session.submit(observation:"start")
+        let input = try XCTUnwrap(command.continuation(for:start))
+        try session.admit(command.decision(initial:true),for:start)
+        try session.report("selected",for:start)
+        let id = UUID()
+        var clock = GlideObservationClock()
+        let frame = clock.observe(target:id)
+        XCTAssertTrue(input.bind(after:start,to:frame))
+        var turn = try session.submit(observation:"ready")
+        let plan = try input.claim(in:session,for:turn,frame:frame,app:"Source",title:"")
+        var batch = try session.admitPlan(plan,for:turn,from:frame,inspectAfterReturn:true)
+        XCTAssertEqual(batch.actions.count,12)
+        for (index,expected) in [["press return"],["press escape","press 7","press +","press 9","press return"]].enumerated() {
+            try session.report("result-\(index)",for:turn,completedActions:batch.actions.count)
+            turn = try session.submit(observation:"updated")
+            let next = clock.observe(target:id)
+            var stopped = session
+            XCTAssertNil(try stopped.admitNext(for:turn,from:next,verifiedProgress:false))
+            XCTAssertEqual(stopped.remainingActionCount,0)
+            batch = try XCTUnwrap(session.admitNext(for:turn,from:next,verifiedProgress:true))
+            XCTAssertEqual(batch.actions,expected)
+        }
+        try session.report("final",for:turn,completedActions:batch.actions.count)
+        let final = try session.submit(observation:"final")
+        let reports = try session.update(for:final,since:1)
+        XCTAssertTrue(reports.contains("result-1") && reports.contains("final"))
+    }
+
     @MainActor func testCompactCommandOnlyReleasesReplyThroughBoundWrite() throws {
         func decode(_ kind:String,_ steps:[String],_ summary:String = "") throws -> GlideEngineCommand {
             let data = try JSONSerialization.data(withJSONObject:["command":kind,"destination":"Editor",
