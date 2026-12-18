@@ -194,6 +194,27 @@ public struct GlideEngineSession {
         admitted = nil
     }
 
+    /// Carry delivery evidence into a revised request without authorizing a
+    /// replay. An in-flight action may already have affected the destination
+    /// even when it has not produced a receipt. Never serialize the queued tail.
+    public func interruptionContext(completed:Int?, inputIssued:Bool?) -> String {
+        var lines = Array(results.suffix(4))
+        if let decision = admitted, decision.operation == .act {
+            let count = decision.actions.count
+            let prefix = completed.flatMap { (0...count).contains($0) ? String($0) : nil } ?? "unknown"
+            let issued = inputIssued.map { $0 ? "yes" : "no" } ?? "unknown"
+            lines.append("Interrupted input in " + decision.app + ": completed=" + prefix +
+                         "/" + String(count) + ", input issued=" + issued + ". No verified result.")
+            lines.append("Inspect before continuing. Never replay uncertain input. Follow the correction.")
+        } else if let decision = admitted, decision.operation == .open {
+            lines.append("Opening " + decision.app + " was interrupted. Verify the active window before continuing.")
+        }
+        if remainingActionCount > 0 {
+            lines.append("Discarded queued actions: " + String(remainingActionCount) + ".")
+        }
+        return lines.joined(separator:"\n")
+    }
+
     public mutating func stop() {
         continuation = nil
         pending = nil

@@ -67,6 +67,35 @@ final class ContinuousLoopTests: XCTestCase {
         }
     }
 
+    func testInterruptedLaunchDoesNotInheritPriorInputCounts() throws {
+        var session = GlideEngineSession(goal:"Open editor")
+        let turn = try session.submit(observation:"Start")
+        try session.admit(.init(operation:.open,app:"Editor"),for:turn)
+        let context = session.interruptionContext(completed:3,inputIssued:true)
+        XCTAssertTrue(context.contains("Verify the active window"))
+        XCTAssertFalse(context.contains("completed="))
+    }
+
+    func testInterruptedBatchPreservesEvidenceButCannotResume() throws {
+        var session = GlideEngineSession(goal:"Edit")
+        var clock = GlideObservationClock()
+        let target = UUID()
+        let turn = try session.submit(observation:"Start")
+        let actions = Array(repeating:"press 1",count:12) + ["press 9"]
+        _ = try session.admitPlan(.init(operation:.act,app:"Editor",actions:actions),
+                                  for:turn,from:clock.observe(target:target))
+        let context = session.interruptionContext(completed:3,inputIssued:true)
+        XCTAssertTrue(context.contains("completed=3/12, input issued=yes"))
+        XCTAssertTrue(context.contains("Discarded queued actions: 1"))
+        XCTAssertFalse(context.contains("press"))
+        XCTAssertTrue(session.interruptionContext(completed:nil,inputIssued:nil).contains("input issued=unknown"))
+        XCTAssertTrue(session.receipts.isEmpty)
+        session.stop()
+        XCTAssertEqual(session.remainingActionCount,0)
+        XCTAssertThrowsError(try session.report("late",for:turn,completedActions:12))
+        XCTAssertThrowsError(try session.submit(observation:"stale"))
+    }
+
     func testTerminalCorrectionCannotDispatchInput() throws {
         func decode(_ op:String, _ text:String) throws -> GlideDecision {
             let data = try JSONSerialization.data(withJSONObject:["operation":op,"message":text])
