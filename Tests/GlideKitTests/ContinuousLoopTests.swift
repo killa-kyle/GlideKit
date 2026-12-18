@@ -31,6 +31,42 @@ final class ContinuousLoopTests: XCTestCase {
         XCTAssertNoThrow(try JSONSerialization.data(withJSONObject:GlideEngineCommand.schema(initial:false)))
     }
 
+    func testOutcomeRequiresNativeEvidenceBeforeDone() throws {
+        typealias Outcome = GlideEngineCommand.Outcome
+        var session = GlideEngineSession(goal:"Use a source and draft a note")
+        func eligible(_ outcome:Outcome, changed:Bool = false, draft:Bool = false) -> Bool {
+            outcome.allowsDone(in:session,observedWindow:true,observedChange:changed,verifiedDraft:draft)
+        }
+        let declared = try JSONDecoder().decode(GlideEngineCommand.self,from:Data(
+            #"{"aim":"blankDraft","command":"inspect","destination":"Source","steps":[],"summary":"","window":""}"#.utf8))
+        XCTAssertEqual(declared.outcome,.draft)
+        let read = try session.submit(observation:"Ready")
+        try session.admit(.init(operation:.inspect,app:"Source"),for:read)
+        try session.report("Observed",for:read)
+        XCTAssertTrue(eligible(.observe))
+        XCTAssertFalse(eligible(.input,changed:true))
+        XCTAssertFalse(eligible(.draft,changed:true,draft:true))
+        let input = try session.submit(observation:"Source")
+        try session.admit(.init(operation:.act,app:"Source",actions:["press 5"]),for:input)
+        try session.report("Delivered",for:input,completedActions:1)
+        XCTAssertFalse(eligible(.input))
+        XCTAssertTrue(eligible(.input,changed:true))
+        XCTAssertFalse(eligible(.draft,changed:true,draft:true))
+        let write = try session.submit(observation:"Empty")
+        try session.admit(.init(operation:.act,app:"Editor",actions:["fill 1 text"]),for:write)
+        try session.report("Delivered",for:write,completedActions:1)
+        XCTAssertFalse(eligible(.draft,changed:true))
+        XCTAssertTrue(eligible(.draft,changed:true,draft:true))
+        for initial in [true,false] {
+            let fields = try XCTUnwrap(GlideEngineCommand.schema(initial:initial,allowDone:false)["properties"] as? [String:Any])
+            XCTAssertEqual(fields["aim"] != nil,initial)
+            let command = try XCTUnwrap(fields["command"] as? [String:Any])
+            let choices = try XCTUnwrap(command["enum"] as? [String])
+            XCTAssertFalse(choices.contains("done"))
+            XCTAssertTrue(choices.contains("blocked"))
+        }
+    }
+
     func testTerminalCorrectionCannotDispatchInput() throws {
         func decode(_ op:String, _ text:String) throws -> GlideDecision {
             let data = try JSONSerialization.data(withJSONObject:["operation":op,"message":text])

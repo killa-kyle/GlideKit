@@ -7,6 +7,28 @@ public struct GlideEngineCommand: Decodable {
         case openKeys, draftAndFinish, draft, open, inspect, act, done, blocked
     }
 
+    /// The first model turn describes the whole goal, independently of the
+    /// first command. Subsequent observations cannot lower this requirement.
+    public enum Outcome: String, Decodable, CaseIterable {
+        case observe = "readOnly", input = "desktopInput", draft = "blankDraft"
+
+        public func allowsDone(in session:GlideEngineSession, observedWindow:Bool,
+                               observedChange:Bool, verifiedDraft:Bool) -> Bool {
+            guard observedWindow, session.remainingActionCount == 0 else {return false}
+            let issued = session.receipts.last { $0.issued && $0.decision.operation == .act }
+            if self == .observe && issued == nil {return true}
+            guard let issued, observedChange, issued.completed == issued.decision.actions.count else {return false}
+            if self != .draft {return true}
+            guard verifiedDraft, issued.completed == 1, let action = issued.decision.actions.first else {return false}
+            return action.hasPrefix("fill ") || action.hasPrefix("type ")
+        }
+    }
+
+    // Sort the goal declaration before command in the strict response schema.
+    private enum CodingKeys:String,CodingKey {
+        case outcome = "aim", command, destination, steps, summary, window
+    }
+    public let outcome: Outcome?
     public let command: Kind
     public let destination: String
     public let steps: [String]
@@ -14,8 +36,19 @@ public struct GlideEngineCommand: Decodable {
     public let window: String
 
     public static func schema(initial: Bool) -> [String:Any] {
-        let kinds = Kind.allCases.filter { !initial || ($0 != .act && $0 != .done) }
-        let fields: [String:Any] = [
+        makeSchema(initial:initial,declareOutcome:false,allowDone:!initial)
+    }
+
+    public static func schema(initial:Bool, allowDone:Bool) -> [String:Any] {
+        makeSchema(initial:initial,declareOutcome:initial,allowDone:allowDone)
+    }
+
+    private static func makeSchema(initial:Bool,declareOutcome:Bool,allowDone:Bool) -> [String:Any] {
+        let kinds = Kind.allCases.filter { kind in
+            if kind == .done {return !initial && allowDone}
+            return !initial || kind != .act
+        }
+        var fields: [String:Any] = [
             "command":["type":"string","enum":kinds.map(\.rawValue)] as [String:Any],
             "destination":["type":"string","description":"Exact Mac app name, Current for explicit foreground, empty for done or blocked."],
             "steps":["type":"array","items":["type":"string"],"maxItems":GlideDecision.planLimit,
@@ -23,6 +56,10 @@ public struct GlideEngineCommand: Decodable {
             "summary":["type":"string","description":"Required answer for draftAndFinish or done, obstacle for blocked, conditional answer for a final act write, otherwise empty."],
             "window":["type":"string","description":"Empty unless an exact title is supplied or observed. Never guess."]
         ]
+        if declareOutcome {
+            fields["aim"] = ["type":"string","enum":Outcome.allCases.map(\.rawValue),
+                "description":"Choose for the FINAL requested desktop effect. blankDraft takes precedence over earlier actions. desktopInput for other interactions. readOnly for reading or launching alone."] as [String:Any]
+        }
         return ["type":"object","properties":fields,"required":fields.keys.sorted(),"additionalProperties":false]
     }
 
