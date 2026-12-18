@@ -155,3 +155,30 @@ extension EngineStreamTests {
         channel.stop()
     }
 }
+
+extension EngineStreamTests {
+    @MainActor func testWatchRetiresLateCompletion() async throws {
+        let watch = GlideInferenceWatch()
+        do {
+            _ = try await watch.run {
+                watch.observe(changed:true,after:.zero) {true}
+                try? await Task.sleep(for:.seconds(1))
+                return 1
+            }
+            XCTFail("Late completion accepted")
+        } catch GlideInferenceWatch.Failure.superseded {}
+        XCTAssertTrue(watch.superseded)
+    }
+
+    @MainActor func testWatchIgnoresTransientMismatch() async throws {
+        let watch = GlideInferenceWatch()
+        let value = try await watch.run {
+            watch.observe(changed:true,after:.zero) {XCTFail();return true}
+            watch.observe(changed:false) {false}
+            await Task.yield()
+            return 2
+        }
+        XCTAssertEqual(value,2)
+        XCTAssertFalse(watch.superseded)
+    }
+}
