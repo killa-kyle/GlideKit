@@ -66,7 +66,7 @@ public struct GlideContinuousLoop {
     }
 
     public static let instructions = """
-    Include afterOpen (array of action strings) in every decision. Default []. When opening a named app, include the next predictable keyboard actions in afterOpen if the user specified the input and it does not depend on reading the destination. Use compact keys runs. For writing into a requested blank document use one type "literal" in afterOpen. Glide will observe the destination first and drop the continuation if it cannot bind it. Keep actions empty on open. Leave afterOpen empty for all other operations, shortcuts, forms, submissions and steps requiring new information. Verify results on the next observation.
+    Include afterOpen (array of action strings) in every decision. Default []. When opening a named app, include the next predictable keyboard actions in afterOpen if the user specified the input and it does not depend on reading the destination. For predictable keyboard entry, use ["keys abc123"] with the entire contiguous string (allowed characters a-z, 0-9, + - * / = . with no spaces). Use ASCII operators. Optional "press escape" first to clear and "press return" last to evaluate. Each character counts as one key, up to 36 including special keys. Do not split at 12. The client observes between batches. For writing into a requested blank document use one type "literal" in afterOpen. Glide will observe the destination first and drop the continuation if it cannot bind it. Keep actions empty on open. Leave afterOpen empty for all other operations, shortcuts, forms, submissions and steps requiring new information. Verify results on the next observation.
     """
 
     public struct Response: Decodable {

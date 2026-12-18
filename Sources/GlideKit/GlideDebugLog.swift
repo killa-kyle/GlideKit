@@ -1,0 +1,69 @@
+import Foundation
+import Combine
+
+/// Optional local diagnostics. No prompt, field, image, or credential payloads.
+@MainActor public final class GlideDebugLog: ObservableObject {
+    public enum Phase: String, Sendable {
+        case observe, validate, select, input, execute, replan
+        case frameToRequest = "frame-to-request"
+        case firstChunk = "First chunk"
+    }
+    public enum Event {
+        case started
+        case request(Int)
+        case duration(Phase, Duration)
+        case stream(UInt64, Int)
+        case plan(Int, Int)
+        case decision(Int, GlideDecision.Operation, Int, Duration)
+        case queue(Int), continued(Int), fallback, refresh
+        case targets(Int, Int)
+        case ended(Int, Int, Bool)
+
+        private func seconds(_ duration: Duration) -> String {
+            let parts = duration.components
+            return String(format:"%.3f s",Double(parts.seconds) + Double(parts.attoseconds)/1e18)
+        }
+        public var line: String {
+            switch self {
+            case .started: return "Task started"
+            case .request(let n): return "Request #\(n)"
+            case .duration(let phase,let elapsed): return "\(phase.rawValue)  \(seconds(elapsed))"
+            case .stream(let count,let bytes): return "Response events \(count)  ·  \(bytes) bytes"
+            case .plan(let items,let expanded): return "Plan items \(items)  ·  expanded \(expanded)"
+            case .decision(let n,let op,let count,let duration):
+                return "#\(n)  \(op.rawValue)  ·  \(count) actions  ·  \(seconds(duration))"
+            case .queue(let n): return "Continuation proposed  ·  \(n) items"
+            case .continued(let n): return "Continued locally  ·  \(n) actions"
+            case .fallback: return "Continuation dropped  ·  requesting a new plan"
+            case .refresh: return "View changed  ·  refreshing"
+            case .targets(let blocked,let total): return "Covered controls  \(blocked)/\(total)"
+            case .ended(let calls,let batches,let done):
+                return "\(done ? "Done" : "Stopped")  ·  \(calls) requests  ·  \(batches) batches"
+            }
+        }
+    }
+    public struct Entry: Identifiable {
+        public let id: UInt64
+        public let event: Event
+        public let text: String
+    }
+
+    public var enabled = false
+    @Published public private(set) var entries: [Entry] = []
+    private let capacity: Int
+    private var serial: UInt64 = 0
+    private var start = ContinuousClock.now
+    public init(capacity: Int = 500) { self.capacity = max(1,capacity) }
+
+    public func record(_ event: Event) {
+        guard enabled else {return}
+        if case .started = event {start = .now}
+        let time = start.duration(to:.now).components
+        let prefix = String(format:"%7.3f",Double(time.seconds) + Double(time.attoseconds)/1e18)
+        serial &+= 1
+        if entries.count >= capacity {entries.removeFirst()}
+        entries.append(Entry(id:serial,event:event,text:prefix+"  "+event.line))
+    }
+
+    public func clear() { entries.removeAll(); start = .now }
+}

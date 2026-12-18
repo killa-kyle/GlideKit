@@ -4,7 +4,7 @@ A Swift library for connecting a planner to a desktop driver on macOS 15 or late
 
 ## Install
 
-In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.10.0.
+In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.11.0.
 
 ## Start a planning turn
 
@@ -117,6 +117,14 @@ For a custom driver, use a session-local `GlideObservationClock` and a stable op
 
 For continuous speech, take a ticket from `GlideSpeechInput.interruption` before starting work. Check it before input. Use `ticket.post` only around a short synchronous native event post. Never put blocking calls, callbacks into the barrier or suspension points inside the lock. Release any held keys or buttons on cancellation.
 
+### Continue across app switches
+
+Pair one `GlideContinuousLoop` with one `GlideEngineSession`. Your model can return the next few operations together. Each operation still runs through your normal review and execution path.
+
+1. After a complete engine response, call `try loop.enqueue(steps, after: turn)` with up to four follow-ups. Use `GlideContinuousLoop.schema` and `instructions` alongside the planner prompt for the optional open-and-input format. Convert a nonempty `Response.afterOpen` on an open decision into a separate act step for the same app.
+2. Report the first decision and submit a fresh observation as usual. Call `loop.next(in: session, for: turn, app: name, window: title, observed: verified)`. Set `observed` only after checking the preceding outcome. Pass the new turn and actual app and window.
+3. If a decision is returned, validate it against the live controls and admit it through the session. If the queue is empty or stale, use inference on that turn. Discard the queue on interruption, failed validation, or a change of goal. Ask the model to verify completion from fresh evidence.
+
 ### Continue an ordered plan
 
 Use `GlideDesktopPrompt.planInstructions` and `planSchema` together for drivers that support checkpoints. A plan can contain 36 actions. Each native batch still has at most 12. The original schema and `admit` keep their 12-action limit.
@@ -129,3 +137,16 @@ Use `GlideDesktopPrompt.routingInstructions` only for the initial target selecti
 4. On lost focus, a stale view or revoked consent, call `discardContinuation()`. On stop or uncertain delivery call `stop()`. Never reconstruct a tail from generated text.
 
 This queue is local to one session. Serialize access to the session and avoid copying it into competing tasks. Each batch consumes one turn from the 15-turn budget.
+
+### Optional live diagnostics
+
+Create a `GlideDebugLog` on the main actor and set `enabled = true` while a diagnostic view is visible. Record typed events at the host's request, observation and execution boundaries. Observe `entries` for live updates. The default capacity is 500. Call `clear()` when finished. No event accepts a free-form prompt, screen contents or credentials.
+
+```swift
+@MainActor func startLog() -> GlideDebugLog {
+    let log = GlideDebugLog()
+    log.enabled = true
+    log.record(.started)
+    return log
+}
+```
