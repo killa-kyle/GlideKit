@@ -462,3 +462,19 @@ The optional returned `WriteReply` is conditional. Resolve it only against
 the admitted turn after delivery and an exact, fresh editor readback. If that
 check fails, continue observing. Successful delivery alone cannot verify
 format, factual accuracy or whether all user instructions were satisfied.
+
+Use `GlideDeviceInference.propose` when your host supports overlapping
+window discovery and execution. Its optional preview callback receives a
+tentative destination during generation. Restrict it to read-only lookup of
+already authorized windows. Only the final proposal can enter admission.
+
+For a proposed open, retain `try proposal.continuation(for: turn)` before
+executing. Bind it to a fresh destination frame after opening. Claim it on
+the next turn against the same session, frame, app and title. A proposed
+draft also requires a focused empty editor. If multiple windows are open,
+compare the actual focused window identity with the pre-activation preview.
+Discard the continuation and reobserve if validation fails.
+
+Other providers can use `GlideCommandContinuation` directly. Supply
+`opening:` with the decision that produced the queued input. Claim checks
+the admitted open receipt against that proposal before releasing any actions.

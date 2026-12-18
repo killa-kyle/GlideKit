@@ -423,7 +423,7 @@ public actor GlideContinuousLoop {
         public let afterOpen: [Step]
         public let onVerifiedWrite: String
 
-        @MainActor public func continuation(for turn: GlideEngineSession.Turn) throws -> GlideCommandContinuation? {
+        @MainActor public func continuation(for turn: GlideEngineSession.Turn, opening:GlideDecision? = nil) throws -> GlideCommandContinuation? {
             guard !afterOpen.isEmpty else {return nil}
             let actions = try afterOpen.map { step -> String in
                 let value = step.value
@@ -443,12 +443,12 @@ public actor GlideContinuousLoop {
             }
             return GlideCommandContinuation(turn:turn,actions:actions,
                 blank:windowTarget == .blankEditor || (windowTarget == .focused && afterOpen.first?.kind == .write),
-                reply:onVerifiedWrite)
+                reply:onVerifiedWrite,opening:opening)
         }
     }
 
     public static let targetInstructions = """
-    Set windowTarget to focused and window to "" by default. For open into an unnamed blank document use windowTarget blankEditor, window "", and include the complete literal in afterOpen now. The client checks that the only document is unsaved, empty and focused. Use exact only for a specific title supplied by the user or observed on screen. Never infer a name from an app or a description.
+    Set windowTarget to focused and window to "" by default. For open into an unnamed blank document use windowTarget blankEditor, window "", and include the complete literal in afterOpen now. The client checks that the document is unsaved, empty and focused and requires a matching window preview for multiple documents. Use exact only for a specific title supplied by the user or observed on screen. Never infer a name from an app or a description.
     """
 
     public static let instructions = """

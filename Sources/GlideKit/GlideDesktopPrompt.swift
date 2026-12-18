@@ -36,6 +36,37 @@ public struct GlidePlanningContext: Equatable, Sendable {
 /// Optional Mac command vocabulary for hosts implementing Glide's desktop actions.
 /// Render only approved observations. Hit testing and authorization belong to the host.
 public enum GlideDesktopPrompt {
+    /// Share a character budget among authorized text blocks. Short labels
+    /// release their unused space to longer passages. Never join disjoint
+    /// fragments without marking an omission.
+    public static func excerpts(_ blocks:[String],budget:Int) -> (text:String,omitted:Bool) {
+        guard !blocks.isEmpty, budget > 1 else {return ("",!blocks.isEmpty)}
+        let count = min(blocks.count,budget / 2)
+        var available = budget - count // one newline per block
+        let sizes = blocks.prefix(count).map { $0.prefix(budget).count }
+        var limits = sizes
+        for (rank,index) in sizes.indices.sorted(by:{sizes[$0] < sizes[$1]}).enumerated() {
+            limits[index] = min(sizes[index],available / (count-rank))
+            available -= limits[index]
+        }
+        var text = ""
+        var omitted = count < blocks.count
+        for (index,limit) in limits.enumerated() {
+            let value = blocks[index]
+            if sizes[index] <= limit {text += value}
+            else {
+                omitted = true
+                if limit < 5 {text += value.prefix(limit-1)+"…"}
+                else {
+                    let tail = (limit-3)/2
+                    text += value.prefix(limit-3-tail)+" … "+value.suffix(tail)
+                }
+            }
+            text += "\n"
+        }
+        return (text,omitted)
+    }
+
     public struct Control: Equatable, Sendable {
         public let number: Int
         public let label: String

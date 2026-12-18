@@ -9,13 +9,16 @@ import Foundation
         case launchFailed, titleMismatch, viewChanged, checkpoint
     }
     private let origin: UUID
+    private let opening: GlideDecision?
     private let actions: [String]
     private var destination: GlideObservation?
     private var consumed = false
     public let blank: Bool
     public let reply: String?
 
-    public init(turn: GlideEngineSession.Turn, actions: [String], blank: Bool, reply: String?) {
+    public init(turn: GlideEngineSession.Turn, actions: [String], blank: Bool, reply: String?,
+                opening: GlideDecision? = nil) {
+        self.opening = opening
         self.origin = turn.id
         self.actions = actions
         self.blank = blank
@@ -50,7 +53,8 @@ import Foundation
               receipt.turnID == origin, receipt.number + 1 == turn.number,
               receipt.decision.operation == .open else {throw Rejection.staleTurn}
         guard frame.overlay == nil else {throw Rejection.overlay}
-        guard destination == frame, receipt.decision.app == app,
+        guard opening == nil || opening == receipt.decision,
+              destination == frame, receipt.decision.app == app,
               receipt.decision.window.isEmpty || receipt.decision.window == title else {
             throw Rejection.targetChanged
         }

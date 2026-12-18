@@ -394,6 +394,14 @@ final class ContinuousLoopTests: XCTestCase {
             XCTAssertTrue(command.bind(after:open,to:frame))
             return command
         }
+        // Even when the new window and frame match the executed open, a
+        // continuation proposed for another destination must never migrate.
+        for other in [GlideDecision(operation:.open,app:"Other",window:"Draft"),
+                      GlideDecision(operation:.open,app:"Editor",window:"Other")] {
+            let redirected = GlideCommandContinuation(turn:open,actions:["keys abc"],blank:false,reply:nil,opening:other)
+            XCTAssertTrue(redirected.bind(after:open,to:frame))
+            XCTAssertThrowsError(try redirected.claim(in:session,for:next,frame:frame,app:"Editor",title:"Draft"))
+        }
         let valid = staged()
         let step = try valid.claim(in:session,for:next,frame:frame,app:"Editor",title:"Draft")
         XCTAssertEqual(step.actions.count,3)

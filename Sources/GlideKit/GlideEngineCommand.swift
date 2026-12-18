@@ -307,18 +307,18 @@ public struct GlideEngineCommand: Decodable {
     @MainActor public func continuation(for turn: GlideEngineSession.Turn) throws -> GlideCommandContinuation? {
         switch command {
         case .draft, .draftAndFinish:
-            _ = try decision(initial:false)
+            let opening = try decision(initial:false)
             let response = GlideContinuousLoop.TypedResponse(
                 windowTarget:window.isEmpty ? .focused : .exact,
                 afterOpen:[.init(kind:.write,value:steps[0])],
                 onVerifiedWrite:command == .draftAndFinish ? summary : "")
-            return try response.continuation(for:turn)
+            return try response.continuation(for:turn,opening:opening)
         case .openKeySeries:
-            _ = try decision(initial:true)
-            return GlideCommandContinuation(turn:turn,actions:try seriesActions(),blank:false,reply:nil)
+            let opening = try decision(initial:true)
+            return GlideCommandContinuation(turn:turn,actions:try seriesActions(),blank:false,reply:nil,opening:opening)
         case .openKeysAndReturn, .openKeys:
-            _ = try decision(initial:false)
-            return GlideCommandContinuation(turn:turn,actions:keyboardSteps,blank:false,reply:nil)
+            let opening = try decision(initial:false)
+            return GlideCommandContinuation(turn:turn,actions:keyboardSteps,blank:false,reply:nil,opening:opening)
         default: return nil
         }
     }

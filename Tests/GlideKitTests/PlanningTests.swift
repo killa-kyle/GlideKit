@@ -2,6 +2,25 @@ import XCTest
 import GlideKit
 
 final class PlanningTests: XCTestCase {
+    func testObservationReusesSpaceAndMarksOmissions() {
+        let passage = "Start " + String(repeating:"é",count:300) + " end"
+        let blocks = ["A",passage,"B"]
+        let all = GlideDesktopPrompt.excerpts(blocks,budget:passage.count+5)
+        XCTAssertFalse(all.omitted)
+        XCTAssertEqual(all.text,"A\n"+passage+"\nB\n")
+        let clipped = GlideDesktopPrompt.excerpts(blocks,budget:32)
+        XCTAssertTrue(clipped.omitted)
+        XCTAssertEqual(clipped.text.count,32)
+        XCTAssertTrue(clipped.text.hasPrefix("A\nStart "))
+        XCTAssertTrue(clipped.text.contains(" … "))
+        XCTAssertTrue(clipped.text.hasSuffix(" end\nB\n"))
+        for size in 0...15 {
+            let small = GlideDesktopPrompt.excerpts(blocks,budget:size)
+            XCTAssertTrue(small.omitted)
+            XCTAssertLessThanOrEqual(small.text.count,size)
+        }
+    }
+
     func testLiteralInsertionKeepsSeparatorsInsideText() throws {
         let value = "Keep this; then click here\npress return"
         let action = try GlideEngineCommand.textAction(value)
