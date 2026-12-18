@@ -2,6 +2,44 @@ import XCTest
 @testable import GlideKit
 
 final class EngineStreamTests:XCTestCase {
+    @MainActor func testNativeReceiptsPrecedeParentAndSurviveSteering() async throws {
+        var order = [String]()
+        var revisions = Set<UUID>()
+        var parents = Set<UUID>()
+        let session = try GlideAgentSession<Int>(instruction:"start") { event in
+            switch event {
+            case .nativeDelivery(let revision,let parent,.result(let result)):
+                revisions.insert(revision)
+                parents.insert(parent)
+                order.append(result.status.rawValue)
+            case .delivery(_, .result(let result)):
+                XCTAssertTrue(parents.contains(result.id))
+                XCTAssertTrue(result.inputIssued)
+                order.append("parent")
+            default:break
+            }
+        }
+        defer {session.stop()}
+        let original = session.revision
+        let frame = try session.observe(1,captured:.now)
+        let native = GlideExecutionRuntime()
+        let batch = GlideCommandBatch(count:2)
+        do {
+            try await session.execute(on:frame) {parent,ticket in
+                try await native.execute([batch],ticket:ticket,onEvent:session.nativeReporter(for:parent)) { _ in
+                    try batch.finish(batch.ids[0],status:.succeeded,issued:true,start:.now,elapsed:.zero)
+                    _ = try await session.deliver(2,captured:.now)
+                    XCTAssertEqual(order,["succeeded"])
+                    try session.steer("change")
+                    try ticket.check()
+                }
+            }
+            XCTFail("superseded decision succeeded")
+        } catch is CancellationError {}
+        XCTAssertEqual(order,["succeeded","skipped","parent"])
+        XCTAssertEqual(revisions,[original])
+    }
+
     @MainActor func testAgentSessionCorrectionWhileDispatching() async throws {
         var results = [GlideCommandResult]()
         var observations = [String]()

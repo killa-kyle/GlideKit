@@ -18,6 +18,8 @@ import CoreGraphics
         case instruction(UUID, ContinuousClock.Instant, String)
         case speechCommitted(UUID, ContinuousClock.Instant, String?)
         case delivery(UUID, GlideExecutionRuntime.Event)
+        /// Revision, parent decision and individual native action event.
+        case nativeDelivery(UUID, UUID, GlideExecutionRuntime.Event)
         case inspection(UUID, UUID, GlideDeliveryTimeline.Inspection)
         case memory(UUID, GlideMemoryReceipt)
         case retired(UUID)
@@ -31,7 +33,7 @@ import CoreGraphics
     public var inputs:AsyncFilterSequence<AsyncStream<Input>> {
         events.filter { [weak self] event in
             switch event {
-            case .delivery, .inspection, .memory, .retired: return true
+            case .delivery, .nativeDelivery, .inspection, .memory, .retired: return true
             case .audio(let id,_,_), .instruction(let id,_,_), .speechStarted(let id,_),
                  .speechCommitted(let id,_,_):
                 return await self?.accepts(id) == true
@@ -42,6 +44,13 @@ import CoreGraphics
             }
         }
     }
+    // Keep terminal receipts attached to the dispatch that issued the input,
+    // even when a steering revision supersedes it during native cleanup.
+    func recordNative(_ event:GlideExecutionRuntime.Event, parent:UUID, revision id:UUID) {
+        guard active[id]?.dispatching == parent else {return}
+        output.yield(.nativeDelivery(id,parent,event))
+    }
+
     private func accepts(_ id:UUID) -> Bool { !closed && revision == id && !current.closed }
     private func acceptsPreview(_ id:UUID,_ command:UUID) -> Bool {
         accepts(id) && current.authorized && current.dispatching == command && !awaitingSpeech

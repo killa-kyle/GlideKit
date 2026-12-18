@@ -87,6 +87,16 @@ import CoreGraphics
     public func commitSpeech(_ text:String?) throws {try channel.commitSpeech(text,revision:revision)}
     public func stop() {closed = true;retireFrames();channel.stop()}
 
+    /// Connect a native executor's onEvent callback inside the driver.
+    /// Each action reaches the provider before the enclosing decision finishes.
+    public func nativeReporter(for attempt:GlideCommandBatch.Attempt) -> @MainActor (GlideExecutionRuntime.Event)->Void {
+        let submitted = revision
+        return { [channel] event in
+            if case .result(let receipt) = event, receipt.inputIssued {attempt.markIssued()}
+            channel.recordNative(event,parent:attempt.id,revision:submitted)
+        }
+    }
+
     /// Await only this receipt. No stream-wide flush or wait for later commands.
     @discardableResult public func execute(on frame:Frame,driver:@escaping Driver) async throws -> GlideCommandResult {
         try Task.checkCancellation()
