@@ -6,6 +6,51 @@ A Swift library for connecting a planner to a desktop driver on macOS 15 or late
 
 In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.11.0.
 
+## Run a continuous session
+
+Create one `GlideExecutionRuntime` per desktop input owner. Keep it alive
+across turns. Your planner supplies its own action values. Calls to
+`submit` queue in order while one independent `observe` call can run
+alongside dispatch. A capture may be superseded by input, so bind it to
+your window and check freshness before using it. Use the initializer's
+`fence` callback to invalidate old frames on entry and request new ones
+on exit. Call `interrupt()` on Stop or steering.
+
+```swift
+import GlideKit
+
+@MainActor
+func deliver<Action>(
+    _ actions: [Action],
+    runtime: GlideExecutionRuntime,
+    receive: @escaping @MainActor (GlideExecutionRuntime.Event) -> Void,
+    verify: @escaping @MainActor (Action) throws -> Void,
+    post: @escaping @MainActor (Action) -> Void
+) async throws -> [GlideCommandResult] {
+    try await runtime.submit(actions, onEvent: receive) { action, attempt, ticket in
+        try verify(action)
+        try ticket.post { post(action) }
+        attempt.markIssued()
+    }
+}
+```
+
+Use `ticket.post` only for a short synchronous native post. Keep target
+checks and waits outside the lock. Mark delivery immediately after the
+first post even if more events follow. Release held keys or buttons in
+the adapter's cleanup path.
+
+Each ready ID gets one terminal event, including when submission throws.
+A result can be succeeded, failed, interrupted, or skipped. Check
+`inputIssued` independently. A skipped command has no dispatch and zero
+legacy start and execution timings. Inspect the live result before
+claiming success or considering another attempt.
+
+For multi-window work, create one `GlideCommandBatch` per segment, pass
+the ordered segments to `execute`, and call each segment's `perform`
+with the provided ticket. Start dispatch timing after activation and
+verification. Never acquire a second lease inside the same operation.
+
 ## Start a planning turn
 
 ```swift

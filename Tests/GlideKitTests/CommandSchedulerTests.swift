@@ -2,6 +2,108 @@ import XCTest
 @testable import GlideKit
 
 final class CommandSchedulerTests: XCTestCase {
+    @MainActor func testCommandBatchKeepsIdentityThroughInterruptedDispatch() throws {
+        let batch = GlideCommandBatch(count:4)
+        let ids = batch.ids
+        XCTAssertEqual(Set(ids).count,4)
+        func finish(_ i:Int,_ status:GlideCommandResult.Status) throws {
+            try batch.finish(ids[i],status:status,issued:true,start:batch.ready.advanced(by:.milliseconds(7)),elapsed:.milliseconds(11))
+        }
+        XCTAssertThrowsError(try finish(1,.succeeded))
+        try finish(0,.succeeded)
+        XCTAssertThrowsError(try finish(0,.succeeded))
+        try finish(1,.interrupted)
+        batch.skipRemaining()
+        XCTAssertTrue(batch.isClosed)
+        XCTAssertThrowsError(try finish(2,.succeeded))
+        let results = batch.results(captured:batch.ready.advanced(by:.milliseconds(-4)))
+        XCTAssertEqual(results.map(\.id),ids)
+        XCTAssertEqual(results.map(\.status),[.succeeded,.interrupted,.skipped,.skipped])
+        XCTAssertEqual(results.map(\.inputIssued),[true,true,false,false])
+        XCTAssertEqual(results.map(\.executionMS),[11,11,0,0])
+        XCTAssertEqual(results.map(\.readyToStartMS),[7,7,0,0])
+        XCTAssertEqual(results.first?.captureToReadyMS,4)
+        let data = try JSONEncoder().encode(results)
+        let decoded = try JSONDecoder().decode([GlideCommandResult].self,from:data)
+        XCTAssertEqual(decoded.map(\.status),results.map(\.status))
+        var old = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [[String:Any]])
+        old[0].removeValue(forKey:"status")
+        XCTAssertEqual(try JSONDecoder().decode(GlideCommandResult.self,from:JSONSerialization.data(withJSONObject:old[0])).status,.succeeded)
+    }
+
+    @MainActor func testRuntimeStreamsResultsAndInterruptsAcrossBothLanes() async throws {
+        var fences:[Bool] = []
+        let runtime = GlideExecutionRuntime {fences.append($0)}
+        var ready = [UUID](), results = [GlideCommandResult]()
+        let receive:(GlideExecutionRuntime.Event)->Void = {
+            switch $0 {
+            case .ready(let id): ready.append(id)
+            case .result(let result): results.append(result)
+            }
+        }
+        let active = GlideCommandBatch(count:2), queued = GlideCommandBatch(count:1)
+        let run = Task { @MainActor in
+            try await runtime.execute([active],onEvent:receive) { ticket in
+                try ticket.check()
+                try active.finish(active.ids[0],status:.succeeded,issued:true,start:.now,elapsed:.zero)
+                try await Task.sleep(for:.seconds(10))
+            }
+        }
+        try await waitUntil {results.count == 1}
+        let next = Task { @MainActor in
+            try await runtime.execute([queued],onEvent:receive) {_ in XCTFail("Queued input escaped")}
+        }
+        try await waitUntil {runtime.waitingCount == 1}
+        let read = try await runtime.observe {runtime.isRunning}
+        XCTAssertTrue(read)
+        let pending = Task { @MainActor in
+            try await runtime.observe {try await Task.sleep(for:.seconds(10))}
+        }
+        try await waitUntil {runtime.isInspecting}
+        runtime.interrupt()
+        for task in [run,next,pending] {
+            do {try await task.value; XCTFail("Obsolete operation returned")} catch is CancellationError {}
+        }
+        XCTAssertEqual(fences,[true,false])
+        XCTAssertEqual(ready,active.ids+queued.ids)
+        XCTAssertEqual(results.count,3)
+        XCTAssertEqual(Set(results.map(\.id)),Set(ready))
+        XCTAssertEqual(results.map(\.status),[.succeeded,.skipped,.skipped])
+        do {try await runtime.execute([active]) {_ in XCTFail("Reused ID")}; XCTFail("Reused batch")}
+        catch GlideExecutionRuntime.Failure.reusedBatch {}
+        let restart = try await runtime.observe {42}
+        XCTAssertEqual(restart,42)
+    }
+
+    @MainActor func testHostCommandsStreamBeforeNextDispatch() async throws {
+        enum Action {case move, click, type}
+        let runtime = GlideExecutionRuntime()
+        var results = [GlideCommandResult]()
+        var ids = [UUID]()
+        do {
+            try await runtime.submit([Action.move,.click,.type],onEvent:{ event in
+                switch event {
+                case .ready(let id): ids.append(id)
+                case .result(let result): results.append(result)
+                }
+            }) {action,attempt,ticket in
+                XCTAssertEqual(ids.count,3)
+                XCTAssertEqual(attempt.id,ids[attempt.index])
+                XCTAssertEqual(results.count,attempt.index)
+                try ticket.post {attempt.markIssued()}
+                switch action {
+                case .move: break
+                case .click: throw CancellationError()
+                case .type: XCTFail("Unexpected input after interruption")
+                }
+            }
+            XCTFail("Expected interruption")
+        } catch is CancellationError {}
+        XCTAssertEqual(results.map(\.id),ids)
+        XCTAssertEqual(results.map(\.status),[.succeeded,.interrupted,.skipped])
+        XCTAssertEqual(results.map(\.inputIssued),[true,true,false])
+    }
+
     @MainActor private func waitUntil(_ ready: () -> Bool) async throws {
         let limit = ContinuousClock.now.advanced(by: .seconds(3))
         while !ready() {
