@@ -88,6 +88,8 @@ public actor GlideContinuousLoop {
     // to the task's request. They are unrelated to credential identity.
     private var preparedRequest:URLRequest?
     private var previous: String?
+    private var awaitingOutput:String?
+    private var draining:Task<Void,Never>?
     private var active = false
     private var stopped = false
 
@@ -108,6 +110,7 @@ public actor GlideContinuousLoop {
     public func beginRevision() -> UUID? {
         guard let id = idleConnection else {return nil}
         previous = nil
+        awaitingOutput = nil
         return id
     }
 
@@ -157,6 +160,9 @@ public actor GlideContinuousLoop {
     }
 
     private func reset() {
+        draining?.cancel()
+        draining = nil
+        awaitingOutput = nil
         timer?.cancel()
         timer = nil
         deadline = nil
@@ -180,12 +186,82 @@ public actor GlideContinuousLoop {
                          functions: GlideFunctionStream? = nil,
                          onCall: (@Sendable (GlideFunctionStream.Call) async throws -> Void)? = nil,
                          progress: (String) async throws -> Void) async throws -> Data {
+        guard case .response(let data) = try await receive(session:session,request:request,body:body,incrementalInput:incrementalInput,
+                          timeout:timeout,progressTimeout:progressTimeout,sent:sent,functions:functions,
+                          onCall:onCall,tool:nil,progress:progress) else {throw Failure.invalidEvent}
+        return data
+    }
+
+    /// Deliver the independent call to the host as soon as its item closes.
+    /// Drain the response concurrently with execution. Supply actual receipts
+    /// and fresh observations in incrementalInput on the next exchange.
+    public func decision(using tool:GlideDecisionTool,session:URLSession,request:URLRequest,
+                         body:Data,incrementalInput:Data,timeout:Duration = .seconds(40),
+                         progressTimeout:ProgressTimeout? = nil,
+                         sent:(@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil,
+                         progress:(String) async throws -> Void) async throws -> GlideFunctionStream.Call {
+        guard case .call(let call) = try await receive(session:session,request:request,body:tool.body(body),
+            incrementalInput:incrementalInput,timeout:timeout,progressTimeout:progressTimeout,
+            sent:sent,functions:nil,onCall:nil,tool:tool,progress:progress) else {throw Failure.invalidEvent}
+        return call
+    }
+
+    private func drain(_ task:URLSessionWebSocketTask,stream:GlideFunctionStream,
+                       call:GlideFunctionStream.Call) async {
+        guard task === socket else {return}
+        var stream = stream
+        defer {
+            if task === socket {
+                draining = nil
+                timer?.cancel()
+                timer = nil
+                deadline = nil
+                expired = nil
+            }
+        }
+        do {
+            while !stream.completed {
+                try Task.checkCancellation()
+                let data:Data
+                switch try await task.receive() {
+                case .string(let text): data = Data(text.utf8)
+                case .data(let bytes): data = bytes
+                @unknown default: throw Failure.invalidEvent
+                }
+                guard task === socket, !stopped, let next = deadline?.next, .now < next,
+                      try stream.receive(data) == nil else {throw Failure.invalidEvent}
+                if stream.completed {
+                    previous = try GlideDecisionTool.completion(data,matches:call)
+                    awaitingOutput = call.id
+                }
+            }
+        } catch {
+            if task === socket {reset()}
+        }
+    }
+
+    private enum Delivery { case response(Data), call(GlideFunctionStream.Call) }
+
+    private func receive(session: URLSession, request: URLRequest, body: Data,
+                         incrementalInput: Data, timeout: Duration = .seconds(40),
+                         progressTimeout: ProgressTimeout? = nil,
+                         sent: (@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil,
+                         functions: GlideFunctionStream? = nil,
+                         onCall: (@Sendable (GlideFunctionStream.Call) async throws -> Void)? = nil,
+                         tool:GlideDecisionTool?,
+                         progress: (String) async throws -> Void) async throws -> Delivery {
         guard (functions == nil) == (onCall == nil) else {throw Failure.invalidEvent}
-        var functions = functions
+        var functions = tool.map {GlideFunctionStream(allowing:[$0.name])} ?? functions
         guard !stopped else { throw Failure.closed }
         guard !active else { throw Failure.busy }
-        lastRejection = nil
+        active = true
+        defer {active = false}
+        // A follow-up is ready before the response tail. Never make input
+        // feedback wait behind that tail. The full request contains the
+        // current goal, receipt history and observation for a new socket.
         try Task.checkCancellation()
+        if draining != nil {reset()}
+        lastRejection = nil
         if let start = preparedAt {
             if preparedSession !== session || start.duration(to:.now) > .seconds(20) ||
                 socket?.state != .running ||
@@ -196,8 +272,6 @@ public actor GlideContinuousLoop {
             preparedSession = nil
             preparedRequest = nil
         }
-        active = true
-        defer { active = false }
         let task = socket ?? session.webSocketTask(with: request)
         if socket == nil {
             socket = task
@@ -208,9 +282,13 @@ public actor GlideContinuousLoop {
         let timing = Deadline(now:.now,timeout:timeout,progress:progressTimeout)
         deadline = timing
         arm(timing.id)
-        defer { deadline = nil; expired = nil; timer?.cancel(); timer = nil }
+        defer {
+            if draining == nil {deadline = nil; expired = nil; timer?.cancel(); timer = nil}
+        }
         do {
-            let message = try Self.create(body, previous: previous, input: incrementalInput)
+            let input = try awaitingOutput.map {try GlideDecisionTool.reply(to:$0,input:incrementalInput)} ?? incrementalInput
+            let message = try Self.create(body, previous: previous, input: input)
+            awaitingOutput = nil
             return try await withTaskCancellationHandler {
                 try await task.send(.string(message))
                 try await sent?(.now)
@@ -229,18 +307,24 @@ public actor GlideContinuousLoop {
                     guard ContinuousClock.now < next else {throw Failure.timedOut}
                     guard let event = try JSONSerialization.jsonObject(with: data) as? [String:Any],
                           let type = event["type"] as? String else { throw Failure.invalidEvent }
-                    if let onCall, type != "error", type != "response.failed",
+                    if functions != nil, type != "error", type != "response.failed",
                        type != "response.incomplete", type != "response.refusal.done" {
                         if let call = try functions?.receive(data) {
                             deadline?.receivedText(at:.now)
                             if let revised = deadline?.next, revised < next {arm(timing.id)}
-                            try await onCall(call)
+                            if tool != nil, let stream = functions {
+                                previous = nil
+                                draining = Task {await self.drain(task,stream:stream,call:call)}
+                                return .call(call)
+                            }
+                            try await onCall?(call)
                             try Task.checkCancellation()
                             guard !stopped else {throw Failure.closed}
                         }
                     }
                     switch type {
-                    case "response.output_text.delta":
+                    case "response.function_call_arguments.delta" where tool != nil,
+                         "response.output_text.delta" where tool == nil:
                         guard let delta = event["delta"] as? String else { throw Failure.invalidEvent }
                         if !delta.isEmpty {
                             deadline?.receivedText(at:.now)
@@ -248,11 +332,12 @@ public actor GlideContinuousLoop {
                         }
                         try await progress(delta)
                     case "response.completed":
+                        guard tool == nil else {throw Failure.invalidEvent}
                         guard let response = event["response"] as? [String:Any],
                               response["status"] as? String == "completed",
                               let id = response["id"] as? String, !id.isEmpty else { throw Failure.invalidEvent }
                         previous = id
-                        return data
+                        return .response(data)
                     case "error", "response.failed", "response.incomplete", "response.refusal.done":
                         lastRejection = Rejection.classify(type,event)
                         throw Failure.rejected

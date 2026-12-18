@@ -648,3 +648,22 @@ call `feedback.validate(request)` and check the actual target. This closure
 runs at admission and again immediately before the driver starts, so keep it
 side-effect free. Recheck after any suspension before posting input. A changed
 target requires a fresh observation and new feed. Preserve prior receipts.
+
+### Use an independently final decision tool
+
+For a provider supporting strict Responses function tools, use
+`GlideContinuousLoop.decision(using:session:request:body:incrementalInput:timeout:progressTimeout:sent:progress:)`
+with `GlideDecisionTool(name:"desktop_decision")`. The request body supplies
+a strict JSON response schema. The adapter makes it a single required
+function. Handle the returned arguments through the same validation,
+consent and execution path as a complete decision. Deltas are for progress
+only. Use `exchange(functions:onCall:)` for providers supporting several
+independently authorized calls in one response.
+
+Keep the full goal, delivery history and current evidence in every full
+body. Supply the fresh receipts and observation as a single user message
+with content parts in incrementalInput. A matching response tail allows
+the next exchange to send those parts as the corresponding tool output.
+If that tail is missing, late or inconsistent, the next request uses the
+full body on a new socket. Never resubmit a prior decision to recover a
+connection.
