@@ -60,7 +60,7 @@ public enum GlideDesktopPrompt {
             observation += "\nPointer unavailable for covered controls. Only listed clicks are reachable. Use individual press actions for known keyboard equivalents in this focused window. Never click through an overlay."
         }
         if let rejectedBatch {
-            observation += "\nNo input reached this window. Unavailable batch: "+rejectedBatch.joined(separator:", ")+". Choose a different method or report blocked."
+            observation += "\nBatch stopped. Check delivery receipts before retrying. Unavailable batch: "+rejectedBatch.joined(separator:", ")+". Choose a different method or report blocked."
         }
         if let map {
             let ids = Set(available.map(\.number))

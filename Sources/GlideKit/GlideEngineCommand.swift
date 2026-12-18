@@ -92,9 +92,7 @@ public struct GlideEngineCommand: Decodable {
                 guard command == .act, (minimum...400).contains(lines.count),
                       lines.allSatisfy({$0.rangeOfCharacter(from:.newlines) == nil})
                 else {throw GlideEngineSession.Failure.invalid}
-                let action = "type \"" + lines.joined(separator:"\n") + "\""
-                guard Self.textLiteral(action) != nil else {throw GlideEngineSession.Failure.invalid}
-                actions.append(action)
+                actions.append(try Self.textAction(lines.joined(separator:"\n")))
             }
         }
         steps = actions
@@ -194,6 +192,13 @@ public struct GlideEngineCommand: Decodable {
     public static func multilineLiteral(_ action: String) -> String? {
         guard action.contains("\n") else {return nil}
         return textLiteral(action)
+    }
+
+    /// Encode one literal insertion without allowing embedded command delimiters to escape.
+    public static func textAction(_ value:String) throws -> String {
+        let action = "type \"" + value + "\""
+        guard textLiteral(action) != nil else {throw GlideEngineSession.Failure.invalid}
+        return action
     }
 
     private static func textLiteral(_ action:String) -> String? {

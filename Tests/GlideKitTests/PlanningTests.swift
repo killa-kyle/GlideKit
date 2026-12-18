@@ -2,6 +2,22 @@ import XCTest
 import GlideKit
 
 final class PlanningTests: XCTestCase {
+    func testLiteralInsertionKeepsSeparatorsInsideText() throws {
+        let value = "Keep this; then click here\npress return"
+        let action = try GlideEngineCommand.textAction(value)
+        XCTAssertEqual(GlideEngineCommand.multilineLiteral(action),value)
+        XCTAssertEqual(try GlideEngineCommand.textAction("One sentence."),"type \"One sentence.\"")
+        for unsafe in ["", "x\"; press return", "a\r\nb", String(repeating:"a",count:401)] {
+            XCTAssertThrowsError(try GlideEngineCommand.textAction(unsafe))
+        }
+    }
+
+    func testStoppedBatchDoesNotAssertZeroDelivery() {
+        let prompt = GlideDesktopPrompt.window(app:"Editor",facts:"",controls:[],rejectedBatch:["press return"])
+        XCTAssertFalse(prompt.contains("No input reached"))
+        XCTAssertTrue(prompt.contains("delivery receipts"))
+    }
+
     func testCompactKeysExpandBeforeApproval() throws {
         func expand(_ actions:[String]) throws -> [String] {
             try GlideDesktopPrompt.expandedPlan(.init(operation:.act, app:"Editor", actions:actions)).actions

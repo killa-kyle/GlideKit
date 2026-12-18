@@ -441,3 +441,24 @@ old packets and drafts. A late cancellation cannot retire a newer revision
 or override a speech interruption. Do not await cancellation from inside
 dispatch, which must unwind first. For an unfinished generation that has
 not reached ready, continue to use the packet's cancelled update.
+
+### On-device desktop decisions
+
+With the macOS 26 SDK and Apple Intelligence enabled, use
+`GlideDeviceInference.decide` for an experimental text-only turn. Supply
+the pending session turn, current user goal, observed app name (nil before
+selection) and read-only policy. Carry the returned outcome into subsequent
+turns and set `allowsDone` from its receipt and observation checks.
+Cancel the calling task to stop generation.
+Admit the result through the same session and host checks as other providers.
+When input targets a different app, the adapter returns an open request and
+discards the input. Require a fresh observation before asking again.
+
+This adapter uses guided generation on local accessibility text. It does
+not consume screenshots, switch to a hosted provider or execute commands.
+Generation streams internally. Only a complete decision is returned.
+
+The optional returned `WriteReply` is conditional. Resolve it only against
+the admitted turn after delivery and an exact, fresh editor readback. If that
+check fails, continue observing. Successful delivery alone cannot verify
+format, factual accuracy or whether all user instructions were satisfied.
