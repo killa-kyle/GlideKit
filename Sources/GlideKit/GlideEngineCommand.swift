@@ -120,7 +120,7 @@ public struct GlideEngineCommand: Decodable {
         }
         if declareOutcome {
             fields["aim"] = ["type":"string","enum":Outcome.allCases.map(\.rawValue),
-                "description":"Choose for the FINAL requested desktop effect. blankDraft takes precedence over earlier actions. desktopInput for other interactions. readOnly for reading or launching alone."] as [String:Any]
+                "description":"Choose for the FINAL requested desktop effect. blankDraft only for writing into a blank document. desktopInput for changing an existing document in place or other interactions. readOnly for reading or launching alone."] as [String:Any]
         }
         return ["type":"object","properties":fields,"required":fields.keys.sorted(),"additionalProperties":false]
     }

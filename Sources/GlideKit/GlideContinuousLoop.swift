@@ -399,15 +399,17 @@ public actor GlideContinuousLoop {
     }
 
     /// Use only after independently checking the focused editor identity,
-    /// its initially empty value and its complete value after dispatch.
+    /// its initial value and its complete changed value after dispatch.
     public struct WriteReply {
         private let turnID: UUID
         private let decision: GlideDecision
         private let reply: String
 
         public init?(turn: GlideEngineSession.Turn, decision: GlideDecision, reply: String) {
-            guard decision.operation == .act, decision.actions.count == 1,
-                  decision.actions[0].hasPrefix("type ") || decision.actions[0].hasPrefix("fill "),
+            let actions = decision.actions
+            let single = actions.count == 1 && (actions[0].hasPrefix("type ") || actions[0].hasPrefix("fill "))
+            let replace = actions.count == 2 && actions[0] == "press command+a" && actions[1].hasPrefix("type ")
+            guard decision.operation == .act, single || replace,
                   !reply.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
                   reply.count <= 1200 else {return nil}
             self.turnID = turn.id
@@ -415,21 +417,36 @@ public actor GlideContinuousLoop {
             self.reply = reply
         }
 
+        /// Snapshot only a complete ordered delivery from the admitted batches.
+        @MainActor public func confirming(_ batches:[GlideCommandBatch]) -> Self? {
+            let ids = batches.flatMap(\.ids)
+            let receipts = batches.flatMap {$0.results()}
+            guard ids.count == decision.actions.count, Set(ids).count == ids.count,
+                  receipts.map(\.id) == ids, receipts.allSatisfy({$0.completed && $0.inputIssued}) else {return nil}
+            var copy = self
+            copy.confirmed = true
+            return copy
+        }
+
+        private var confirmed = false
+
         /// Commit a terminal readback only for the admitted write. On a miss
         /// the caller can still report a full observation without replaying input.
         public func reportIfVerified(in session: inout GlideEngineSession, for turn: GlideEngineSession.Turn,
                                      result: String, verified: Bool) throws -> String? {
-            guard verified, turn.id == turnID, session.remainingActionCount == 0 else {return nil}
+            guard verified, turn.id == turnID, session.remainingActionCount == 0,
+                  confirmed || decision.actions.count == 1 else {return nil}
             var staged = session
-            try staged.report(result, for:turn, completedActions:1)
+            try staged.report(result, for:turn, completedActions:decision.actions.count)
             guard let text = resolve(in:staged, verified:true) else {return nil}
             session = staged
             return text
         }
 
         public func resolve(in session: GlideEngineSession, verified: Bool) -> String? {
-            guard verified, let last = session.receipts.last, last.turnID == turnID,
-                  last.decision == decision, last.completed == 1, last.issued else {return nil}
+            guard verified, confirmed || decision.actions.count == 1,
+                  let last = session.receipts.last, last.turnID == turnID,
+                  last.decision == decision, last.completed == decision.actions.count, last.issued else {return nil}
             return reply
         }
     }

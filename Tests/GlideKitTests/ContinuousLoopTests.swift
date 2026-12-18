@@ -456,6 +456,27 @@ final class ContinuousLoopTests: XCTestCase {
         XCTAssertThrowsError(try session.update(for:turn,since:8))
     }
 
+    @MainActor func testFullReplacementRequiresEveryIssuedCommand() async throws {
+        var session = GlideEngineSession(goal:"Replace document")
+        let turn = try session.submit(observation:"Occupied")
+        let write = GlideDecision(operation:.act,app:"Editor",actions:["press command+a","type \"Title\nBody\""])
+        try session.admit(write,for:turn)
+        let reply = try XCTUnwrap(GlideContinuousLoop.WriteReply(turn:turn,decision:write,reply:"Reviewed"))
+        XCTAssertNil(try reply.reportIfVerified(in:&session,for:turn,result:"No delivery",verified:true))
+        let missing = GlideCommandBatch(count:2)
+        try await missing.perform([0,1]) {i,attempt in if i == 0 {attempt.markIssued()}}
+        XCTAssertNil(reply.confirming([missing]))
+        let delivered = GlideCommandBatch(count:2)
+        try await delivered.perform([0,1]) {_,attempt in attempt.markIssued()}
+        let confirmed = try XCTUnwrap(reply.confirming([delivered]))
+        XCTAssertNil(try confirmed.reportIfVerified(in:&session,for:turn,result:"Mismatch",verified:false))
+        XCTAssertTrue(session.receipts.isEmpty)
+        XCTAssertEqual(try confirmed.reportIfVerified(in:&session,for:turn,result:"Read back",verified:true),"Reviewed")
+        XCTAssertEqual(session.receipts.last?.completed,2)
+        XCTAssertNil(GlideContinuousLoop.WriteReply(turn:turn,decision:.init(operation:.act,app:"Editor",
+            actions:["press return","type \"Body\""]),reply:"Done"))
+    }
+
     func testWriteReplyRequiresVerifiedMatchingReceipt() throws {
         var session = GlideEngineSession(goal:"Draft a line")
         let turn = try session.submit(observation:"Empty")

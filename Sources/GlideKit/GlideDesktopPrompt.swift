@@ -180,7 +180,7 @@ public enum GlideDesktopPrompt {
         if initial {return base}
         return base + """
 
-        Use act for the current bound destination. Put its action strings in steps. When one final fill or type in a blank editor completes the task, put the conditional final answer in summary. Otherwise keep summary empty for act. Do not replay completed input.
+        Use act for the current bound destination. Put its action strings in steps. When the last requested effect is an editor write, include the complete conditional final answer in summary on that same act. Applies to a blank editor or a full replacement using press command+a followed by one literal or nested array of lines. The client reads back the entire focused document and releases the answer only on exact match. Never infer a save, send or other side effect from this check. Otherwise keep summary empty for act. Do not replay completed input.
         \(actionRules(limit:GlideDecision.planLimit,batching:batchingRules(longPlans:true)))
         Input receipts summarize delivery across local batches. Check the latest view for the requested result, not just the last key. If the result is visible, use it immediately for the next requested task. Never repeat uncertain input. Use done with a nonempty summary only after verifying every requested outcome.
         """
