@@ -742,3 +742,28 @@ extension EngineStreamTests {
         XCTAssertEqual(observed,["changed"])
     }
 }
+
+extension EngineStreamTests {
+    func testIndependentReadIsOptInAndCannotDeliverInput() throws {
+        let names = ["Editor","Viewer"]
+        let raw = #"{"aim":"desktopInput","alsoInspect":"Viewer","checks":[],"command":"open","destination":"Editor","steps":[],"summary":"","window":"Report"}"#
+        let command = try GlideEngineCommand.initialRoute(Data(raw.utf8)).command
+        let read = try XCTUnwrap(command.followingInspection(among:names))
+        XCTAssertEqual(read.operation,.inspect)
+        XCTAssertEqual(read.app,"Viewer")
+        XCTAssertTrue(read.actions.isEmpty && read.window.isEmpty)
+        XCTAssertNil(command.followingInspection(among:["Editor"]))
+        XCTAssertNil(command.followingInspection(among:names + ["viewer"]))
+        for initial in [true,false] {
+            let schema = GlideEngineCommand.schema(initial:initial,allowDone:false,sourceChecks:true,inspectionCandidates:names)
+            XCTAssertEqual((schema["required"] as? [String])?.contains("alsoInspect"),initial)
+        }
+        for modified in [raw.replacingOccurrences(of:"Viewer",with:"Editor"),
+                         raw.replacingOccurrences(of:"desktopInput",with:"blankDraft"),
+                         raw.replacingOccurrences(of:"[]",with:"[\"check\"]"),
+                         raw.replacingOccurrences(of:"open",with:"openKeys")] {
+            let other = try JSONDecoder().decode(GlideEngineCommand.self,from:Data(modified.utf8))
+            XCTAssertNil(other.followingInspection(among:names))
+        }
+    }
+}

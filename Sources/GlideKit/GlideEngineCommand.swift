@@ -26,9 +26,23 @@ public struct GlideEngineCommand: Decodable {
 
     // Sort the goal declaration before command in the strict response schema.
     private enum CodingKeys:String,CodingKey {
-        case outcome = "aim", checks, command, destination, steps, summary, window
+        case outcome = "aim", alsoInspect, checks, command, destination, steps, summary, window
     }
     public let checks: [String]?
+    private let alsoInspect:String?
+
+    /// A separate read-only update. Never grants access, activates an app,
+    /// or supplies a window title or input. Hosts must recheck both targets.
+    public func followingInspection(among candidates:[String]) -> GlideDecision? {
+        guard let name = alsoInspect, !name.isEmpty, let outcome, outcome != .draft,
+              checks?.isEmpty == true, command == .inspect || command == .open,
+              steps.isEmpty, name.caseInsensitiveCompare(destination) != .orderedSame,
+              candidates.contains(destination), candidates.contains(name),
+              [destination,name].allSatisfy({ key in
+                  candidates.filter({$0.caseInsensitiveCompare(key) == .orderedSame}).count == 1
+              }) else {return nil}
+        return .init(operation:.inspect,app:name)
+    }
 
     /// Ordered, model-declared source checks before a final write. A changed
     /// view is evidence of progress, not proof of the answer's semantics.
@@ -64,6 +78,7 @@ public struct GlideEngineCommand: Decodable {
         let fields = try decoder.container(keyedBy:CodingKeys.self)
         command = try fields.decode(Kind.self,forKey:.command)
         outcome = try fields.decodeIfPresent(Outcome.self,forKey:.outcome)
+        alsoInspect = try fields.decodeIfPresent(String.self,forKey:.alsoInspect)
         checks = try fields.decodeIfPresent([String].self,forKey:.checks)
         destination = try fields.decode(String.self,forKey:.destination)
         window = try fields.decode(String.self,forKey:.window)
@@ -103,9 +118,19 @@ public struct GlideEngineCommand: Decodable {
     }
 
     public static func schema(initial:Bool, allowDone:Bool, sourceChecks:Bool = false,
-                              pendingChecks:Bool = false,recovering rejection:RouteRejection? = nil) -> [String:Any] {
-        makeSchema(initial:initial,declareOutcome:initial,allowDone:allowDone,
+                              pendingChecks:Bool = false,recovering rejection:RouteRejection? = nil,
+                              inspectionCandidates:[String] = []) -> [String:Any] {
+        var schema = makeSchema(initial:initial,declareOutcome:initial,allowDone:allowDone,
                    declareChecks:initial && sourceChecks,pendingChecks:pendingChecks,allowSeries:rejection != .series)
+        guard initial, inspectionCandidates.count == 2,
+              inspectionCandidates.allSatisfy({!$0.isEmpty}),
+              inspectionCandidates[0].caseInsensitiveCompare(inspectionCandidates[1]) != .orderedSame,
+              var fields = schema["properties"] as? [String:Any] else {return schema}
+        fields["alsoInspect"] = ["type":"string","enum":[""] + inspectionCandidates,
+            "description":"For two independent current sources choose the second app to inspect immediately after open or inspect of the first, even when editing later. Empty for conditional reads, navigation, or input needed first."] as [String:Any]
+        schema["properties"] = fields
+        schema["required"] = fields.keys.sorted()
+        return schema
     }
 
     private static func makeSchema(initial:Bool,declareOutcome:Bool,allowDone:Bool,

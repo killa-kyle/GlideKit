@@ -47,7 +47,7 @@ public struct GlideInspectionRouter: Sendable {
         ]
         if names.count == 2 {
             questions.append(["id":"batch","type":"choice","instructions":"Does the answer require reading the current contents of both named applications? 'Then' indicates order, not a dependency. If one app is needed only conditionally, defer.",
-                "criteria":["independent":"Two sources needed to answer, no edits or navigation.","defer":"Other tasks, edits, conditions or navigation."]])
+                "criteria":["independent":"Both existing sources can be read independently now, even if editing later.","defer":"Input or navigation needed before reading both, conditional read, or only one source needed."]])
         }
         let args:[String:Any] = ["state":goal,"questions":questions]
         let params:[String:Any] = ["name":"jev_classify","arguments":args]
@@ -77,7 +77,7 @@ public struct GlideInspectionRouter: Sendable {
               let name = choices[source.choice], let effect = answers["effect"],
               (0.8...1).contains(effect.confidence), ["edit","read"].contains(effect.choice) else {return nil}
         var second:GlideDecision?
-        if names.count == 2, effect.choice == "read", let batch = answers["batch"],
+        if names.count == 2, let batch = answers["batch"],
            batch.choice == "independent", (0.85...1).contains(batch.confidence),
            let other = names.first(where:{$0 != name}) {
             second = .init(operation:.inspect,app:other)

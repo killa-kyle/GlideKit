@@ -551,3 +551,16 @@ For two explicitly named sources, `followingRead` can propose a second independe
 Use `session.begin(on: frame, observing: callback)` to receive the next live frames for an individual generation. The callback receives the generation, fresh frame ID and typed observation synchronously on the main actor. It can forward the observation to a provider or call `generation.cancel()` to reject a late completion without interrupting unrelated generations. Keep network work off the callback. A replacement started on the fresh frame will receive subsequent observations.
 
 Callbacks end on cancellation, submission, steering, speech interruption or session stop. Canceling a generation prevents submission of its draft. The host still owns cancellation of a running provider request. Once submitted, commands report results through the session feedback handler.
+
+### Independent source reads
+
+For two explicitly named, authorized running apps, pass their names in
+`inspectionCandidates` to the initial `GlideEngineCommand.schema` overload
+with `sourceChecks: true`. The provider can name the second app in
+`alsoInspect`. After validating the initial route, call
+`route.command.followingInspection(among: candidates)`. The optional
+decision is a separate read with no input. The host must verify the first
+receipt, current revision, grant, target identity and unambiguous window
+before submitting it. Drop the read on steering or a changed target.
+Report both observations before allowing an edit. Omitting candidates
+preserves the single-command schema.
