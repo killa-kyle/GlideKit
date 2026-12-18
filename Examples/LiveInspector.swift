@@ -62,6 +62,11 @@ import GlideKit
             let read = try JSONDecoder().decode(Read.self,from:bytes)
             guard ids.contains(read.inspect) else {throw Failure.outsideScope}
             return (read.sequence,read.inspect)
+        },validate:{ bundle in
+            // A focus change matters only for the requested instance.
+            let current = try snapshot()
+            guard current.first(where:{$0.bundle == bundle}) == initial.first(where:{$0.bundle == bundle})
+            else {throw Failure.staleApp}
         },driver:{ bundle,attempt,ticket in
             try ticket.check()
             let current = try snapshot()

@@ -176,6 +176,7 @@ public actor GlideContinuousLoop {
     public func exchange(session: URLSession, request: URLRequest, body: Data,
                          incrementalInput: Data, timeout: Duration = .seconds(40),
                          progressTimeout: ProgressTimeout? = nil,
+                         sent: (@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil,
                          functions: GlideFunctionStream? = nil,
                          onCall: (@Sendable (GlideFunctionStream.Call) async throws -> Void)? = nil,
                          progress: (String) async throws -> Void) async throws -> Data {
@@ -212,6 +213,7 @@ public actor GlideContinuousLoop {
             let message = try Self.create(body, previous: previous, input: incrementalInput)
             return try await withTaskCancellationHandler {
                 try await task.send(.string(message))
+                try await sent?(.now)
                 while true {
                     try Task.checkCancellation()
                     guard !stopped else {throw Failure.closed}

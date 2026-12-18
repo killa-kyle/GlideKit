@@ -631,3 +631,20 @@ Keep the receipt ID with the call ID. Never replay previously submitted calls
 from the final response or after a disconnect. Use this mode only if each
 completed call is independently binding. Whole-decision providers retain
 their existing completion checks.
+
+### Bind feedback to a decision
+
+Create a `GlideInferenceFeedback` per instruction. On a verified capture,
+call `observe(scene:at:)` with a unique observation ID and its capture time.
+Optionally call `review` with an on-device evaluator. Call `begin(scene:)`
+when preparing a request from that observation. Include any returned advisory
+in the request. A newer observation or retry invalidates the request token.
+Use `record(.sent,for:)` from the socket write callback, then record
+`.firstOutput` and `.ready` as they occur. These are host timestamps, not
+a claim about when a remote model interpreted a frame.
+
+For a stream of independent commands, use the feed's `validate` closure to
+call `feedback.validate(request)` and check the actual target. This closure
+runs at admission and again immediately before the driver starts, so keep it
+side-effect free. Recheck after any suspension before posting input. A changed
+target requires a fresh observation and new feed. Preserve prior receipts.

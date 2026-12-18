@@ -14,17 +14,20 @@ extension GlideProviderSession {
         private var buffer = Data()
         private var consuming = false
         private let decode:Decode
+        public typealias Validation = @MainActor (Command) throws -> Void
+        private let validate:Validation
         private let driver:Handler
         private let accepted:@MainActor (UInt64,Submission) -> Void
 
         fileprivate init(_ session:GlideProviderSession, frame:Frame, first:UInt64,
-                         decode:@escaping Decode, driver:@escaping Handler,
+                         decode:@escaping Decode, validate:@escaping Validation, driver:@escaping Handler,
                          accepted:@escaping @MainActor (UInt64,Submission) -> Void) {
             self.session = session
             self.revision = session.revision
             self.frame = frame
             self.sequence = GlideBatchSequence(first:first)
             self.decode = decode
+            self.validate = validate
             self.driver = driver
             self.accepted = accepted
         }
@@ -56,8 +59,15 @@ extension GlideProviderSession {
                     _ = try current()
                     let record = try decode(buffer)
                     guard sequence.admit(record.sequence) else {throw Failure.invalidSequence}
+                    try validate(record.command)
                     let update = try current().begin(on:frame)
-                    let receipt = try update.submit(record.command,driver:driver)
+                    // The target can change while a previous command runs.
+                    // Keep this check alive even if the provider reached EOF.
+                    let receipt = try update.submit(record.command) { [validate,driver] command,attempt,ticket in
+                        try ticket.check()
+                        try validate(command)
+                        try await driver(command,attempt,ticket)
+                    }
                     buffer.removeAll(keepingCapacity:true)
                     accepted(record.sequence,receipt)
                 }
@@ -85,9 +95,10 @@ extension GlideProviderSession {
 
     public func commandFeed(on frame:Frame, first:UInt64 = 0,
                             decode:@escaping CommandFeed.Decode,
+                            validate:@escaping CommandFeed.Validation = {_ in},
                             driver:@escaping Handler,
                             accepted:@escaping @MainActor (UInt64,Submission) -> Void) throws -> CommandFeed {
         try validateFeed(frame,revision:revision)
-        return CommandFeed(self,frame:frame,first:first,decode:decode,driver:driver,accepted:accepted)
+        return CommandFeed(self,frame:frame,first:first,decode:decode,validate:validate,driver:driver,accepted:accepted)
     }
 }

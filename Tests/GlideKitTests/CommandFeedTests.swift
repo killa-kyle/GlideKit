@@ -81,3 +81,26 @@ final class CommandFeedTests:XCTestCase {
         XCTAssertThrowsError(try makeFeed())
     }
 }
+
+extension CommandFeedTests {
+    @MainActor func testTargetChangedAfterAdmissionBeforeDriver() async throws {
+        enum TargetError:Error {case changed}
+        let session = try Link(instruction:"inspect") {_ in}
+        defer {session.stop()}
+        let frame = try session.observe("original",captured:.now)
+        var current = true
+        var queued:Link.Submission?
+        let feed = try session.commandFeed(on:frame,decode:Self.decode,validate:{ _ in
+            if !current {throw TargetError.changed}
+        },driver:{ _,_,_ in XCTFail("Changed target received input") },
+        accepted:{ _,submission in queued = submission })
+        try feed.append(Data("{\"id\":0,\"action\":\"inspect\"}\n".utf8))
+        try feed.finish()
+        current = false
+        let work = try XCTUnwrap(queued)
+        do {
+            _ = try await work.value()
+            XCTFail("Missing rejection")
+        } catch TargetError.changed {}
+    }
+}

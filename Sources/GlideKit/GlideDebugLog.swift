@@ -8,6 +8,9 @@ import Combine
         case observe, validate, select, input, execute, replan
         case restoreFocus = "Restore original window"
         case frameToRequest = "frame-to-request"
+        case observationSent = "Observation to socket write"
+        case observationOutput = "Observation to first output"
+        case observationReady = "Observation to decision ready"
         case firstRead = "Inspection router"
         case firstChunk = "First chunk"
         case generation = "First to last text"
