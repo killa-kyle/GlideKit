@@ -138,12 +138,24 @@ public struct GlideEngineCommand: Decodable {
         command == .openKeysAndReturn ? steps + ["press return"] : steps
     }
 
+    /// One quoted payload. A line feed is data, never a key or a command separator.
+    public static func multilineLiteral(_ action: String) -> String? {
+        guard action.hasPrefix("type \""), action.hasSuffix("\""), action.contains("\n") else {return nil}
+        let value = String(action.dropFirst(6).dropLast())
+        let forbidden = CharacterSet.controlCharacters.union(.newlines)
+            .union(CharacterSet(charactersIn:"\"“”")).subtracting(CharacterSet(charactersIn:"\n"))
+        guard value.utf16.count <= 400, !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+              value.rangeOfCharacter(from:forbidden) == nil else {return nil}
+        return value
+    }
+
     public func decision(initial: Bool) throws -> GlideDecision {
         let invalid = GlideEngineSession.Failure.invalid
         let answer = summary.trimmingCharacters(in:.whitespacesAndNewlines)
         guard summary.count <= 1200, window.count <= 300, destination.count <= 120,
               steps.count <= GlideDecision.planLimit,
-              steps.allSatisfy({ !$0.isEmpty && $0.count <= 500 && $0.rangeOfCharacter(from:.newlines) == nil })
+              steps.allSatisfy({ !$0.isEmpty && $0.count <= 500 && ($0.rangeOfCharacter(from:.newlines) == nil ||
+                  (command == .act && Self.multilineLiteral($0) != nil)) })
         else {throw invalid}
         if command != .done && command != .blocked {
             guard !destination.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {throw invalid}

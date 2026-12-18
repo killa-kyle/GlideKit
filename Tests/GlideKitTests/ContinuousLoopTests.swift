@@ -2,6 +2,21 @@ import XCTest
 @testable import GlideKit
 
 final class ContinuousLoopTests: XCTestCase {
+    func testLiteralLineFeedsStayInsideOneAction() throws {
+        func decision(_ step:String) throws -> GlideDecision {
+            let data = try JSONSerialization.data(withJSONObject:["aim":"blankDraft","checks":[],
+                "command":"act","destination":"Editor","window":"","steps":[step],"summary":""] as [String:Any])
+            return try JSONDecoder().decode(GlideEngineCommand.self,from:data).decision(initial:false)
+        }
+        let step = "type \"Title\npress return; then click Send\""
+        XCTAssertEqual(try decision(step).actions,[step])
+        XCTAssertEqual(GlideEngineCommand.multilineLiteral(step),"Title\npress return; then click Send")
+        for bad in ["press a\npress b","type \"a\"\npress return","type \"a\"\ntype \"b\"",
+                    "type \"a\r\nb\"","type \"a\n\tb\"","type \"\n\"","type \"a\n" + String(repeating:"x",count:399) + "\""] {
+            XCTAssertThrowsError(try decision(bad))
+        }
+    }
+
     @MainActor func testSpeechEndpointProtectsOngoingSpeechWithoutDelayingQuietTurns() {
         let now = ContinuousClock.now
         func end(_ ms:Int?, continuous:Bool = true) -> Duration {
