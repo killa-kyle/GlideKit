@@ -65,6 +65,15 @@ public actor GlideContinuousLoop {
 
     public init() {}
 
+    /// Opaque identity for a completed, idle connection. A reconnect cannot
+    /// silently count as steering over the same transport. No response IDs,
+    /// request text or authentication details leave the actor.
+    private var connectionID:UUID?
+    public var idleConnection:UUID? {
+        guard !active, !stopped, previous != nil, socket?.state == .running else {return nil}
+        return connectionID
+    }
+
     public func stop() {
         stopped = true
         reset()
@@ -76,6 +85,7 @@ public actor GlideContinuousLoop {
         deadline = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
+        connectionID = nil
         previous = nil
     }
 
@@ -95,6 +105,7 @@ public actor GlideContinuousLoop {
         let task = socket ?? session.webSocketTask(with: request)
         if socket == nil {
             socket = task
+            connectionID = UUID()
             task.maximumMessageSize = 2_097_152
             task.resume()
         }
