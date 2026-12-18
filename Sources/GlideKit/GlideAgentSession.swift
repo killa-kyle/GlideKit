@@ -230,6 +230,13 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         }
     }
 
+    func validateFeed(_ frame:Frame,revision expected:UUID) throws {
+        try Task.checkCancellation()
+        guard !closed else {throw Channel.Failure.closed}
+        guard revision == expected else {throw Channel.Failure.staleRevision}
+        guard channel.accepts(expected,frame) else {throw Channel.Failure.changedFrame}
+    }
+
     /// Forward fresh observations synchronously before a late completion
     /// can submit on this actor. Cancel only the affected generation, or
     /// forward the sample to a duplex provider. Keep this callback nonblocking.

@@ -329,6 +329,41 @@ provider request and request a new frame. A provider that only accepts
 turns can consume changes on the next request. A streaming provider can
 consume them as they arrive. Call `stop()` on teardown.
 
+### Streaming independently final commands
+
+Use a command feed when each line from a provider represents a final,
+independently authorized operation. A partial response from a turn-based
+model such as Luna is still provisional. Wait for that provider's completion
+and refusal checks before submitting its decision.
+
+```swift
+@MainActor
+func receive<Scene: Sendable, Action: Sendable>(
+    session: GlideProviderSession<Scene, Action>,
+    frame: GlideProviderSession<Scene, Action>.Frame,
+    chunks: AsyncThrowingStream<Data, Error>,
+    approve: @escaping GlideProviderSession<Scene, Action>.CommandFeed.Decode,
+    driver: @escaping GlideProviderSession<Scene, Action>.Handler,
+    didAdmit: @escaping @MainActor (UInt64, GlideProviderSession<Scene, Action>.Submission) -> Void
+) async throws {
+    let feed = try session.commandFeed(on: frame, decode: approve,
+                                       driver: driver, accepted: didAdmit)
+    defer { feed.cancel() }
+    for try await chunk in chunks { try feed.append(chunk) }
+    try feed.finish()
+}
+```
+
+Create the feed on the original scene before consuming the provider stream.
+The decoder verifies a complete record and returns its sequence number
+(starting at zero by default) and typed command. Each newline can schedule
+work immediately. The driver rechecks the target and interruption ticket.
+Correlate each accepted submission ID with its delivery result in the session
+feedback. A malformed later line cannot undo earlier work. On reconnect,
+reconcile outstanding receipts before choosing a new starting sequence.
+Do not replay admitted records. Closing the feed discards unfinished bytes.
+Steer or stop the session to interrupt admitted work.
+
 ### Concurrent inference and interruption
 
 Use `GlideInferenceChannel<Observation, Command>` with a dedicated
