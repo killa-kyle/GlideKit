@@ -73,7 +73,9 @@ public struct GlideEngineSession {
     public func update(for turn: Turn, since receiptCount: Int) throws -> String {
         guard awaiting(turn), (0...results.count).contains(receiptCount) else { throw Failure.stale }
         let reports = results.dropFirst(receiptCount).joined(separator: "\n")
-        return "COMMAND RESULTS\n" + reports + "\nCURRENT OBSERVATION\n" +
+        let delivery = receipts.contains(where:{$0.issued}) ? "" :
+            "\nNo input has been issued in this task. Recheck USER GOAL. Only a read or launch alone can be complete. If the user requested actions, perform them now. A computed answer does not confirm work in an app."
+        return "COMMAND RESULTS\n" + reports + delivery + "\nCURRENT OBSERVATION\n" +
             (turn.context.map { $0.prompt + "\n" } ?? "") + turn.observation
     }
 

@@ -61,6 +61,22 @@ public struct GlideScene: Sendable {
     public private(set) var dropped = 0
     public private(set) var sequence: UInt64 = 0
     private var cutoff: CMTime?
+    private var inspected: CMTime?
+
+    /// Take a recent video sample once for a verified inspection. An AX-only
+    /// update cannot authorize pixels from a previous publication.
+    public func takeInspection(revision expected: UUID, after boundary: CMTime,
+                               now: CMTime = CMClockGetTime(CMClockGetHostTimeClock())) -> GlideScene? {
+        guard !closed, expected == revision, let scene = latest, scene.revision == expected,
+              scene.image != nil, boundary.isNumeric, now.isNumeric,
+              scene.captured > boundary, scene.captured <= now,
+              cutoff.map({scene.captured > $0}) ?? true,
+              inspected.map({scene.captured > $0}) ?? true,
+              CMTimeSubtract(now,scene.captured) <= CMTime(value:1,timescale:4) else {return nil}
+        inspected = scene.captured
+        return scene
+    }
+
     private var worker: Task<Void, Never>?
     private var transport: (any GlideSceneTransport)?
     private var closed = false
