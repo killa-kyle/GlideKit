@@ -41,6 +41,55 @@ public struct GlideEngineSession {
         public let issued: Bool
         public let result: String
     }
+
+    /// Content-free accounting for all local action slices since a host cursor.
+    /// A complete delivery still requires independent outcome verification.
+    public struct Delivery: Equatable, Sendable {
+        public enum Ending: String, Sendable {
+            case returnKey, escape, press, click, write, other, unknown, none
+        }
+        public let first: UInt64
+        public let last: UInt64
+        public let batches: Int
+        public let completed: Int?
+        public let admitted: Int
+        public let ending: Ending
+
+        public var summary: String {
+            let count = completed.map(String.init) ?? "unknown"
+            return "Input receipts #\(first)-#\(last) batches=\(batches) delivered=\(count)/\(admitted) last=\(ending.rawValue)"
+        }
+    }
+
+    public func delivery(since cursor: Int) throws -> Delivery? {
+        guard (0...receipts.count).contains(cursor) else {throw Failure.stale}
+        let inputs = receipts.dropFirst(cursor).filter { $0.decision.operation == .act }
+        guard let first = inputs.first, let last = inputs.last else {return nil}
+        var ending = Delivery.Ending.none
+        var completed = 0
+        var uncertain = false
+        for input in inputs {
+            guard let count = input.completed else {
+                if input.issued {uncertain = true; ending = .unknown}
+                continue
+            }
+            completed += count
+            guard count > 0 else {continue}
+            let action = input.decision.actions[count-1]
+            switch action {
+            case "press return": ending = .returnKey
+            case "press escape": ending = .escape
+            default:
+                if action.hasPrefix("press ") {ending = .press}
+                else if action.hasPrefix("click ") {ending = .click}
+                else if action.hasPrefix("fill ") || action.hasPrefix("type ") {ending = .write}
+                else {ending = .other}
+            }
+        }
+        return Delivery(first:first.number,last:last.number,batches:inputs.count,
+                        completed:uncertain ? nil : completed,
+                        admitted:inputs.reduce(0) { $0 + $1.decision.actions.count },ending:ending)
+    }
     private let origin = ContinuousClock.now
     public private(set) var receipts: [Receipt] = []
     public let goal: String
@@ -77,7 +126,8 @@ public struct GlideEngineSession {
     public func update(for turn: Turn, since receiptCount: Int) throws -> String {
         guard awaiting(turn), (0...results.count).contains(receiptCount) else { throw Failure.stale }
         let reports = results.dropFirst(receiptCount).joined(separator: "\n")
-        let delivery = receipts.contains(where:{$0.issued}) ? "" :
+        let accounting = try delivery(since:receiptCount)
+        let delivery = receipts.contains(where:{$0.issued}) ? (accounting.map { "\n" + $0.summary } ?? "") :
             "\nNo input has been issued in this task. Recheck USER GOAL. Only a read or launch alone can be complete. If the user requested actions, perform them now. A computed answer does not confirm work in an app."
         return "COMMAND RESULTS\n" + reports + delivery + "\nCURRENT OBSERVATION\n" +
             (turn.context.map { $0.prompt + "\n" } ?? "") + turn.observation

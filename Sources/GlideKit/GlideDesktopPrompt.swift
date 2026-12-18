@@ -182,7 +182,7 @@ public enum GlideDesktopPrompt {
 
         Use act for the current bound destination. Put its action strings in steps. When one final fill or type in a blank editor completes the task, put the conditional final answer in summary. Otherwise keep summary empty for act. Do not replay completed input.
         \(actionRules(limit:GlideDecision.planLimit,batching:batchingRules(longPlans:true)))
-        Track every requested outcome. Use the latest observation and receipts to continue. Never repeat uncertain input. Use done with a nonempty summary answering the user only after verification.
+        Input receipts summarize delivery across local batches. Check the latest view for the requested result, not just the last key. If the result is visible, use it immediately for the next requested task. Never repeat uncertain input. Use done with a nonempty summary only after verifying every requested outcome.
         """
     }
 }

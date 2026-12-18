@@ -15,6 +15,7 @@ import Combine
         case duration(Phase, Duration)
         case stream(UInt64, Int)
         case plan(Int, Int)
+        case delivery(GlideEngineSession.Delivery)
         case decision(Int, GlideDecision.Operation, Int, Duration)
         case queue(Int), continued(Int), fallback, refresh
         case rejected(GlideCommandContinuation.Rejection)
@@ -33,6 +34,7 @@ import Combine
             case .duration(let phase,let elapsed): return "\(phase.rawValue)  \(seconds(elapsed))"
             case .stream(let count,let bytes): return "Response events \(count)  ·  \(bytes) bytes"
             case .plan(let items,let expanded): return "Plan items \(items)  ·  expanded \(expanded)"
+            case .delivery(let evidence): return evidence.summary
             case .decision(let n,let op,let count,let duration):
                 return "#\(n)  \(op.rawValue)  ·  \(count) actions  ·  \(seconds(duration))"
             case .queue(let n): return "Continuation proposed  ·  \(n) items"

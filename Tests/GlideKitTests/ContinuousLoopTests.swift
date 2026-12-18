@@ -23,12 +23,26 @@ final class ContinuousLoopTests: XCTestCase {
             XCTAssertThrowsError(try decode("openKeys",bad).decision(initial:true))
         }
         XCTAssertNoThrow(try decode("openKeys",["press escape","keys 5*4","press return"]).decision(initial:true))
+        for bad in [["press escape"],["keys 5*4="],["keys 5*4","press return"],
+                    ["keys "+String(repeating:"a",count:36)]] {
+            XCTAssertThrowsError(try decode("openKeysAndReturn",bad).continuation(for:turn))
+        }
         XCTAssertThrowsError(try decode("draft",[" "]).decision(initial:true))
         XCTAssertThrowsError(try decode("act",[]).decision(initial:false))
         XCTAssertThrowsError(try decode("inspect",["press return"]).decision(initial:false))
         XCTAssertThrowsError(try decode("act",["press return"]).decision(initial:true))
         XCTAssertThrowsError(try decode("done",[],"Complete").decision(initial:true))
         XCTAssertNoThrow(try JSONSerialization.data(withJSONObject:GlideEngineCommand.schema(initial:false)))
+        let keys = try decode("openKeysAndReturn",["press escape","keys 5*4"])
+        let continuation = try XCTUnwrap(keys.continuation(for:turn))
+        try session.admit(keys.decision(initial:true),for:turn)
+        try session.report("opened",for:turn)
+        var clock = GlideObservationClock()
+        let frame = clock.observe(target:UUID())
+        XCTAssertTrue(continuation.bind(after:turn,to:frame))
+        let next = try session.submit(observation:"focused")
+        let plan = try continuation.claim(in:session,for:next,frame:frame,app:"Editor",title:"")
+        XCTAssertEqual(plan.actions,["press escape","press 5","press *","press 4","press return"])
     }
 
     func testOutcomeRequiresNativeEvidenceBeforeDone() throws {
@@ -265,6 +279,33 @@ final class ContinuousLoopTests: XCTestCase {
             XCTAssertEqual(input.first?["content"],id == nil ? "goal" : "receipt")
         }
         XCTAssertThrowsError(try GlideContinuousLoop.create(full,previous:"r",input:Data("[]".utf8)))
+    }
+
+    func testDeliverySummaryFollowsCursorAndNeverLogsPayloads() throws {
+        var session = GlideEngineSession(goal:"private goal")
+        let target = UUID()
+        var clock = GlideObservationClock()
+        let first = try session.submit(observation:"frame")
+        let keys = Array(repeating:"press x",count:12) + ["press y","press return"]
+        _ = try session.admitPlan(.init(operation:.act,app:"Private",actions:keys),
+                                  for:first,from:clock.observe(target:target))
+        try session.report("private receipt",for:first,completedActions:12)
+        let next = try session.submit(observation:"next")
+        _ = try session.admitNext(for:next,from:clock.observe(target:target),verifiedProgress:true)
+        try session.report("second",for:next,completedActions:2)
+        let last = try session.submit(observation:"after")
+        let report = try XCTUnwrap(session.delivery(since:0))
+        XCTAssertEqual(report.summary,"Input receipts #0-#1 batches=2 delivered=14/14 last=returnKey")
+        XCTAssertTrue(try session.update(for:last,since:0).contains(report.summary))
+        XCTAssertEqual(try session.delivery(since:1)?.completed,2)
+        XCTAssertNil(try session.delivery(since:2))
+        XCTAssertThrowsError(try session.delivery(since:-1))
+        try session.admit(.init(operation:.act,app:"Editor",actions:["type private"]),for:last)
+        try session.report("uncertain",for:last,issued:true)
+        let unknown = try XCTUnwrap(session.delivery(since:2))
+        XCTAssertNil(unknown.completed)
+        XCTAssertEqual(unknown.ending,.unknown)
+        XCTAssertFalse(unknown.summary.contains("private"))
     }
 
     func testReportCursorIncludesEveryLocalReceipt() throws {
