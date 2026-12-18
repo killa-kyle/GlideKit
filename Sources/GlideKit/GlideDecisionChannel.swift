@@ -2,15 +2,18 @@ import Foundation
 
 /// Provider-neutral events for one engine turn. Deltas are progress only.
 /// The adapter must verify provider completion and exclude refusals before ready.
-public struct GlideDecisionChannel {
-    public struct Update: Codable, Equatable {
+public typealias GlideDecisionChannel = GlideGeneration<GlideDecision>
+
+/// One independently committed unit of generation, shared by turn and duplex adapters.
+public struct GlideGeneration<Command> {
+    public struct Update {
         public enum Operation: String, Codable { case begin, delta, ready, cancelled }
         public let id: UUID
         public let op: Operation
         public let append: String?
-        public let command: GlideDecision?
+        public let command: Command?
 
-        public init(id: UUID, op: Operation, append: String? = nil, command: GlideDecision? = nil) {
+        public init(id: UUID, op: Operation, append: String? = nil, command: Command? = nil) {
             self.id = id
             self.op = op
             self.append = append
@@ -18,7 +21,7 @@ public struct GlideDecisionChannel {
         }
     }
 
-    public struct Batch: Codable, Equatable {
+    public struct Batch {
         public let batch: UInt64
         public let updates: [Update]
         public init(batch: UInt64, updates: [Update]) {
@@ -42,12 +45,12 @@ public struct GlideDecisionChannel {
 
     /// Atomic. Reject a whole batch if any update is stale or follows a terminal update.
     /// A returned proposal still requires GlideEngineSession.admit and local authorization.
-    public mutating func receive(_ batch: Batch) throws -> GlideDecision? {
+    public mutating func receive(_ batch: Batch) throws -> Command? {
         var next = self
         guard (1...256).contains(batch.updates.count), next.sequence.admit(batch.batch) else {
             throw Failure.invalidBatch
         }
-        var proposal: GlideDecision?
+        var proposal: Command?
         for update in batch.updates {
             guard update.id == id else {throw Failure.invalidUpdate}
             switch (next.phase,update.op) {
@@ -71,7 +74,12 @@ public struct GlideDecisionChannel {
     }
 
     @discardableResult public mutating func receive(_ op: Update.Operation, append: String? = nil,
-                                                   command: GlideDecision? = nil) throws -> GlideDecision? {
+                                                   command: Command? = nil) throws -> Command? {
         try receive(Batch(batch:nextBatch,updates:[Update(id:id,op:op,append:append,command:command)]))
     }
 }
+
+extension GlideGeneration.Update: Codable where Command: Codable {}
+extension GlideGeneration.Update: Equatable where Command: Equatable {}
+extension GlideGeneration.Batch: Codable where Command: Codable {}
+extension GlideGeneration.Batch: Equatable where Command: Equatable {}

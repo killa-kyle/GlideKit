@@ -1,0 +1,171 @@
+import Foundation
+
+/// One provider connection across multiple steering revisions. Consume inputs
+/// in one task while decoding provider updates in another. The host authorizes
+/// each complete command in dispatch and uses ticket.post for native events.
+@MainActor public final class GlideInferenceChannel<Observation:Sendable, Command:Sendable> {
+    public typealias Stream = GlideEngineStream<Observation,Command>
+    public typealias Generation = GlideGeneration<[Command]>
+    public enum Failure:Error { case closed, staleRevision, invalidPacket, changedFrame }
+    public enum Input:Sendable {
+        case observation(UUID, Stream.FrameID, Observation, GlideDeliveryTimeline.Frame)
+        case audio(UUID, ContinuousClock.Instant, Data)
+        case speechStarted(UUID, ContinuousClock.Instant)
+        case instruction(UUID, ContinuousClock.Instant, String)
+        case speechCommitted(UUID, ContinuousClock.Instant, String?)
+        case delivery(UUID, GlideExecutionRuntime.Event)
+        case retired(UUID)
+    }
+
+    /// Audio is in the format negotiated with the provider. Observations may
+    /// include pixels, AX state, or both. The producer controls visual cadence.
+    private let events:AsyncStream<Input>
+    /// One consumer. Suppress superseded media even when it was buffered
+    /// before a correction. Never suppress receipts from retired input.
+    public var inputs:AsyncFilterSequence<AsyncStream<Input>> {
+        events.filter { [weak self] event in
+            switch event {
+            case .delivery, .retired: return true
+            case .audio(let id,_,_), .instruction(let id,_,_), .speechStarted(let id,_),
+                 .speechCommitted(let id,_,_),
+                 .observation(let id,_,_,_):
+                return await self?.accepts(id) == true
+            }
+        }
+    }
+    private func accepts(_ id:UUID) -> Bool { !closed && revision == id && !current.closed }
+    private var awaitingSpeech = false
+    private var earliestFrame:ContinuousClock.Instant?
+    public private(set) var revision = UUID()
+    private let output:AsyncStream<Input>.Continuation
+    private let timeline = GlideDeliveryTimeline()
+    private let runtime:GlideExecutionRuntime
+    private let dispatch:Stream.Dispatch
+    private var current:Stream!
+    private var active = [UUID:Stream]()
+    private var pending = [UUID:(Stream.FrameID,Generation)]()
+    private var terminal = Set<UUID>()
+    private var sequence:UInt64 = 0
+    private var closed = false
+
+    public init(runtime:GlideExecutionRuntime, dispatch:@escaping Stream.Dispatch) {
+        (events,output) = AsyncStream.makeStream(of:Input.self)
+        self.runtime = runtime
+        self.dispatch = dispatch
+        connect()
+        output.onTermination = { [weak self] reason in
+            if case .cancelled = reason {Task { @MainActor in self?.stop() }}
+        }
+    }
+
+    private func connect() {
+        let id = revision
+        current = Stream(runtime:runtime,timeline:timeline,send:{ [weak self,output] event in
+            switch event {
+            case .observation(let frame):
+                output.yield(.observation(id,frame.id,frame.observation,frame.timing))
+            case .command(let event): output.yield(.delivery(id,event))
+            case .stopped:
+                output.yield(.retired(id))
+                self?.active[id] = nil
+                if self?.closed == true && self?.active.isEmpty == true {output.finish()}
+            }
+        },dispatch:dispatch)
+        active[id] = current
+    }
+
+    @discardableResult public func observe(_ value:Observation, captured:ContinuousClock.Instant,
+                                          revision id:UUID) throws -> Stream.FrameID {
+        try check(id)
+        guard earliestFrame.map({captured >= $0}) ?? true else {throw Failure.changedFrame}
+        return try current.publish(value,captured:captured)
+    }
+
+    public func audio(_ bytes:Data, captured:ContinuousClock.Instant, revision id:UUID) throws {
+        try check(id)
+        guard !bytes.isEmpty, captured <= .now else {throw Failure.invalidPacket}
+        output.yield(.audio(id,captured,bytes))
+    }
+
+    /// Immediately retire any prior input authority. Keep the provider's
+    /// context and timeline, including results still arriving after barge-in.
+    private func rotate() throws {
+        guard !closed else {throw Failure.closed}
+        current.interrupt()
+        earliestFrame = .now
+        revision = UUID()
+        pending.removeAll()
+        terminal.removeAll()
+        sequence = 0
+        connect()
+    }
+
+    @discardableResult public func steer(_ instruction:String) throws -> UUID {
+        try rotate()
+        awaitingSpeech = false
+        output.yield(.instruction(revision,.now,instruction))
+        return revision
+    }
+
+    /// Call from the onset callback after the real-time audio barrier has
+    /// invalidated native tickets. Continue capturing before transcription.
+    @discardableResult public func beginSpeech() throws -> UUID {
+        try rotate()
+        awaitingSpeech = true
+        output.yield(.speechStarted(revision,.now))
+        return revision
+    }
+
+    /// A noise-only onset never resumes stale actions. A native audio model
+    /// may commit an utterance without a transcript.
+    public func commitSpeech(_ transcript:String?, revision id:UUID) throws {
+        try check(id)
+        guard awaitingSpeech else {throw Failure.invalidPacket}
+        awaitingSpeech = false
+        output.yield(.speechCommitted(id,.now,transcript))
+    }
+
+    private func check(_ id:UUID) throws {
+        guard !closed else {throw Failure.closed}
+        guard revision == id else {throw Failure.staleRevision}
+        guard !current.closed else {throw Failure.closed}
+    }
+
+    /// Batch numbers start at zero per packet. A provider may interleave
+    /// independent packets. Only ready admits work, in ready arrival order.
+    /// The returned IDs correlate accepted actions to individual receipts.
+    @discardableResult public func receive(_ batch:Generation.Batch, for frame:Stream.FrameID,
+                                          revision id:UUID) throws -> [UUID] {
+        try check(id)
+        guard !awaitingSpeech else {throw Failure.invalidPacket}
+        guard let key = batch.updates.first?.id, !terminal.contains(key) else {throw Failure.invalidPacket}
+        let (original, prior) = pending[key] ?? (frame, Generation(id:key))
+        guard original == frame else {throw Failure.changedFrame}
+        var next = prior
+        let commands = try next.receive(batch)
+        if next.phase == .receiving {
+            pending[key] = (frame,next)
+            return []
+        }
+        pending[key] = nil
+        terminal.insert(key)
+        guard let commands else {return []}
+        let ids = try current.enqueue(commands,sequence:sequence,frame:frame)
+        sequence += 1
+        return ids
+    }
+
+    public func stop() {
+        guard !closed else {return}
+        closed = true
+        pending.removeAll()
+        terminal.removeAll()
+        current.interrupt()
+        if active.isEmpty {output.finish()}
+    }
+
+    public func flush() async {
+        let streams = Array(active.values)
+        for stream in streams {await stream.flush()}
+    }
+}

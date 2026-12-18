@@ -271,3 +271,35 @@ A delayed receipt can follow the frame even if input already reached the
 app. Only a fresh observation can establish the effect. Request/response
 adapters can use `GlideDeliveryTimeline` independently without executing
 incomplete provider output.
+
+### Concurrent inference and interruption
+
+Use `GlideInferenceChannel<Observation, Command>` with a dedicated
+`GlideExecutionRuntime`. Supply your own Sendable frame and command types.
+Consume `channel.inputs` once in an independent task while receiving updates
+from your provider. Call `stop()` and await `flush()` on disconnect. Use the
+same interruption barrier for the microphone and runtime.
+
+1. Call `steer(_:)` for a new instruction. Tag captures and provider work
+   with the returned revision at acquisition. Preserve that tag across
+   async boundaries. Never relabel old output with the current revision.
+2. Submit approved frames with `observe(_:captured:revision:)` and negotiated
+   audio with `audio(_:captured:revision:)`. The stream does not drop queued
+   commands. Choose an appropriate visual cadence before encoding frames.
+3. Echo the originating frame ID and revision to `receive(_:for:revision:)`.
+   Each packet has a fresh UUID and its own consecutive batch numbers starting
+   at zero. Send begin, optional delta updates, then ready or cancelled.
+   A complete ready packet can execute while other packets are generating.
+   Map returned IDs to delivery events. Recheck the target in dispatch,
+   post through the supplied ticket and mark delivery at the native boundary.
+4. Invalidate the microphone barrier at speech onset. Call `beginSpeech()`
+   on the main actor and continue media on the returned revision. Use
+   `commitSpeech(_:revision:)` when the utterance is committed. An empty
+   noise event cannot resume earlier input. Retired revisions can still
+   deliver receipts, which remain part of the shared capture timeline.
+
+The turn-based adapter uses the same `GlideGeneration` lifecycle through
+`GlideDecisionChannel`. Its text deltas only support local preparation.
+The provider must explicitly support interleaved inference to reason about
+new observations while generating. The channel does not enable that capability
+on a turn-based provider.

@@ -60,7 +60,7 @@ import Foundation
     }
     private let runtime:GlideExecutionRuntime
     private let ticket:GlideInterruption.Ticket
-    private let timeline = GlideDeliveryTimeline()
+    private let timeline:GlideDeliveryTimeline
     private let send:@MainActor (Event)->Void
     private let dispatch:Dispatch
     private var sequence = GlideBatchSequence()
@@ -71,8 +71,9 @@ import Foundation
     public private(set) var closed = false
 
     /// Use a runtime dedicated to this connection. Interrupt cancels its active inspection and input.
-    public init(runtime:GlideExecutionRuntime, send:@escaping @MainActor (Event)->Void,
+    public init(runtime:GlideExecutionRuntime, timeline:GlideDeliveryTimeline? = nil, send:@escaping @MainActor (Event)->Void,
                 dispatch:@escaping Dispatch) {
+        self.timeline = timeline ?? GlideDeliveryTimeline()
         self.runtime = runtime
         self.ticket = runtime.streamTicket()
         self.send = send
