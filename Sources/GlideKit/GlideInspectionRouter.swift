@@ -25,18 +25,20 @@ public struct GlideInspectionRouter: Sendable {
     private static let client = URLSession(configuration:.ephemeral,delegate:Direct(),delegateQueue:nil)
 
     /// Only explicit names are eligible. No inventory of unrelated apps is sent.
-    public static func candidates(goal:String, running:[String]) -> [String] {
+    /// Hosts that already resolve dictated app names without case can opt in.
+    /// Preserve localized spelling and reject duplicate names even across case.
+    public static func candidates(goal:String, running:[String], ignoringCase:Bool = false) -> [String] {
         running.filter { name in
             guard !name.isEmpty, running.filter({$0.caseInsensitiveCompare(name) == .orderedSame}).count == 1 else {return false}
             let pattern = #"(?<![\w.-])"# + NSRegularExpression.escapedPattern(for:name) + #"(?![\w-]|\.\w)"#
-            return goal.range(of:pattern,options:.regularExpression) != nil
+            return goal.range(of:pattern,options:ignoringCase ? [.caseInsensitive,.regularExpression] : .regularExpression) != nil
         }.sorted()
     }
 
     /// Return nil on ambiguity, an expired deadline or unavailable service.
     /// Only the current goal and eligible names enter this request.
-    public func inspect(goal:String,running:[String]) async throws -> Selection? {
-        let names = Self.candidates(goal:goal,running:running)
+    public func inspect(goal:String,running:[String],ignoringCase:Bool = false) async throws -> Selection? {
+        let names = Self.candidates(goal:goal,running:running,ignoringCase:ignoringCase)
         guard (1...12).contains(names.count), !Task.isCancelled else {return nil}
         let choices = Dictionary(uniqueKeysWithValues:names.enumerated().map { ("c\($0.offset)",$0.element) })
         var questions:[[String:Any]] = [

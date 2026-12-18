@@ -704,6 +704,14 @@ extension EngineStreamTests {
 }
 
 extension EngineStreamTests {
+    func testDictatedInspectionPreservesHostNames() {
+        let goal = "read textedit and CALCULATOR. Ignore mynotes and example.org"
+        let apps = ["TextEdit","Calculator","Notes","Example","Edit"]
+        XCTAssertEqual(GlideInspectionRouter.candidates(goal:goal,running:apps),[])
+        XCTAssertEqual(GlideInspectionRouter.candidates(goal:goal,running:apps,ignoringCase:true),["Calculator","TextEdit"])
+        XCTAssertEqual(GlideInspectionRouter.candidates(goal:goal,running:apps+["TEXTEDIT"],ignoringCase:true),["Calculator"])
+    }
+
     func testFirstReadOnlyIncludesUnambiguousNamedApplications() {
         XCTAssertEqual(GlideInspectionRouter.candidates(goal:"Read Safari then edit TextEdit.",
             running:["Safari","TextEdit","Notes","TextEdit","Edit"]),["Safari"])
