@@ -4,6 +4,29 @@ import Foundation
 /// request and session. No pending command queue or automatic replay.
 public actor GlideContinuousLoop {
     public enum Failure: Error { case busy, closed, invalidEvent, rejected, timedOut }
+    /// Preserve only a typed outcome. Provider messages can echo private requests.
+    public enum Rejection:String, Sendable {
+        case limit, access, unavailable, invalidRequest, refused, incomplete, failed
+        static func classify(_ type:String,_ event:[String:Any]) -> Self {
+            if type == "response.refusal.done" {return .refused}
+            let response = event["response"] as? [String:Any]
+            let failure = (event["error"] ?? response?["error"]) as? [String:Any]
+            let code = failure?["code"] as? String ?? failure?["type"] as? String
+            let status = event["status"] as? Int
+            switch code {
+            case "usage_limit_reached","rate_limit_exceeded","insufficient_quota","rate_limit_error":return .limit
+            case "invalid_api_key","invalid_token","authentication_error","permission_denied":return .access
+            case "server_error","overloaded_error","service_unavailable":return .unavailable
+            case "invalid_request_error","invalid_request","invalid_json_schema":return .invalidRequest
+            default:
+                if status == 429 {return .limit}
+                if status == 401 || status == 403 {return .access}
+                if let status, (500...599).contains(status) {return .unavailable}
+                return type == "response.incomplete" ? .incomplete : .failed
+            }
+        }
+    }
+    public private(set) var lastRejection:Rejection?
     public struct ProgressTimeout: Sendable {
         public let first: Duration
         public let idle: Duration
@@ -156,6 +179,7 @@ public actor GlideContinuousLoop {
                          progress: (String) async throws -> Void) async throws -> Data {
         guard !stopped else { throw Failure.closed }
         guard !active else { throw Failure.busy }
+        lastRejection = nil
         try Task.checkCancellation()
         if let start = preparedAt {
             if preparedSession !== session || start.duration(to:.now) > .seconds(20) ||
@@ -214,6 +238,7 @@ public actor GlideContinuousLoop {
                         previous = id
                         return data
                     case "error", "response.failed", "response.incomplete", "response.refusal.done":
+                        lastRejection = Rejection.classify(type,event)
                         throw Failure.rejected
                     default: continue
                     }

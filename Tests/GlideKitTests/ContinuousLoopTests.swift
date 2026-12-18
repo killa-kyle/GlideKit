@@ -2,6 +2,14 @@ import XCTest
 @testable import GlideKit
 
 final class ContinuousLoopTests: XCTestCase {
+    func testTypedRejectionWithoutProviderText() {
+        typealias Reason = GlideContinuousLoop.Rejection
+        XCTAssertEqual(Reason.classify("error",["status":429]),.limit)
+        XCTAssertEqual(Reason.classify("response.failed",["response":["error":["code":"server_error"]]]),.unavailable)
+        XCTAssertEqual(Reason.classify("response.incomplete",[:]),.incomplete)
+        XCTAssertEqual(Reason.classify("response.refusal.done",[:]),.refused)
+        XCTAssertEqual(Reason.classify("error",["error":["message":"private text"]]),.failed)
+    }
     func testNestedLinesAreOneActStepOnly() throws {
         func decode(_ lines:[String], command:String = "act") throws -> GlideEngineCommand {
             let data = try JSONSerialization.data(withJSONObject:["command":command,"destination":"Editor",
