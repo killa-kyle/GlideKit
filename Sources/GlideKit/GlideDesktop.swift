@@ -97,6 +97,14 @@ public struct GlideWindowCapture: Sendable {
     public let outsideCaretDigest: Data?
     public let captured: ContinuousClock.Instant
 
+    /// Validate the capture handle against live Accessibility facts and WindowServer.
+    /// This establishes identity only. Visual decisions still need fresh pixels.
+    public static func matchesLiveTarget(_ source: SCWindow, pid: pid_t, windowID: CGWindowID,
+                                         bounds: CGRect, title: String) -> Bool {
+        source.owningApplication?.processID == pid && source.windowID == windowID &&
+        source.frame == bounds && source.title == title && isCurrent(source)
+    }
+
     public static func isCurrent(_ window: SCWindow) -> Bool {
         guard window.windowLayer == 0, window.isOnScreen,
               let pid = window.owningApplication?.processID,

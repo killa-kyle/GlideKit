@@ -163,6 +163,15 @@ final class ContinuousLoopTests: XCTestCase {
         XCTAssertNil(GlideContinuousLoop.WriteReply(turn:turn,decision:.init(operation:.act,app:"Editor",actions:["press return"]),reply:"Done"))
         XCTAssertNil(reply.resolve(in:session,verified:true))
         try session.admit(write,for:turn)
+        var staged = session
+        XCTAssertNil(try reply.reportIfVerified(in:&staged,for:turn,result:"Pending",verified:false))
+        XCTAssertTrue(staged.receipts.isEmpty)
+        XCTAssertEqual(try reply.reportIfVerified(in:&staged,for:turn,result:"Read back",verified:true),"Done")
+        XCTAssertEqual(staged.receipts.count,1)
+        var other = GlideEngineSession(goal:"Other")
+        let unrelated = try other.submit(observation:"Empty")
+        XCTAssertNil(try reply.reportIfVerified(in:&other,for:unrelated,result:"Wrong turn",verified:true))
+        XCTAssertTrue(other.receipts.isEmpty)
         var failed = session
         try failed.report("Rejected",for:turn,completedActions:0)
         XCTAssertNil(reply.resolve(in:failed,verified:true))

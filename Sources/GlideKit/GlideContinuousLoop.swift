@@ -324,6 +324,18 @@ public actor GlideContinuousLoop {
             self.reply = reply
         }
 
+        /// Commit a terminal readback only for the admitted write. On a miss
+        /// the caller can still report a full observation without replaying input.
+        public func reportIfVerified(in session: inout GlideEngineSession, for turn: GlideEngineSession.Turn,
+                                     result: String, verified: Bool) throws -> String? {
+            guard verified, turn.id == turnID, session.remainingActionCount == 0 else {return nil}
+            var staged = session
+            try staged.report(result, for:turn, completedActions:1)
+            guard let text = resolve(in:staged, verified:true) else {return nil}
+            session = staged
+            return text
+        }
+
         public func resolve(in session: GlideEngineSession, verified: Bool) -> String? {
             guard verified, let last = session.receipts.last, last.turnID == turnID,
                   last.decision == decision, last.completed == 1, last.issued else {return nil}
