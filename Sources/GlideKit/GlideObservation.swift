@@ -68,3 +68,25 @@ public final class GlideInterruption: @unchecked Sendable {
         lock.withLock {generation &+= 1; onset = now}
     }
 }
+
+/// A newly inspected frame can accompany the very next planning request.
+/// Hosts must verify live identity and sharing before use, retire on input,
+/// and revalidate after inference. This never authorizes input.
+public struct GlidePlanningFrame {
+    private var pending: (GlideObservation, ContinuousClock.Instant)?
+    public init() {}
+
+    public mutating func register(_ observation: GlideObservation, captured: ContinuousClock.Instant) {
+        pending = (observation, captured)
+    }
+
+    public mutating func retire() { pending = nil }
+
+    public mutating func take(_ observation: GlideObservation, captured: ContinuousClock.Instant,
+                              now: ContinuousClock.Instant = .now) -> Bool {
+        defer { retire() }
+        guard let (stamp,time) = pending, stamp == observation, stamp.overlay == nil,
+              time == captured, time <= now else { return false }
+        return time.duration(to:now) <= .milliseconds(250)
+    }
+}

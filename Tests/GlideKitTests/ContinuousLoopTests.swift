@@ -2,6 +2,26 @@ import XCTest
 @testable import GlideKit
 
 final class ContinuousLoopTests: XCTestCase {
+    func testPlanningFrameIsFreshSingleUseAndBoundToOneObservation() {
+        var clock = GlideObservationClock()
+        let target = UUID(), stamp = clock.observe(target:target), time = ContinuousClock.now
+        var frame = GlidePlanningFrame()
+        frame.register(stamp,captured:time)
+        XCTAssertTrue(frame.take(stamp,captured:time,now:time.advanced(by:.milliseconds(250))))
+        XCTAssertFalse(frame.take(stamp,captured:time,now:time))
+        frame.register(stamp,captured:time)
+        XCTAssertFalse(frame.take(clock.observe(target:target),captured:time,now:time))
+        XCTAssertFalse(frame.take(stamp,captured:time,now:time))
+        frame.register(stamp,captured:time)
+        XCTAssertFalse(frame.take(stamp,captured:time,now:time.advanced(by:.milliseconds(251))))
+        frame.register(stamp,captured:time)
+        frame.retire()
+        XCTAssertFalse(frame.take(stamp,captured:time,now:time))
+        let menu = clock.observe(target:target,overlay:.menu)
+        frame.register(menu,captured:time)
+        XCTAssertFalse(frame.take(menu,captured:time,now:time))
+    }
+
     func testLaunchIntentRequiresConsistentCommands() throws {
         let schema = GlideContinuousLoop.plannedLaunchSchema
         let fields = try XCTUnwrap(schema["properties"] as? [String:Any])
