@@ -303,3 +303,20 @@ The turn-based adapter uses the same `GlideGeneration` lifecycle through
 The provider must explicitly support interleaved inference to reason about
 new observations while generating. The channel does not enable that capability
 on a turn-based provider.
+
+### Live feedback in an existing MCP host
+
+Use the same `glide_computer` request. To follow execution, set
+`params._meta.progressToken` on `tools/call` to a unique string or number.
+Hosts without a token receive only the final response. Drivers that implement
+`handle(_:validateOnly:progress:)` call the supplied closure with each
+terminal `GlideCommandResult` and the total command count. Existing drivers
+continue to work without implementing the overload.
+
+For each terminal window command, `notifications/progress` includes the
+token, increasing progress, total, a short message, and the encoded command
+receipt in `params._meta["glide/command"]`. Progress counts resolved
+commands including failures and skipped work. Match command IDs to the
+final result. No screen data or action arguments are included. Progress can
+stop on cancellation. Wait for the final response before starting a new
+desktop call and check the resulting screen before asserting success.

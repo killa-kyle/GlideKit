@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// Connection-local sequencing. A failed or cancelled dispatch may have issued
 /// input, so consuming the sequence number is independent of its outcome.
@@ -133,10 +134,19 @@ public struct GlideReceipt: Codable {
     }
 }
 
+public typealias GlideCommandProgress = @MainActor (GlideCommandResult, Int) -> Void
+
 @MainActor public protocol GlideDriver {
     func chat(_ response:String) async -> GlideReceipt
     func disconnect()
     func handle(_ request:GlideRequest,validateOnly:Bool) async -> GlideReceipt
+    func handle(_ request:GlideRequest,validateOnly:Bool,progress:GlideCommandProgress?) async -> GlideReceipt
+}
+
+public extension GlideDriver {
+    func handle(_ request:GlideRequest,validateOnly:Bool,progress:GlideCommandProgress?) async -> GlideReceipt {
+        await handle(request,validateOnly:validateOnly)
+    }
 }
 
 /// One host connection, one outstanding desktop call. Notifications and ping
@@ -145,10 +155,12 @@ public struct GlideReceipt: Codable {
     private typealias Object = [String:Any]
     private var active:(id:AnyHashable,inspection:Bool,task:Task<Void,Never>)?
     private var initialized = false
+    private var progressID:UUID?
     private var batches = GlideBatchSequence()
     private let driver:any GlideDriver
     private let input:FileHandle
     private let output:FileHandle
+    private let writer = DispatchQueue(label:"Glide.MCP.output")
     /// Separate protocol streams from the embedding application's diagnostics.
     public init(driver:any GlideDriver,input:FileHandle = .standardInput,output:FileHandle = .standardOutput) {
         self.driver = driver
@@ -193,7 +205,36 @@ public struct GlideReceipt: Codable {
         let reply:Object = ["jsonrpc":"2.0","id":id,error ? "error":"result":result]
         guard var bytes = try? JSONSerialization.data(withJSONObject:reply) else {return}
         bytes.append(10)
-        try? output.write(contentsOf:bytes)
+        write(bytes)
+    }
+    // One ordered stream for notifications, replies and ping. A slow pipe
+    // must not block the main actor from processing user interruption.
+    private func write(_ payload:Data) {
+        writer.async { [output] in try? output.write(contentsOf:payload) }
+    }
+
+    private func progress(_ token:Any?, id:AnyHashable) -> GlideCommandProgress? {
+        guard let token, token is String || (token is NSNumber &&
+              CFGetTypeID(token as CFTypeRef) != CFBooleanGetTypeID()) else {return nil}
+        let generation = UUID()
+        progressID = generation
+        var seen = Set<UUID>()
+        var expected:Int?
+        return { [weak self] result,total in
+            guard let self, progressID == generation, active?.id == id, active?.task.isCancelled == false,
+                  total > seen.count, expected == nil || expected == total,
+                  seen.insert(result.id).inserted,
+                  let data = try? JSONEncoder().encode(result),
+                  let receipt = try? JSONSerialization.jsonObject(with:data) else {return}
+            expected = total
+            let params:Object = ["progressToken":token,"progress":seen.count,"total":total,
+                "message":"Command \(seen.count) of \(total) · \(result.status.rawValue)",
+                "_meta":["glide/command":receipt]]
+            let event:Object = ["jsonrpc":"2.0","method":"notifications/progress","params":params]
+            guard var line = try? JSONSerialization.data(withJSONObject:event) else {return}
+            line.append(10)
+            write(line)
+        }
     }
     static func toolResult(_ receipt:GlideReceipt) -> [String:Any]? {
         guard let data = try? JSONEncoder().encode(receipt),
@@ -299,7 +340,10 @@ public struct GlideReceipt: Codable {
                 }
             }
             active = (id,name == "glide_computer" && request.isPictureInspection,Task {
-                let receipt = await driver.handle(request,validateOnly:name == "glide_validate")
+                let token = (params["_meta"] as? Object)?["progressToken"]
+                let sink = name == "glide_computer" ? progress(token,id:id) : nil
+                let receipt = await driver.handle(request,validateOnly:name == "glide_validate",progress:sink)
+                progressID = nil
                 active = nil
                 finish(id,receipt)
             })
@@ -320,5 +364,6 @@ public struct GlideReceipt: Codable {
         current?.cancel()
         await current?.value
         driver.disconnect()
+        await withCheckedContinuation { done in writer.async {done.resume()} }
     }
 }
