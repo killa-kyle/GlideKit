@@ -156,3 +156,7 @@ Share one `GlideCommandScheduler` between operations that control the same input
 Call `scheduler.cancelAll()` on stop or correction. It cancels the current operation, discards waiting commands and suppresses late results. The next operation waits for the previous one to unwind. Check cancellation before each side effect and release held inputs in a defer block. Already delivered input cannot be undone by cancellation.
 
 The default queue has no count limit. Clients that must reject concurrent requests can use `GlideCommandScheduler(capacity: 0)`.
+
+Use `try await scheduler.withInspection { ... }` for a read-only capture that can overlap native work. Each scheduler admits one inspection independently of its command lease. A second request throws `InspectionError.pending` without executing its closure. The default deadline is three seconds. A timed-out read throws `InspectionError.timeout` and releases its slot even if the system callback is outstanding.
+
+Use `cancelInspection()` when a target changes or `cancelAll()` when a session ends. A late callback cannot publish into a replacement request. Keep the closure free of side effects and validate the window and capture time before acting on its result. Overlapping a read with a command does not establish that the read reflects the completed command.

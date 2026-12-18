@@ -64,4 +64,75 @@ final class CommandSchedulerTests: XCTestCase {
         XCTAssertEqual(order, (0..<20).filter { $0 != 4 })
         XCTAssertFalse(scheduler.isRunning)
     }
+
+    @MainActor func testInspectionOverlapsLeaseAndRejectsOtherRequest() async throws {
+        let scheduler = GlideCommandScheduler()
+        var finish: CheckedContinuation<String, Never>?
+        let original = Task {
+            try await scheduler.withInspection {
+                await withCheckedContinuation { finish = $0 }
+            }
+        }
+        try await waitUntil { finish != nil }
+        try await scheduler.withLease {
+            XCTAssertTrue(scheduler.isInspecting)
+            do {
+                try await scheduler.withInspection { XCTFail("Duplicate capture") }
+                XCTFail("Duplicate admitted")
+            } catch GlideCommandScheduler.InspectionError.pending {}
+        }
+        finish?.resume(returning: "original")
+        let value = try await original.value
+        XCTAssertEqual(value, "original")
+        XCTAssertFalse(scheduler.isInspecting)
+    }
+
+    @MainActor func testCancelledInspectionCannotClearReplacement() async throws {
+        let scheduler = GlideCommandScheduler()
+        var old: CheckedContinuation<Void, Never>?
+        var next: CheckedContinuation<Int, Never>?
+        let retired = Task {
+            try await scheduler.withInspection { await withCheckedContinuation { old = $0 } }
+        }
+        try await waitUntil { old != nil }
+        scheduler.cancelInspection()
+        let replacement = Task {
+            try await scheduler.withInspection { await withCheckedContinuation { next = $0 } }
+        }
+        try await waitUntil { next != nil }
+        old?.resume()
+        do { try await retired.value; XCTFail("Stale completion") } catch is CancellationError {}
+        XCTAssertTrue(scheduler.isInspecting)
+        next?.resume(returning: 42)
+        let value = try await replacement.value
+        XCTAssertEqual(value,42)
+    }
+
+    @MainActor func testTimeoutReleasesSlotWhileNativeCallbackIsOutstanding() async throws {
+        let scheduler = GlideCommandScheduler()
+        var late: CheckedContinuation<Void, Never>?
+        do {
+            try await scheduler.withInspection(timeout:.milliseconds(100)) {
+                await withCheckedContinuation { late = $0 }
+            }
+            XCTFail("Expected timeout")
+        } catch GlideCommandScheduler.InspectionError.timeout {}
+        XCTAssertFalse(scheduler.isInspecting)
+        let callback = try XCTUnwrap(late)
+        let value = try await scheduler.withInspection { callback.resume(); return 7 }
+        XCTAssertEqual(value,7)
+    }
+
+    @MainActor func testStopCancelsInspectionAndCommandTogether() async throws {
+        let scheduler = GlideCommandScheduler()
+        let command = Task { try await scheduler.withLease { try await Task.sleep(for:.seconds(10)) } }
+        let read = Task { try await scheduler.withInspection { try await Task.sleep(for:.seconds(10)) } }
+        try await waitUntil { scheduler.isRunning && scheduler.isInspecting }
+        scheduler.cancelAll()
+        for job in [command,read] {
+            do { try await job.value; XCTFail("Survived stop") } catch is CancellationError {}
+        }
+        XCTAssertFalse(scheduler.isRunning)
+        XCTAssertFalse(scheduler.isInspecting)
+    }
 }

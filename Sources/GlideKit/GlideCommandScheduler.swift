@@ -1,12 +1,57 @@
 import Foundation
 
-/// One scheduler per native input owner. Work starts in submission order.
+/// One scheduler per native input owner. Mutations start in submission order.
 /// Cancellation never retries input or transfers ownership before cleanup.
 @MainActor
 public final class GlideCommandScheduler {
     public enum AdmissionError: LocalizedError {
         case queueFull
         public var errorDescription: String? { "Another computer action is running." }
+    }
+
+    public enum InspectionError: String, LocalizedError {
+        case pending = "inspection_pending"
+        case timeout = "inspection_timeout"
+
+        public var errorDescription: String? {
+            switch self {
+            case .pending: return "An inspection is already pending."
+            case .timeout: return InspectionTimeout().errorDescription
+            }
+        }
+    }
+
+    private var inspection: (id: UUID, cancel: () -> Void)?
+    public var isInspecting: Bool { inspection != nil }
+
+    /// Read-only work can overlap a command. Never reuse another caller's
+    /// result, even when both requests appear to target the same window.
+    public func withInspection<T>(timeout: Duration = .seconds(3),
+                                  _ read: @escaping @MainActor () async throws -> T) async throws -> T {
+        try Task.checkCancellation()
+        guard inspection == nil else { throw InspectionError.pending }
+        let id = UUID()
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        let task = Task { @MainActor in
+            try await InspectionDeadline.run(until: deadline, read)
+        }
+        inspection = (id, { task.cancel() })
+        defer { if inspection?.id == id { inspection = nil } }
+        return try await withTaskCancellationHandler {
+            let result = await task.result
+            try Task.checkCancellation()
+            guard inspection?.id == id else { throw CancellationError() }
+            guard ContinuousClock.now < deadline else { throw InspectionError.timeout }
+            do { return try result.get() }
+            catch is InspectionTimeout { throw InspectionError.timeout }
+        } onCancel: { task.cancel() }
+    }
+
+    /// Invalidate an obsolete read without cancelling unrelated input.
+    public func cancelInspection() {
+        let old = inspection
+        inspection = nil
+        old?.cancel()
     }
 
     private struct Waiter {
@@ -30,6 +75,7 @@ public final class GlideCommandScheduler {
     /// resumed. New commands can queue immediately while the old task unwinds.
     public func cancelAll() {
         epoch = UUID()
+        cancelInspection()
         let pending = waiters
         waiters.removeAll()
         cancelActive?()
