@@ -325,3 +325,37 @@ extension EngineStreamTests {
         XCTAssertEqual(order,["started","turn_ended","retired"])
     }
 }
+
+extension EngineStreamTests {
+    @MainActor func testPartialDeliveryRequiresOrderedUnambiguousTerminalReceipts() async throws {
+        for (status,issued,allowed) in [(GlideCommandResult.Status.failed,false,true),
+                                        (.failed,true,false),(.interrupted,false,false),(.succeeded,true,false)] {
+            var session = GlideEngineSession(goal:"Review")
+            let turn = try session.submit(observation:"before")
+            let decision = GlideDecision(operation:.act,app:"Reader",
+                                         actions:["press down","type abandoned","press return"])
+            try session.admit(decision,for:turn)
+            let batch = GlideCommandBatch(count:3)
+            try batch.finish(batch.ids[0],status:.succeeded,issued:true,start:.now,elapsed:.zero)
+            try batch.finish(batch.ids[1],status:status,issued:issued,start:.now,elapsed:.zero)
+            batch.skipRemaining()
+            for result in batch.results() {
+                XCTAssertThrowsError(try session.reportPartialDelivery(for:turn,orderedIDs:batch.ids,reason:"early"))
+                try session.recordDelivery(result,for:turn)
+            }
+            XCTAssertThrowsError(try session.reportPartialDelivery(for:turn,orderedIDs:batch.ids.reversed(),reason:"order"))
+            if !allowed {
+                XCTAssertThrowsError(try session.reportPartialDelivery(for:turn,orderedIDs:batch.ids,reason:"unsafe"))
+                XCTAssertTrue(session.receipts.isEmpty)
+                continue
+            }
+            XCTAssertEqual(try session.reportPartialDelivery(for:turn,orderedIDs:batch.ids,reason:"focus changed"),1)
+            XCTAssertThrowsError(try session.reportPartialDelivery(for:turn,orderedIDs:batch.ids,reason:"duplicate"))
+            let next = try session.submit(observation:"after")
+            XCTAssertTrue(next.prompt.contains("completed 1/3 [press down]"))
+            XCTAssertTrue(next.prompt.contains("focus changed"))
+            XCTAssertFalse(next.prompt.contains("type abandoned"))
+            XCTAssertThrowsError(try session.admit(decision,for:next))
+        }
+    }
+}

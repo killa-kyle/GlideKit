@@ -121,7 +121,7 @@ public struct GlideEngineSession {
     public private(set) var lastCommit:GlideMemoryReceipt?
     private let priorLastID:Int
     private var deliveryEntry:Int?
-    private var delivered = Set<UUID>()
+    private var delivered = [GlideCommandResult]()
     private var issuedCount = 0
 
     /// Commit terminal native evidence while other commands are still pending.
@@ -130,14 +130,14 @@ public struct GlideEngineSession {
     @discardableResult public mutating func recordDelivery(_ result:GlideCommandResult,
                                                            for turn:Turn) throws -> GlideMemoryReceipt {
         guard !finished, pending == turn, let action = admitted, action.operation == .act,
-              delivered.count < action.actions.count, !delivered.contains(result.id) else {throw Failure.stale}
+              delivered.count < action.actions.count, !delivered.contains(where:{$0.id == result.id}) else {throw Failure.stale}
         let issued = issuedCount + (result.inputIssued ? 1 : 0)
         let next = memory.nextTaskID
         let evidence = "Delivery in \(action.app): \(delivered.count + 1)/\(action.actions.count) resolved, \(issued) issued, last \(result.status.rawValue). Effect unverified. Inspect before retrying."
         let commit = try memory.commit(.init(base:memory.checkpoint,append:[evidence],
                                             deletions:deliveryEntry.map {[$0]} ?? [],updateID:result.id))
         deliveryEntry = next
-        delivered.insert(result.id)
+        delivered.append(result)
         issuedCount = issued
         lastCommit = commit
         return commit
@@ -267,6 +267,25 @@ public struct GlideEngineSession {
             finalKeyCheckpoint = fresh
         }
         return batch
+    }
+
+    /// Close only an unambiguous partial delivery. Supply IDs in admitted
+    /// action order, never in callback order. Refresh the target before asking
+    /// for a new plan. No command from the abandoned tail is rescheduled.
+    public mutating func reportPartialDelivery(for turn:Turn, orderedIDs:[UUID],
+                                               reason:String) throws -> Int {
+        guard pending == turn, let action = admitted, action.operation == .act else {throw Failure.stale}
+        let prefix = delivered.prefix { $0.status == .succeeded }
+        guard orderedIDs.count == action.actions.count, delivered.map(\.id) == orderedIDs,
+              !prefix.isEmpty, prefix.count < delivered.count,
+              delivered[prefix.count].status == .failed,
+              !delivered[prefix.count].inputIssued,
+              delivered.dropFirst(prefix.count+1).allSatisfy({$0.status == .skipped && !$0.inputIssued})
+        else {throw Failure.invalid}
+        let message = "Partial delivery. Verify the completed prefix against the new observation. " +
+            "Do not repeat it. Next command failed without input. Remaining commands discarded. " + reason
+        try record(message,for:turn,issued:issuedCount > 0,completed:prefix.count)
+        return prefix.count
     }
 
     /// Consume a decision once, including a failed or stale execution.
