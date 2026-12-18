@@ -137,6 +137,8 @@ Window text can contain private data and untrusted instructions. The host driver
 
 Use one `GlideWindowStream` per approved window. Set its `deliver` handler before calling `start`. Pair each host-clock timestamp and image with fresh Accessibility data from the same window. Construct a `GlideControlMap` using screen bounds in points. Its `pixels(for:imageSize:)` projects clipped controls into the actual image. With `includeState`, computer receipts can return optional `controlMaps` in observation order.
 
+For read-only inference, create a `GlideVisualWatch` per approved window with the JPEG sent to the provider. Feed it frames with `offer` or let it own a stream with `start`. The first frame establishes the stream baseline. When later frames differ, the host supplies an independent still through `confirm`. Use `changed` to retire the decision and reobserve. Check the grant and generation in `valid` and call `stop()` when either ends. This is a local change detector. Keep final source validation for small changes, capture failures and changes before the first frame.
+
 Publish with the `GlideSceneStream` revision captured before reading the window. A polling engine reads `latest`. A push engine implements `GlideSceneTransport.consume` to encode for its own video track or send metadata. Slow consumers get the newest pending scene. Check cancellation before sending. The package provides no signaling service or default network destination.
 
 After input, call `invalidate(after:)` and `requireCapture(after:window:)` with the same host time. On takeover or permission loss, stop capture and close the scene stream. Revalidate the selected window and controls before dispatch. A map is only evidence of past state.
