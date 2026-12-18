@@ -568,6 +568,21 @@ the time saved or prove that more tokens were pending. Recheck the turn
 and target before inspection. Set `streamInspections: false` to compare
 with selection inside the full decision.
 
+Between selecting evidence and writing the conclusion, pass a
+`refreshReadings` closure to `GlideDeviceInference.propose` to update
+read-only source facts. Recheck the instruction, grant, window and document
+identity before returning the same set of named sources. A changed source
+loses its previous selection even if the same row number still exists.
+Only those sources and missing references require a new selection.
+Check the result against live state again after the answer returns.
+
+Other providers can use `GlideSourceReadings` directly. Present
+`entries(for:)` for each source, collect one label per source, then call
+`resolve(_:refresh:)`. Use `unchanged` as selected readings and reselect
+from the current lines in `unresolved`. A scope change throws. This allows
+a logical decision to use fresh evidence between model operations. It
+does not insert tokens into an active model generation.
+
 For multi-source readings, `GlideDeviceInference.summarize(goal:readings:)`
 keeps the host's source lines and asks a separate local session for any
 requested conclusion. The desktop adapter and LiveInspector share this

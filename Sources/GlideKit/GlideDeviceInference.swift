@@ -94,10 +94,11 @@ public enum GlideDeviceInference {
     public static func propose(_ turn:GlideEngineSession.Turn,goal:String,boundApp:String?,
                                readOnly:Bool = false,outcome:GlideEngineCommand.Outcome? = nil,
                                allowsDone:Bool = false,unreadSources:[String] = [],sourceFacts:[String:String] = [:],streamInspections:Bool = true,
+                               refreshReadings:GlideSourceReadings.Refresh? = nil,
                                preview:@escaping @MainActor @Sendable (String)->Void = {_ in},
                                firstChunk:@escaping @Sendable () async -> Void = {}) async throws -> Proposal {
         try await generate(turn,goal:goal,boundApp:boundApp,readOnly:readOnly,outcome:outcome,
-                           allowsDone:allowsDone,unreadSources:unreadSources,sourceFacts:sourceFacts,streamInspections:streamInspections,preview:preview,firstChunk:firstChunk,warm:nil)
+                           allowsDone:allowsDone,unreadSources:unreadSources,sourceFacts:sourceFacts,streamInspections:streamInspections,refreshReadings:refreshReadings,preview:preview,firstChunk:firstChunk,warm:nil)
     }
 
     /// Resolve an omitted reference locally without repeating desktop work.
@@ -208,6 +209,7 @@ public enum GlideDeviceInference {
 
     private static func generate(_ turn:GlideEngineSession.Turn,goal:String,boundApp:String?,
                                  readOnly:Bool,outcome:GlideEngineCommand.Outcome?,allowsDone:Bool,unreadSources:[String] = [],sourceFacts:[String:String] = [:],streamInspections:Bool = true,
+                               refreshReadings:GlideSourceReadings.Refresh? = nil,
                                  preview:@escaping @MainActor @Sendable (String)->Void,
                                  firstChunk:@escaping @Sendable () async -> Void,
                                  warm:LanguageModelSession?) async throws -> Proposal {
@@ -257,21 +259,13 @@ public enum GlideDeviceInference {
         }
         let paired = readOnly && allowsDone && sourceFacts.count > 1 && boundApp.map {sourceFacts[$0] != nil} == true
         var records = [String]()
-        var references = [String:[String:String]]()
+        let evidence = GlideSourceReadings(sourceFacts)
         if paired {
             properties.append(.init(name:"format",description:"Use readings to report source facts with or without a calculation or comparison. The host handles the conclusion. Use custom for other requested formats or a conclusion alone.",schema:Schema(type:String.self,guides:[.anyOf(["readings","custom"])])))
-            for (index,name) in sourceFacts.keys.sorted().enumerated() {
-                let lines = (sourceFacts[name] ?? "").split(whereSeparator: \.isNewline).map {
-                    $0.trimmingCharacters(in:.whitespaces)
-                }.filter { !$0.isEmpty && $0.count <= 160 && $0 != "[Partial view]" && $0 != "unavailable" }
-                var labels = [String]()
-                var entries = [String]()
-                for (row,line) in lines.enumerated() {
-                    let label = "S"+String(index+1)+"R"+String(row+1)
-                    labels.append(label)
-                    references[name,default:[:]][label] = line
-                    entries.append(label+" "+line)
-                }
+            for (index,name) in evidence.sources.enumerated() {
+                let lines = evidence.entries(for:name)
+                let labels = lines.map(\.id)
+                let entries = lines.map {$0.id+" "+$0.text}
                 records.append("SOURCE "+name+"\n"+entries.joined(separator:"\n"))
                 properties.append(.init(name:"fact"+String(index),
                     description:"Reference ID of the line containing the requested fact in " + name + ". Select missing only if absent.",
@@ -366,14 +360,15 @@ public enum GlideDeviceInference {
             if paired, operation == "answer" {
                 let format = try last.value(String.self,forProperty:"format")
                 if format != "custom" {
-                    var selectedFacts = [String:String]()
-                    for (index,name) in sourceFacts.keys.sorted().enumerated() {
-                        let reference = try last.value(String.self,forProperty:"fact"+String(index))
-                        var selected = references[name]?[reference]
-                        if selected == nil, format == "readings" {
-                            selected = try await recoverReading(goal:goal,source:name,lines:references[name] ?? [:])
-                        }
-                        guard let fact = selected else {
+                    var labels = [String:String]()
+                    for (index,name) in evidence.sources.enumerated() {
+                        labels[name] = try last.value(String.self,forProperty:"fact"+String(index))
+                    }
+                    let selection = try await evidence.resolve(labels,refresh:refreshReadings)
+                    var selectedFacts = selection.unchanged
+                    for name in selection.unresolved.keys.sorted() {
+                        guard let lines = selection.unresolved[name],
+                              let fact = try await recoverReading(goal:goal,source:name,lines:lines) else {
                             return Proposal(GlideDecision(operation:.blocked,message:"I couldn’t verify the reading from "+name+"."),aim,nil,turn:turn)
                         }
                         selectedFacts[name] = fact
