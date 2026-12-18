@@ -610,3 +610,30 @@ extension ContinuousLoopTests {
         XCTAssertNil(after)
     }
 }
+
+extension ContinuousLoopTests {
+    func testPreparationRejectsBodiesAndMismatchedRequestIdentity() async throws {
+        let loop = GlideContinuousLoop()
+        var request = URLRequest(url:URL(string:"wss://example.invalid/stream")!)
+        request.setValue("session-a",forHTTPHeaderField:"Authorization")
+        XCTAssertTrue(GlideContinuousLoop.matchesUpgrade(request,request))
+        var different = request
+        different.setValue("session-b",forHTTPHeaderField:"Authorization")
+        XCTAssertFalse(GlideContinuousLoop.matchesUpgrade(request,different))
+        different = request
+        different.url = URL(string:"wss://example.invalid/other")
+        XCTAssertFalse(GlideContinuousLoop.matchesUpgrade(request,different))
+        different = request
+        different.httpBody = Data([1])
+        XCTAssertFalse(GlideContinuousLoop.matchesUpgrade(request,different))
+        do {
+            try await loop.prepare(session:.shared,request:different)
+            XCTFail("A warm-up cannot contain input.")
+        } catch GlideContinuousLoop.Failure.invalidEvent {}
+        await loop.stop()
+        do {
+            try await loop.prepare(session:.shared,request:request)
+            XCTFail("Closed loop accepted preparation")
+        } catch GlideContinuousLoop.Failure.closed {}
+    }
+}

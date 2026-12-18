@@ -59,6 +59,11 @@ public actor GlideContinuousLoop {
         }
     }
     private var socket: URLSessionWebSocketTask?
+    private var preparedAt:ContinuousClock.Instant?
+    private weak var preparedSession:URLSession?
+    // Compare the two caller requests. URLSession can add upgrade headers
+    // to the task's request. They are unrelated to credential identity.
+    private var preparedRequest:URLRequest?
     private var previous: String?
     private var active = false
     private var stopped = false
@@ -83,6 +88,42 @@ public actor GlideContinuousLoop {
         return id
     }
 
+    /// Complete only a WebSocket upgrade. No prompt, observation or audio
+    /// is sent. A later exchange must still provide the same request identity.
+    public func prepare(session:URLSession, request:URLRequest) throws {
+        try Task.checkCancellation()
+        guard !stopped else {throw Failure.closed}
+        guard !active, socket == nil else {throw Failure.busy}
+        guard request.url?.scheme == "wss", request.httpBody == nil, request.httpBodyStream == nil,
+              request.httpMethod == "GET" else {throw Failure.invalidEvent}
+        let task = session.webSocketTask(with:request)
+        preparedSession = session
+        preparedRequest = request
+        preparedAt = .now
+        connectionID = UUID()
+        socket = task
+        task.maximumMessageSize = 2_097_152
+        task.resume()
+    }
+
+    /// A ping acknowledgement confirms the peer is reachable before the
+    /// transcript commits. Do not delay a request to await this diagnostic.
+    public func probePreparedConnection() async -> UUID? {
+        guard !active, preparedAt != nil, let task = socket, let id = connectionID else {return nil}
+        let acknowledged = await withCheckedContinuation { continuation in
+            task.sendPing {error in continuation.resume(returning:error == nil)}
+        }
+        guard acknowledged else {return nil}
+        guard id == connectionID, preparedAt != nil, !active else {return nil}
+        return id
+    }
+
+    static func matchesUpgrade(_ a:URLRequest, _ b:URLRequest) -> Bool {
+        a.url == b.url && a.httpMethod == b.httpMethod &&
+        a.allHTTPHeaderFields == b.allHTTPHeaderFields &&
+        b.httpBody == nil && b.httpBodyStream == nil
+    }
+
     public func stop() {
         stopped = true
         reset()
@@ -94,6 +135,9 @@ public actor GlideContinuousLoop {
         deadline = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
+        preparedAt = nil
+        preparedSession = nil
+        preparedRequest = nil
         connectionID = nil
         previous = nil
     }
@@ -109,6 +153,16 @@ public actor GlideContinuousLoop {
         guard !stopped else { throw Failure.closed }
         guard !active else { throw Failure.busy }
         try Task.checkCancellation()
+        if let start = preparedAt {
+            if preparedSession !== session || start.duration(to:.now) > .seconds(20) ||
+                socket?.state != .running ||
+                preparedRequest.map({Self.matchesUpgrade($0,request)}) != true {
+                reset()
+            }
+            preparedAt = nil
+            preparedSession = nil
+            preparedRequest = nil
+        }
         active = true
         defer { active = false }
         let task = socket ?? session.webSocketTask(with: request)
