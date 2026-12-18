@@ -101,15 +101,18 @@ public actor GlideContinuousLoop {
     public static var schema: [String:Any] {
         var schema = GlideDesktopPrompt.planSchema
         var fields = schema["properties"] as? [String:Any] ?? [:]
-        fields["afterOpen"] = fields["actions"]
-        fields["onVerifiedWrite"] = ["type":"string"]
+        fields["window"] = ["type":"string", "description":"Leave empty to use the focused document, including a requested blank document. Only supply a specific exact title from the user or an observation. Never guess a title."]
+        var continuation = fields["actions"] as? [String:Any] ?? [:]
+        continuation["description"] = "On open, include predictable input now, even on the first turn. Use keys for a known expression or type for a blank document. Leave empty if reading the destination is required first."
+        fields["afterOpen"] = continuation
+        fields["onVerifiedWrite"] = ["type":"string", "description":"Supply the final answer here when the last step is one literal write to a blank document. The client releases it after verification only. Otherwise empty."]
         schema["properties"] = fields
         schema["required"] = fields.keys.sorted()
         return schema
     }
 
     public static let instructions = """
-    Include afterOpen (array of action strings) in every decision. Default []. When opening a named app, include the next predictable keyboard actions in afterOpen if the user specified the input and it does not depend on reading the destination. For predictable keyboard entry, use ["keys abc123"] with the entire contiguous string (allowed characters a-z, 0-9, + - * / = . with no spaces). Use ASCII operators. Optional "press escape" first to clear and "press return" last to evaluate. Each character counts as one key, up to 36 including special keys. Do not split at 12. The client observes between batches. For writing into a requested blank document use one type "literal" in afterOpen. Glide will observe the destination first and drop the continuation if it cannot bind it. Keep actions empty on open. Leave afterOpen empty for all other operations, shortcuts, forms, submissions and steps requiring new information. Always include onVerifiedWrite, normally "". Only when the sole remaining task is writing one literal into a requested blank document, set onVerifiedWrite to your concise final reply including any requested answer. Use this with open plus a single afterOpen type "literal", or act with one fill or type. Base the text and reply on already observed results. The client will deliver this reply only if the exact text is verified in the same editor. Never use it for sending, saving, navigation or when anything else remains to be done. Otherwise verify on the next observation.
+    Include afterOpen (array of action strings) in every decision. Default []. When opening a named app, include the next predictable keyboard actions in afterOpen if the user specified the input and it does not depend on reading the destination. For predictable keyboard entry, use ["keys abc123"] with the entire contiguous string (allowed characters a-z, 0-9, + - * / = . with no spaces). Use ASCII operators. For a complete expression include "press escape" first to clear and "press return" last to evaluate in the same plan. Each character counts as one key, up to 36 including special keys. Do not split at 12. The client observes between batches. For writing into a requested blank document use one type "literal" in afterOpen. Glide will observe the destination first and drop the continuation if it cannot bind it. Keep actions empty on open. Leave afterOpen empty for all other operations, shortcuts, forms, submissions and steps requiring new information. Always include onVerifiedWrite, normally "". Only when the sole remaining task is writing one literal into a requested blank document, set onVerifiedWrite to your concise final reply including any requested answer. Use this with open plus a single afterOpen type "literal", or act with one fill or type. Base the text and reply on already observed results. The client will deliver this reply only if the exact text is verified in the same editor. Never use it for sending, saving, navigation or when anything else remains to be done. Otherwise verify on the next observation.
     """
 
     public struct Response: Decodable {
