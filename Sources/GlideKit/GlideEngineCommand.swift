@@ -140,6 +140,16 @@ public struct GlideEngineCommand: Decodable {
         return schema
     }
 
+    /// The host has already inspected an authorized window before the first
+    /// inference. Declare the entire goal while choosing from observed actions.
+    public static var observedStartSchema:[String:Any] {
+        makeSchema(initial:false,declareOutcome:true,allowDone:true,declareChecks:true,allowSeries:false)
+    }
+
+    public static func observedStart(_ data:Data) throws -> (command:Self, decision:GlideDecision, outcome:Outcome, checks:SourceChecks) {
+        try declaration(data,observed:true)
+    }
+
     private static func makeSchema(initial:Bool,declareOutcome:Bool,allowDone:Bool,
                                    declareChecks:Bool = false,pendingChecks:Bool = false,allowSeries:Bool = true) -> [String:Any] {
         let series = declareChecks && allowSeries
@@ -212,10 +222,20 @@ public struct GlideEngineCommand: Decodable {
 
     /// Decode the full initial declaration before the host commits any state.
     public static func initialRoute(_ data:Data) throws -> (command:Self, decision:GlideDecision, outcome:Outcome, checks:SourceChecks) {
+        try declaration(data,observed:false)
+    }
+
+    private static func declaration(_ data:Data,observed:Bool) throws -> (command:Self, decision:GlideDecision, outcome:Outcome, checks:SourceChecks) {
         guard let command = try? JSONDecoder().decode(Self.self,from:data) else {throw RouteRejection.malformed}
         guard let outcome = command.outcome, let labels = command.checks,
               let checks = try? SourceChecks(labels) else {throw RouteRejection.declaration}
-        guard let decision = try? command.decision(initial:true) else {
+        if observed {
+            guard command.command != .openKeySeries,
+                  command.command != .done || (outcome == .observe && labels.isEmpty),
+                  labels.isEmpty || (![.draft,.draftAndFinish].contains(command.command) &&
+                      (command.command != .act || command.summary.isEmpty)) else {throw RouteRejection.command}
+        }
+        guard let decision = try? command.decision(initial:!observed) else {
             throw command.command == .openKeySeries ? RouteRejection.series : RouteRejection.command
         }
         return (command,decision,outcome,checks)
