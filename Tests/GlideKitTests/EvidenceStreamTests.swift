@@ -157,3 +157,31 @@ extension EvidenceStreamTests {
         XCTAssertEqual(calls,2)
     }
 }
+
+extension EvidenceStreamTests {
+    @MainActor func testChangeDuringCaptureRevalidatesWhenTransportOpens() async throws {
+        var captured = 0, source = 1, writes = [Int]()
+        var stream:GlideEvidenceStream<Int>!
+        stream = GlideEvidenceStream(prepare:{
+            captured += 1
+            let value = source
+            if captured == 1 {stream.changed()}
+            return .ready { _ in
+                guard source == value else {return .resample}
+                writes.append(value)
+                return .sent
+            }
+        })
+        defer {stream.cancel();stream = nil}
+        stream.changed()
+        do {try await stream.drain();XCTFail("Unsent evidence")}
+        catch GlideEvidenceStream<Int>.Failure.unsent {}
+        XCTAssertEqual(captured,1)
+        source = 2
+        stream.open(4)
+        try await stream.drain()
+        XCTAssertEqual(writes,[2])
+        XCTAssertEqual(stream.discarded,1)
+        XCTAssertEqual(stream.preparedWhileWaiting,1)
+    }
+}

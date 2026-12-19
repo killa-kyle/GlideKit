@@ -106,17 +106,10 @@ import Foundation
                             await Task.yield()
                             continue
                         case .ready(let send):
-                            // Repeated notices can describe the same edit.
-                            // With a live permit the sender checks the capture
-                            // immediately and dirty schedules another comparison.
-                            // While waiting, replace the unsent sample instead.
-                            if eager && available == nil && dirty != nil {
-                                discarded += 1
-                                dirty = start
-                                if finishing {return}
-                                await Task.yield()
-                                continue
-                            }
+                            // Notifications during a capture may refer to that
+                            // same change. Keep dirty for a second comparison
+                            // after live validation. A new signal after staging
+                            // still replaces the sample before transport opens.
                             staged = (start,send)
                             if available == nil {preparedWhileWaiting += 1}
                         }
