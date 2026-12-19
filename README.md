@@ -1408,3 +1408,28 @@ deadline and may incur additional charges. Otherwise that race throws
 `GlideInferenceWatch.Failure.superseded`. Validate the target again before
 any input. The returned update and retry counts are separate from the
 provider's generation replacement count.
+
+### Execute individual tools while generation continues
+
+`GlideFunctionStream.dispatch` accepts either an async stream of complete
+Responses event bodies or a host-configured URLSession and SSE request.
+Use only with independently final function calls. The provider must send
+`response.output_item.done` with a completed function_call, a unique
+call ID and item ID, and increasing output indices. Argument deltas
+never dispatch. The terminal response is checked against the calls
+already admitted and never replayed.
+
+Pass the same `GlideCommandScheduler` used by the host for other input.
+The reader runs while earlier calls execute. The host's perform callback
+runs on the main actor under a lease. It must validate the current scope,
+arguments, target identity and expected prior state before every action.
+Use one logical write per target or enforce your own idempotency rule.
+Store verified results in the receipt callback as they arrive. Compare
+each receipt's finish timestamp to the returned terminal timestamp to
+measure overlap. Receipt times are local observations of provider events.
+
+Errors and cancellation do not undo earlier actions. A failed native call
+might already have delivered input. Inspect live state before continuing
+and never retry the entire stream. The host owns request credentials,
+timeouts and redirect policy. No observer, logging or approval UI is
+installed by this API.
