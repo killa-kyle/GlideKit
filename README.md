@@ -703,6 +703,19 @@ when preparing a request from that observation. Include any returned advisory
 in the request. The evaluation can continue during remote inference. Call
 `finishReview(for:)` at decision time to take available advice without
 waiting. Advice can prompt a new observation and cannot authorize input.
+For local evaluation on supported Macs, call
+`GlideDeviceInference.prepareRecovery()` while preparing an input decision.
+The returned actor prewarms static instructions and accepts one
+`assess(before:after:actions:)` call. Start it inside the review callback
+with authorized observations. The classifier receives only recognized
+action categories from the command list. Discard the evaluator after use.
+The direct `recovery(before:after:actions:)` call also works without prewarming.
+
+Assign `onReview` for elapsed time and status. An evaluation can advise,
+return no advice, fail, be superseded by a new observation or miss the
+decision deadline. A late result is discarded. Permission and terminal
+verification stay with the host.
+
 Use `GlideProgressRelay.run` to let the provider keep reading during UI
 updates. Its progress channel carries provisional text only and drains
 before the result returns.

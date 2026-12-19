@@ -23,6 +23,7 @@ import Combine
         case request(Int)
         case memory(Int)
         case duration(Phase, Duration)
+        case review(GlideInferenceFeedback.ReviewStatus, Duration)
         case stream(UInt64, Int)
         case plan(Int, Int)
         case delivery(GlideEngineSession.Delivery)
@@ -43,6 +44,7 @@ import Combine
             switch self {
             case .started: return "Task started"
             case .activity: return "Activity"
+            case .review(let status,let elapsed): return "Local review · "+status.rawValue+" · "+seconds(elapsed)
             case .commandResult(let status,let issued):
                 return "Receipt  ·  "+status.rawValue+(issued ? "  ·  input issued" : "  ·  no input")
             case .launch(let mode,let reason): return "Launch  ·  "+mode.rawValue+"  ·  "+reason.rawValue

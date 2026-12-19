@@ -53,3 +53,44 @@ extension InferenceFeedbackTests {
         XCTAssertThrowsError(try feedback.finishReview(for:request))
     }
 }
+
+extension InferenceFeedbackTests {
+    @MainActor func testLateAndSupersededReviewsAreReportedOnce() async throws {
+        let feedback = GlideInferenceFeedback { _,_ in }
+        var statuses = [GlideInferenceFeedback.ReviewStatus]()
+        feedback.onReview = { status,time in
+            XCTAssertGreaterThanOrEqual(time,.zero)
+            statuses.append(status)
+        }
+        let scene = UUID()
+        feedback.observe(scene:scene)
+        feedback.review(scene:scene,before:"",after:"") { _,_ in .wrongTarget }
+        let source = try feedback.begin(scene:scene)
+        XCTAssertNil(try feedback.finishReview(for:source))
+        XCTAssertNil(try feedback.finishReview(for:source))
+        feedback.observe(scene:scene)
+        feedback.review(scene:scene,before:"",after:"") { _,_ in .obstruction }
+        feedback.observe(scene:UUID())
+        await Task.yield()
+        XCTAssertEqual(statuses,[.late,.superseded])
+    }
+
+    @MainActor func testReviewFailureAndNoAdviceDifferFromSuccessfulAdvice() async throws {
+        let feedback = GlideInferenceFeedback { _,_ in }
+        var statuses = [GlideInferenceFeedback.ReviewStatus]()
+        feedback.onReview = { status,_ in statuses.append(status) }
+        for n in 0...2 {
+            let scene = UUID()
+            feedback.observe(scene:scene)
+            feedback.review(scene:scene,before:"",after:"") { _,_ in
+                if n == 0 {throw GlideInferenceFeedback.Failure.superseded}
+                return n == 1 ? nil : .inspect
+            }
+            let source = try feedback.begin(scene:scene)
+            let deadline = ContinuousClock.now.advanced(by:.seconds(1))
+            while !feedback.reviewFinished && ContinuousClock.now < deadline {await Task.yield()}
+            XCTAssertEqual(try feedback.finishReview(for:source),n == 2 ? .inspect : nil)
+        }
+        XCTAssertEqual(statuses,[.failed,.noAdvice,.advised])
+    }
+}

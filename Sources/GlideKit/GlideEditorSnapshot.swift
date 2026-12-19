@@ -25,6 +25,15 @@ public struct GlideEditorSnapshot:Equatable {
             source == other.source && digest == other.digest
     }
 
+    /// No editor text or document length leaves the host.
+    public var caretPosition:String? {
+        guard selection.length == 0 else {return nil}
+        if length == 0 {return "empty document"}
+        if selection.location == 0 {return "document start"}
+        if selection.location == length {return "document end"}
+        return "inside the document"
+    }
+
     public var fullySelected:Bool {selection.location == 0 && selection.length == length}
 
     /// Re-read immediately before posting the replacement, after any waits.

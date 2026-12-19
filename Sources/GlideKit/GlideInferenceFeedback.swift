@@ -15,6 +15,19 @@ import Foundation
     private var scene:UUID?
     private var request:UUID?
     private var evaluation:Task<Void,Never>?
+    public enum ReviewStatus:String,Sendable {
+        case advised, noAdvice, failed, late, superseded
+    }
+    /// Reports one terminal outcome per started evaluation, without its input.
+    public var onReview:(@MainActor (ReviewStatus,Duration)->Void)?
+    private var reviewStart:ContinuousClock.Instant?
+    private func endReview(_ status:ReviewStatus) {
+        guard let start = reviewStart else {return}
+        reviewStart = nil
+        evaluation?.cancel()
+        evaluation = nil
+        onReview?(status,start.duration(to:.now))
+    }
     public var reviewFinished:Bool {evaluation == nil}
     private var advice:Advice?
     private var emitted = Set<Phase>()
@@ -24,8 +37,7 @@ import Foundation
     deinit {evaluation?.cancel()}
 
     public func observe(scene:UUID, at time:ContinuousClock.Instant = .now) {
-        evaluation?.cancel()
-        evaluation = nil
+        endReview(.superseded)
         advice = nil
         request = nil
         self.scene = scene
@@ -36,14 +48,21 @@ import Foundation
     /// remote request waiting for a second model.
     public func review(scene:UUID,before:String,after:String,using evaluate:@escaping Evaluate) {
         guard self.scene == scene, request == nil else {return}
-        evaluation?.cancel()
+        endReview(.superseded)
+        reviewStart = .now
         advice = nil
         evaluation = Task { [weak self] in
             guard !Task.isCancelled else {return}
-            let result = try? await evaluate(before,after)
+            let result:Advice?
+            do {result = try await evaluate(before,after)}
+            catch {
+                guard !Task.isCancelled, let self, self.scene == scene else {return}
+                self.endReview(.failed)
+                return
+            }
             guard !Task.isCancelled, let self, self.scene == scene else {return}
             self.advice = result
-            self.evaluation = nil
+            self.endReview(result == nil ? .noAdvice : .advised)
         }
     }
 
@@ -57,7 +76,7 @@ import Foundation
         guard self.scene == scene else {throw Failure.superseded}
         // Let a pending review overlap generation for this observation.
         // A retry cancels work attached to the previous request.
-        if request != nil {evaluation?.cancel(); evaluation = nil; advice = nil}
+        if request != nil {endReview(.superseded); advice = nil}
         let id = UUID()
         request = id
         emitted.removeAll()
@@ -68,8 +87,7 @@ import Foundation
     /// or scene change must never inherit a late response from this request.
     public func finishReview(for source:Request) throws -> Advice? {
         try validate(source)
-        evaluation?.cancel()
-        evaluation = nil
+        endReview(.late)
         defer {advice = nil}
         return advice
     }
