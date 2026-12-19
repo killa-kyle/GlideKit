@@ -291,6 +291,16 @@ immediately before starting inference. This checks local handoff only.
 Use the raw channel for an ordered stream of incremental patches.
 Receipts remain ordered and queued actions retain their target checks.
 
+For a turn-based provider, use `try await session.infer(on: frame) { ... }`
+to produce a proposal. Each new observation signals task cancellation, so
+publish meaningful changes only. A superseded proposal throws
+`Channel.Failure.changedFrame` even if generation ignores cancellation and
+returns a value. The scope waits for the generator to exit. Forward task
+cancellation to the underlying provider to minimize delay. Stop and steering
+cancel the old instruction. Keep effects outside the closure and validate
+again before dispatch. LiveInspector uses this scope for source selection
+and synthesis, retaining verified reads across a focus change.
+
 ```swift
 @MainActor
 func enqueue<Observation: Sendable, Command: Sendable>(

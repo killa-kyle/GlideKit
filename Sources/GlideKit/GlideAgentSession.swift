@@ -208,6 +208,7 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         let current = revision
         let frame = try channel.observe(value,captured:captured,revision:current)
         newestFrame = frame
+        cancelPlanners()
         deliveredFrame = nil
         // No older delivery can start a new decision. Existing commands
         // retain their independent per-target admission checks.
@@ -258,7 +259,41 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         guard newestFrame == frame, deliveredFrame == frame else {throw Channel.Failure.changedFrame}
     }
 
+    private var planners = [UUID:() -> Void]()
+
+    private func cancelPlanners() {
+        let current = planners
+        planners.removeAll()
+        for cancel in current.values {cancel()}
+    }
+
+    /// For providers that cannot incorporate new observations mid-generation.
+    /// Publish meaningful changes only. New observations cancel all requests on
+    /// the previous frame, without stopping the session or its native drivers.
+    /// The closure must only produce a proposal. Recheck the frame at dispatch.
+    public func infer<Value:Sendable>(on frame:Frame,
+        _ generate:@escaping @MainActor () async throws -> Value) async throws -> Value {
+        try requireDelivered(frame)
+        let id = UUID()
+        let expected = revision
+        let task = Task { @MainActor in
+            try Task.checkCancellation()
+            try self.requireDelivered(frame)
+            return try await generate()
+        }
+        planners[id] = {task.cancel()}
+        defer {planners[id] = nil}
+        let result = await withTaskCancellationHandler {
+            await task.result
+        } onCancel: {task.cancel()}
+        try Task.checkCancellation()
+        guard !closed, revision == expected else {throw CancellationError()}
+        try requireDelivered(frame)
+        return try result.get()
+    }
+
     private func retireFrames() {
+        cancelPlanners()
         newestFrame = nil
         deliveredFrame = nil
         bindings.removeAll()

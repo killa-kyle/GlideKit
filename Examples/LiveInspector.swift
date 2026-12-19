@@ -173,56 +173,53 @@ import GlideKit
                 let facts = ([scope] + verified.keys.sorted().map { $0+" installed version "+(verified[$0] ?? "") }).joined(separator:"\n")
                 let complete = verified.count == ids.count
                 let turn = try planner.submit(observation:facts+(!requireAll || complete ? "" : "\nRequired evidence still missing. Inspect another requested app from the unread list."))
-                if complete {
-                    if let pass = selection {
-                        guard try await pass.next() == nil else {throw Failure.staleApp}
-                        if let firstRead, let finished = pass.finishedAt {
-                            emit(["firstReadLead":String(describing:firstRead.duration(to:finished))])
-                        }
-                        selection = nil
-                    }
-                    let versions = GlideSourceReadings(verified)
-                    let labels = Dictionary(uniqueKeysWithValues:versions.sources.map {
-                        ($0,versions.entries(for:$0).first?.id ?? "")
-                    })
-                    let decision = try await versions.conclude(labels:labels,refresh:{
-                        var current = [String:String]()
-                        for (index,id) in ids.enumerated() {
-                            guard let app = instances[id], !app.isTerminated, app.bundleIdentifier == id,
-                                  let url = app.bundleURL,
-                                  let data = try? Data(contentsOf:url.appendingPathComponent("Contents/Info.plist")),
-                                  let info = try PropertyListSerialization.propertyList(from:data,format:nil) as? [String:Any],
-                                  let version = info["CFBundleShortVersionString"] as? String,
-                                  !version.contains(where: { $0.isNewline }) else {throw Failure.staleApp}
-                            current[names[index]] = version
-                        }
-                        return current
-                    },select:{ _,rows in rows.count == 1 ? rows.values.first : nil },
-                      summarize:{try await GlideDeviceInference.summarize(goal:goal,readings:$0)})
-                    do {try session.requireDelivered(source)}
-                    catch Session.Channel.Failure.changedFrame {planner = GlideEngineSession(goal:goal);continue}
-                    let reply = decision.message
-                    try planner.admit(decision,for:turn)
-                    try planner.report(reply,for:turn)
-                    emit(["result":reply,"status":decision.operation.rawValue])
-                    break
-                }
                 let decision:GlideDecision
-                if combined {
-                    if selection == nil {
-                        selection = try GlideDeviceInference.inspections(goal:goal,allowed:remaining)
+                do {
+                    decision = try await session.infer(on:source) {
+                        emit(["inference":source.id.uuidString,"phase":complete ? "summary" : "selection"])
+                        if complete {
+                            if let pass = selection {
+                                guard try await pass.next() == nil else {throw Failure.staleApp}
+                                if let firstRead, let finished = pass.finishedAt {
+                                    emit(["firstReadLead":String(describing:firstRead.duration(to:finished))])
+                                }
+                                selection = nil
+                            }
+                            let versions = GlideSourceReadings(verified)
+                            let labels = Dictionary(uniqueKeysWithValues:versions.sources.map {
+                                ($0,versions.entries(for:$0).first?.id ?? "")
+                            })
+                            return try await versions.conclude(labels:labels,refresh:{
+                                var current = [String:String]()
+                                for (index,id) in ids.enumerated() {
+                                    guard let app = instances[id], !app.isTerminated, app.bundleIdentifier == id,
+                                          let url = app.bundleURL,
+                                          let data = try? Data(contentsOf:url.appendingPathComponent("Contents/Info.plist")),
+                                          let info = try PropertyListSerialization.propertyList(from:data,format:nil) as? [String:Any],
+                                          let version = info["CFBundleShortVersionString"] as? String,
+                                          !version.contains(where: { $0.isNewline }) else {throw Failure.staleApp}
+                                    current[names[index]] = version
+                                }
+                                return current
+                            },select:{ _,rows in rows.count == 1 ? rows.values.first : nil },
+                              summarize:{try await GlideDeviceInference.summarize(goal:goal,readings:$0)})
+                        }
+                        if combined {
+                            if selection == nil {
+                                selection = try GlideDeviceInference.inspections(goal:goal,allowed:remaining)
+                            }
+                            guard let name = try await selection?.next() else {
+                                return .init(operation:.blocked,message:"Missing a required source selection.")
+                            }
+                            return .init(operation:.inspect,app:name)
+                        } else {
+                            return try await GlideDeviceInference.propose(turn,goal:goal,boundApp:bound,
+                                readOnly:true,allowsDone:bound != nil && !requireAll,unreadSources:remaining).decision
+                        }
                     }
-                    guard let name = try await selection?.next() else {
-                        emit(["status":"blocked","result":"Missing a required source selection."])
-                        break
-                    }
-                    decision = .init(operation:.inspect,app:name)
-                } else {
-                    decision = try await GlideDeviceInference.propose(turn,goal:goal,boundApp:bound,
-                        readOnly:true,allowsDone:bound != nil && !requireAll,unreadSources:remaining).decision
-                }
-                do {try session.requireDelivered(source)}
-                catch Session.Channel.Failure.changedFrame {
+                    try session.requireDelivered(source)
+                } catch Session.Channel.Failure.changedFrame {
+                    emit(["retired":source.id.uuidString])
                     // No command ran. Carry only independently verified versions.
                     selection?.cancel()
                     selection = nil
@@ -230,7 +227,7 @@ import GlideKit
                     planner = GlideEngineSession(goal:goal)
                     continue
                 }
-                if decision.operation == .done || decision.operation == .blocked {
+                if complete || decision.operation == .done || decision.operation == .blocked {
                     try planner.admit(decision,for:turn)
                     try planner.report(decision.message,for:turn)
                     emit(["result":decision.message,"status":decision.operation.rawValue])

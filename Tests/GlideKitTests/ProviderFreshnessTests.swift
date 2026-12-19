@@ -52,4 +52,35 @@ final class ProviderFreshnessTests:XCTestCase {
         try link.observe("queued",captured:.now)
         XCTAssertThrowsError(try link.requireDelivered(fresh))
     }
+
+    @MainActor func testChangedFrameCancelsWorkAndRejectsLateSuccess() async throws {
+        let link = try Link(instruction:"read") {_ in}
+        defer {link.stop()}
+        let frame = try await link.deliver("old",captured:.now).0
+        do {
+            _ = try await link.infer(on:frame) {
+                try link.observe("changed",captured:.now)
+                XCTAssertTrue(Task.isCancelled)
+                return "obsolete"
+            }
+            XCTFail("Accepted obsolete success")
+        } catch Link.Channel.Failure.changedFrame {}
+        let fresh = try await link.deliver("fresh",captured:.now).0
+        let answer = try await link.infer(on:fresh) { "ready" }
+        XCTAssertEqual(answer,"ready")
+    }
+
+    @MainActor func testSteeringCancelsProposalWithoutRetryingOldInstruction() async throws {
+        let link = try Link(instruction:"read") {_ in}
+        defer {link.stop()}
+        let frame = try await link.deliver("before",captured:.now).0
+        do {
+            _ = try await link.infer(on:frame) {
+                try link.steer("different instruction")
+                XCTAssertTrue(Task.isCancelled)
+                return "obsolete"
+            }
+            XCTFail("Accepted superseded instruction")
+        } catch is CancellationError {}
+    }
 }
