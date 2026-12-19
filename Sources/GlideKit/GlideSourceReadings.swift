@@ -50,4 +50,53 @@ public struct GlideSourceReadings:Sendable {
         }
         return Selection(unchanged:selected,unresolved:unresolved)
     }
+
+    public enum ConclusionError:Error {case missing(String), unstable}
+
+    /// For pure, read-only conclusions. The provider may be called again if
+    /// evidence changes while it is working. Never perform input in either
+    /// callback. The host still owns source identity and final admission.
+    public func conclude<Value:Sendable>(
+        labels:[String:String], refresh:Refresh?, retries:UInt = 1,
+        select:(_ source:String,_ lines:[String:String]) async throws -> String?,
+        summarize:([String:String]) async throws -> Value
+    ) async throws -> Value {
+        guard !facts.isEmpty, labels.keys == facts.keys else {throw Failure.changedScope}
+        var remaining = retries
+        func sample() async throws -> GlideSourceReadings {
+            try Task.checkCancellation()
+            let latest = try await refresh?() ?? facts
+            try Task.checkCancellation()
+            guard latest.keys == facts.keys else {throw Failure.changedScope}
+            return GlideSourceReadings(latest)
+        }
+        var current = try await sample()
+        let first = current.facts
+        var selected = try await resolve(labels,refresh:{first}).unchanged
+        while true {
+            let snapshot = current
+            var recovered = false
+            for name in sources where selected[name] == nil {
+                let rows = Dictionary(uniqueKeysWithValues:snapshot.entries(for:name))
+                let choice = try await select(name,rows)
+                try Task.checkCancellation()
+                guard let choice, rows.values.contains(choice) else {throw ConclusionError.missing(name)}
+                selected[name] = choice
+                recovered = true
+            }
+            if recovered && refresh != nil {current = try await sample()}
+            if current.facts == snapshot.facts {
+                let result = try await summarize(selected)
+                try Task.checkCancellation()
+                guard refresh != nil else {return result}
+                current = try await sample()
+                if current.facts == snapshot.facts {return result}
+            }
+            guard remaining > 0 else {throw ConclusionError.unstable}
+            remaining -= 1
+            for name in sources where current.facts[name] != snapshot.facts[name] {
+                selected[name] = nil
+            }
+        }
+    }
 }

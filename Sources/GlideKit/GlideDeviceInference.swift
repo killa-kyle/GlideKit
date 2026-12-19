@@ -364,17 +364,16 @@ public enum GlideDeviceInference {
                     for (index,name) in evidence.sources.enumerated() {
                         labels[name] = try last.value(String.self,forProperty:"fact"+String(index))
                     }
-                    let selection = try await evidence.resolve(labels,refresh:refreshReadings)
-                    var selectedFacts = selection.unchanged
-                    for name in selection.unresolved.keys.sorted() {
-                        guard let lines = selection.unresolved[name],
-                              let fact = try await recoverReading(goal:goal,source:name,lines:lines) else {
-                            return Proposal(GlideDecision(operation:.blocked,message:"I couldn’t verify the reading from "+name+"."),aim,nil,turn:turn)
-                        }
-                        selectedFacts[name] = fact
+                    do {
+                        let decision = try await evidence.conclude(labels:labels,refresh:refreshReadings,
+                            select:{ try await recoverReading(goal:goal,source:$0,lines:$1) },
+                            summarize:{ try await summarize(goal:goal,readings:$0) })
+                        return Proposal(decision,aim,nil,turn:turn)
+                    } catch GlideSourceReadings.ConclusionError.missing(let name) {
+                        return Proposal(GlideDecision(operation:.blocked,message:"I couldn’t verify the reading from "+name+"."),aim,nil,turn:turn)
+                    } catch GlideSourceReadings.ConclusionError.unstable {
+                        return Proposal(GlideDecision(operation:.blocked,message:"The readings kept changing. I couldn’t verify an answer."),aim,nil,turn:turn)
                     }
-                    let decision = try await summarize(goal:goal,readings:selectedFacts)
-                    return Proposal(decision,aim,nil,turn:turn)
                 }
             }
             guard !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {throw Failure.invalid}

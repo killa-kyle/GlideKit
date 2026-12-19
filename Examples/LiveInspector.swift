@@ -149,6 +149,8 @@ import GlideKit
                 guard let name = apps[id]?.localizedName else {throw Failure.staleApp}
                 return name
             }
+            guard Set(names).count == ids.count else {throw Failure.ambiguousApp}
+            let instances = apps
             var planner = GlideEngineSession(goal:goal)
             var bound:String?
             var reads = Set<String>()
@@ -166,8 +168,26 @@ import GlideKit
                 let complete = verified.count == ids.count
                 let turn = try planner.submit(observation:facts+(!requireAll || complete ? "" : "\nRequired evidence still missing. Inspect another requested app from the unread list."))
                 if complete {
-                    let decision = try await GlideDeviceInference.summarize(goal:goal,readings:verified)
-                    guard session.deliveredFrame == source else {planner = GlideEngineSession(goal:goal);continue}
+                    let versions = GlideSourceReadings(verified)
+                    let labels = Dictionary(uniqueKeysWithValues:versions.sources.map {
+                        ($0,versions.entries(for:$0).first?.id ?? "")
+                    })
+                    let decision = try await versions.conclude(labels:labels,refresh:{
+                        var current = [String:String]()
+                        for (index,id) in ids.enumerated() {
+                            guard let app = instances[id], !app.isTerminated, app.bundleIdentifier == id,
+                                  let url = app.bundleURL,
+                                  let data = try? Data(contentsOf:url.appendingPathComponent("Contents/Info.plist")),
+                                  let info = try PropertyListSerialization.propertyList(from:data,format:nil) as? [String:Any],
+                                  let version = info["CFBundleShortVersionString"] as? String,
+                                  !version.contains(where: { $0.isNewline }) else {throw Failure.staleApp}
+                            current[names[index]] = version
+                        }
+                        return current
+                    },select:{ _,rows in rows.count == 1 ? rows.values.first : nil },
+                      summarize:{try await GlideDeviceInference.summarize(goal:goal,readings:$0)})
+                    do {try session.requireDelivered(source)}
+                    catch Session.Channel.Failure.changedFrame {planner = GlideEngineSession(goal:goal);continue}
                     let reply = decision.message
                     try planner.admit(decision,for:turn)
                     try planner.report(reply,for:turn)
@@ -177,7 +197,8 @@ import GlideKit
                 let result = try await GlideDeviceInference.propose(turn,goal:goal,boundApp:bound,
                     readOnly:true,allowsDone:bound != nil && !requireAll,unreadSources:remaining)
                 let decision = result.decision
-                if session.deliveredFrame != source {
+                do {try session.requireDelivered(source)}
+                catch Session.Channel.Failure.changedFrame {
                     // No command ran. Carry only independently verified versions.
                     planner = GlideEngineSession(goal:goal)
                     continue
