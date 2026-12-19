@@ -2,6 +2,32 @@
 
 A Swift library for connecting a planner to a desktop driver on macOS 15 or later. Requires Swift 6.0 or later. The library uses Apple system frameworks and has no external package dependencies.
 
+## Find the code
+
+`import GlideKit` exposes one library. The directories below group the code by responsibility.
+The host starts the process and owns permissions, credentials and the native driver.
+Start with [RemoteReads](Examples/RemoteReads.swift) for a working provider loop
+or [LiveInspector](Examples/LiveInspector.swift) for native observations.
+
+| Directory | What to look for |
+| --- | --- |
+| [Session](Sources/GlideKit/Session) | [GlideEngineSession](Sources/GlideKit/Session/GlideEngine.swift) tracks the goal, turns and receipts. GlideAgentSession connects a host to the loop. |
+| [Desktop](Sources/GlideKit/Desktop) | macOS Accessibility, window capture and caret-aware pixel comparison |
+| [Observation](Sources/GlideKit/Observation) | Window discovery, frames, scene identity and fresh evidence for decisions |
+| [Inspection](Sources/GlideKit/Inspection) | Selecting sources and running independent reads while a model streams |
+| [Inference](Sources/GlideKit/Inference) | [GlideDuplexEngine](Sources/GlideKit/Inference/GlideDuplexEngine.swift), generation binding, feedback and superseded decisions |
+| [Providers](Sources/GlideKit/Providers) | Provider adapters for Chat Completions, Realtime, Responses, video and on-device inference |
+| [Execution](Sources/GlideKit/Execution) | [GlideExecutionRuntime](Sources/GlideKit/Execution/GlideExecutionRuntime.swift) schedules input, tracks batches and returns individual outcomes |
+| [Tools](Sources/GlideKit/Tools) | [GlideServer](Sources/GlideKit/Tools/GlideServer.swift) exposes MCP tools. Function streams dispatch complete tool calls. |
+| [Voice](Sources/GlideKit/Voice) | Microphone capture, speech recognition, wake phrases and interruption |
+| [Support](Sources/GlideKit/Support) | Debug logging, progress and wake signals |
+
+For a remote turn, follow evidence from Observation through Inference to a
+provider. A response becomes a proposed command. The host checks its target
+and permissions before Execution delivers it. Receipts and new observations
+inform the next turn. For MCP, the external host supplies the decisions and
+calls GlideServer instead. [Tests](Tests/GlideKitTests) follow the same group names.
+
 ## Install
 
 In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.11.0.
@@ -147,7 +173,7 @@ After input, call `invalidate(after:)` and `requireCapture(after:window:)` with 
 
 Create a `GlideDecisionChannel(id: turn.id)` for each pending engine turn. Feed it a decoded `GlideDecisionChannel.Batch` from your provider adapter, or use `receive(.begin)`, `receive(.delta, append: fragment)` and `receive(.ready, command: decision)` for ordered local callbacks. Send `.cancelled` while receiving on interruption. Only ready returns a proposal. Authenticate and validate the provider's final message before emitting ready. Each channel tracks progress bytes without retaining partial text.
 
-A batch is atomic. A stale ID, skipped number or event after cancellation rejects the batch. The channel accepts one decision per turn, which can contain multiple actions. The host still calls `GlideEngineSession.admit(_:for:)`, checks permissions and the current scene, executes, and reports the outcome. See [the implementation](Sources/GlideKit/GlideDecisionChannel.swift) for the Codable envelope.
+A batch is atomic. A stale ID, skipped number or event after cancellation rejects the batch. The channel accepts one decision per turn, which can contain multiple actions. The host still calls `GlideEngineSession.admit(_:for:)`, checks permissions and the current scene, executes, and reports the outcome. See [the implementation](Sources/GlideKit/Inference/GlideDecisionChannel.swift) for the Codable envelope.
 
 ### Acting on observations
 
