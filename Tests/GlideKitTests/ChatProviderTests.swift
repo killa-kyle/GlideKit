@@ -18,6 +18,15 @@ final class ChatProviderTests:XCTestCase {
         XCTAssertThrowsError(try parser.consume("data: [DONE]"))
     }
 
+    func testSelectingRequiresASeparateReadExchange() throws {
+        let line = #"data: {"choices":[{"index":0,"delta":{"content":"{\"sources\":[\"A\",\"B\"]}"},"finish_reason":"stop"}]}"#
+        var regular = GlideChatProvider.Parser()
+        XCTAssertThrowsError(try regular.consume(line))
+        var reads = GlideChatProvider.Parser()
+        guard case .command = try reads.consume(line,selecting:true) else {return XCTFail()}
+        XCTAssertEqual(try JSONDecoder().decode([String:[String]].self,from:Data(reads.text.utf8))["sources"],["A","B"])
+    }
+
     func testInvalidCompletionIsNeverPublished() {
         for line in [
             #"{"choices":[{"index":0,"delta":{},"finish_reason":"error"}],"error":{"type":"upstream"}}"#,

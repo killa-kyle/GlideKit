@@ -20,7 +20,7 @@ import Foundation
         var call:String?
     }
     private let socket:GlideDuplexSocket
-    private var selection:ReadSelection?
+    private var selection:GlideReadSelection?
     private var pendingCall:String?
     private var initialized = false
     private var ready = false
@@ -81,7 +81,7 @@ import Foundation
             }
             let sources = item["sources"] as? [String] ?? []
             if sources.count > 1 {
-                selection = ReadSelection(allowed:Set(sources))
+                selection = GlideReadSelection(allowed:Set(sources))
                 let names:[String:Any] = ["type":"array","items":["type":"string","enum":sources] as [String:Any]]
                 let schema:[String:Any] = ["type":"object","properties":["sources":names],
                     "required":["sources"],"additionalProperties":false]
@@ -92,7 +92,7 @@ import Foundation
             }
         } else {
             guard decision == current?.decision else {throw Failure.invalid}
-            if let selection {self.selection = ReadSelection(allowed:selection.allowed)}
+            if let selection {self.selection = GlideReadSelection(allowed:selection.allowed)}
             content.insert(["type":"input_text","text":"Updated observation. Discard the superseded proposal. Recompute using the latest evidence."],at:0)
         }
         current = Revision(decision:decision,evidence:evidence)
@@ -199,43 +199,5 @@ import Foundation
         record["evidence"] = revision.evidence
         record["generation"] = revision.generation.uuidString
         return try JSONSerialization.data(withJSONObject:record)
-    }
-
-    /// Only a complete string in the top-level sources array can start
-    /// a local read. The final tool arguments must confirm the same order.
-    struct ReadSelection {
-        let allowed:Set<String>
-        private(set) var names = [String]()
-        private var prefix = ""
-        init(allowed:Set<String>) {self.allowed = allowed}
-
-        mutating func append(_ fragment:String) throws -> [String] {
-            let count = names.count
-            for c in fragment {
-                if c == "," || c == "]", let decoded = try? decode(prefix + "]}") {
-                    try accept(decoded)
-                }
-                prefix.append(c)
-            }
-            return Array(names.dropFirst(count))
-        }
-
-        mutating func finish(_ arguments:String) throws -> [String] {
-            let count = names.count
-            try accept(decode(arguments))
-            return Array(names.dropFirst(count))
-        }
-
-        private func decode(_ json:String) throws -> [String] {
-            let value = try JSONDecoder().decode([String:[String]].self,from:Data(json.utf8))
-            guard value.count == 1, let sources = value["sources"] else {throw Failure.invalid}
-            return sources
-        }
-
-        private mutating func accept(_ sources:[String]) throws {
-            guard !sources.isEmpty, sources.starts(with:names), Set(sources).count == sources.count,
-                  allowed.isSuperset(of:sources) else {throw Failure.invalid}
-            names = sources
-        }
     }
 }

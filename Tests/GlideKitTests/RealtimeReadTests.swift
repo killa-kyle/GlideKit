@@ -3,7 +3,7 @@ import XCTest
 
 final class RealtimeReadTests:XCTestCase {
     func testDispatchAndSeal() throws {
-        var stream = GlideRealtimeProvider.ReadSelection(allowed:["A, B","C"])
+        var stream = GlideReadSelection(allowed:["A, B","C"])
         XCTAssertEqual(try stream.append(#"{"sources":["A,"#),[])
         XCTAssertEqual(try stream.append(#" B","#),["A, B"])
         XCTAssertEqual(try stream.append(#""C"]}"#),["C"])
@@ -13,7 +13,7 @@ final class RealtimeReadTests:XCTestCase {
 
     func testUnauthorizedAndDuplicate() {
         for args in [#"{"sources":["B"]}"#,#"{"sources":["A","A"]}"#,#"{"sources":[]}"#] {
-            var stream = GlideRealtimeProvider.ReadSelection(allowed:["A"])
+            var stream = GlideReadSelection(allowed:["A"])
             XCTAssertThrowsError(try stream.finish(args))
         }
     }

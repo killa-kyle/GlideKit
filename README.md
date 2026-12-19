@@ -1268,10 +1268,11 @@ during generation sends fresh evidence and cancels the superseded response
 on the same connection. This is response replacement, not in-place
 steering of an active generation.
 For independent read-only tasks, supply at least two authorized names
-to Realtime's `exchange(body:sources:inspect:)`. This opts the exchange
+to `exchange(body:sources:inspect:)` with Realtime or streaming Chat
+Completions (requires JSON object output). This opts the exchange
 into inspection. Each complete name in the streamed tool call starts
 an independent local read. The engine returns the ordered selection
-after the tool call seals and every requested read completes. The host
+after the selection is final and every requested read completes. The host
 must revalidate the windows and send the observations in the next
 exchange. Partial arguments never authorize desktop input.
 
@@ -1383,3 +1384,14 @@ and independent outcome checks still apply.
 Silent-input behavior, command accuracy and throughput need a live GPU
 trial. The upstream video session has a five-minute limit. Glide does
 not reconnect and replay input.
+
+
+### Independent remote read host
+
+`Examples/RemoteReads.swift` links against the standalone library.
+It accepts running bundle identifiers, reports each read as it starts,
+and validates the returned versions against the same local app instances.
+Supply `GLIDE_URL`, `GLIDE_MODEL` and, if required, `GLIDE_KEY` in the
+environment. Use a Chat Completions HTTPS endpoint or a Realtime WSS URL
+with the model query included. Only use a trusted endpoint. The host
+sends app names and versions with the request and captures no screenshots.

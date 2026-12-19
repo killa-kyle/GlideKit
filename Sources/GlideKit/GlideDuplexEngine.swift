@@ -208,7 +208,7 @@ import ImageIO
         } else {
             legacyOutput = true
         }
-        if type == "seal_reads", realtime != nil {
+        if type == "seal_reads", realtime != nil || chat != nil {
             struct Seal:Decodable {let sources:[String]}
             try reads.seal(JSONDecoder().decode(Seal.self,from:bytes).sources)
             finishSealedReads()
@@ -239,8 +239,8 @@ import ImageIO
                     var message = current.message("reading")
                     message["source"] = source
                     message["receipt"] = try self.reads.complete(source).uuidString
-                    // Realtime reads stay local until the host validates the full set.
-                    if self.realtime != nil {self.finishSealedReads(); return}
+                    // Embedded reads stay local until the host validates the full set.
+                    if self.realtime != nil || self.chat != nil {self.finishSealedReads(); return}
                     message["content"] = input.content
                     self.publishJSON(try JSONSerialization.data(withJSONObject:message))
                 } catch {
