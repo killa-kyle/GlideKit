@@ -816,3 +816,28 @@ extension EngineStreamTests {
         XCTAssertTrue(finished)
     }
 }
+
+extension EngineStreamTests {
+    @MainActor func testDependencyChangeAfterReceiptWithholdsDispatchAndRetiresTail() async throws {
+        enum Changed:Error {case source}
+        let batch = GlideCommandBatch(count:3)
+        var dispatched = [Int]()
+        do {
+            try await batch.perform([0,1,2],validate:{ index in
+                if index == 1 {
+                    XCTAssertEqual(batch.results().map(\.status),[.succeeded])
+                    throw Changed.source
+                }
+            },dispatch:{ command,attempt in
+                dispatched.append(command)
+                attempt.beginDispatch()
+                attempt.markIssued()
+            })
+            XCTFail("The dependency check must interrupt the batch")
+        } catch Changed.source {}
+        XCTAssertEqual(dispatched,[0])
+        XCTAssertEqual(batch.results().map(\.status),[.succeeded,.failed,.skipped])
+        XCTAssertEqual(batch.results().map(\.inputIssued),[true,false,false])
+        XCTAssertEqual(GlideCommandBatch.recoveryPrefix(batch.results(),orderedIDs:batch.ids),1)
+    }
+}

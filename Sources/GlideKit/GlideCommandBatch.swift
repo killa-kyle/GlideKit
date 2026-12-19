@@ -67,7 +67,11 @@ import Foundation
 
     /// Execute arbitrary host primitives in order, with no implicit actions or
     /// inter-command delays. Settling is separate from successful delivery.
+    /// Validate dependencies after the preceding receipt and before handing
+    /// each command to the host. A thrown error records definite non-delivery
+    /// for this attempt and skips the remaining commands.
     public func perform<Command>(_ commands:[Command],ticket:GlideInterruption.Ticket? = nil,
+                                 validate:(Int) throws -> Void = {_ in},
                                  dispatch:(Command,Attempt) async throws -> Void,
                                  settle:(Int,Command) async throws -> Void = {_,_ in}) async throws {
         guard commands.count == ids.count, terminal.isEmpty else {throw Failure.outOfOrder}
@@ -83,7 +87,11 @@ import Foundation
                 try finish(id,status:status,issued:attempt.issued,start:attempt.started ?? entered,
                            elapsed:attempt.started?.duration(to:.now) ?? .zero)
             }
-            do {try await dispatch(command,attempt)}
+            do {
+                try validate(index)
+                try ticket?.check()
+                try await dispatch(command,attempt)
+            }
             catch {
                 let cancelled = error is CancellationError || Task.isCancelled
                 try record(cancelled ? .interrupted : .failed)

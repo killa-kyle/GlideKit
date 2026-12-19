@@ -430,6 +430,12 @@ If a failing command already posted input, the stream closes. For this
 distinction to hold, mark each attempt issued at the first native post,
 even when a later part of the command can still throw.
 
+When a command depends on a changing source, supply a synchronous
+`validate` closure to `GlideCommandBatch.perform`. It receives the next
+zero-based command index after the previous receipt and settling. Throw
+before dispatch to withhold that command and skip the tail. Keep target
+checks close to the native post, especially if dispatch suspends.
+
 Hosts that manage turns directly can use
 `GlideEngineSession.reportPartialDelivery(for:orderedIDs:reason:)` after
 recording the terminal receipts. Pass all IDs in original action order.
