@@ -129,6 +129,15 @@ public actor GlideContinuousLoop {
         return connectionID
     }
 
+    /// For instrumentation after publishing a committed tool call. Never
+    /// wait here before submitting the command or forwarding a receipt.
+    public func validatedTail() async -> UUID? {
+        let original = connectionID
+        await draining?.value
+        guard original == connectionID else {return nil}
+        return idleConnection
+    }
+
     /// Keep the authenticated transport but detach the superseded response.
     /// The next exchange must supply the complete revised goal, evidence of
     /// partial delivery and relevant history in its full request body.
@@ -235,10 +244,11 @@ public actor GlideContinuousLoop {
                          progressTimeout:ProgressTimeout? = nil,
                          sent:(@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil,
                          steeringObserver:GlideResponseSteering.Observer? = nil,
+                         output:GlideResponseSteering.Output? = nil,
                          progress:(String) async throws -> Void) async throws -> GlideFunctionStream.Call {
         guard case .call(let call) = try await receive(session:session,request:request,body:tool.body(body),
             incrementalInput:incrementalInput,timeout:timeout,progressTimeout:progressTimeout,
-            sent:sent,steeringObserver:steeringObserver,functions:nil,onCall:nil,tool:tool,progress:progress) else {throw Failure.invalidEvent}
+            sent:sent,steeringObserver:steeringObserver,output:output,functions:nil,onCall:nil,tool:tool,progress:progress) else {throw Failure.invalidEvent}
         return call
     }
 

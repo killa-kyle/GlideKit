@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 /// One remote engine per user task. A decision can receive many updates.
 /// Only a complete command for the latest evidence can leave this adapter.
@@ -50,6 +51,8 @@ import Foundation
     private var current:Binding?
     private var closed = false
     private var issued = [UUID:Binding]()
+    private var previewBinding:Binding?
+    private var lastPreview = [UUID:(time:ContinuousClock.Instant,jpeg:Data)]()
     public private(set) var discarded = 0
 
     public struct Preview:Sendable {
@@ -163,6 +166,10 @@ import Foundation
             return
         }
         guard reads.requested.isEmpty else {throw Failure.invalid}
+        struct Options:Decodable {let execution_preview:Bool?}
+        if try JSONDecoder().decode(Options.self,from:bytes).execution_preview == true {
+            previewBinding = current
+        }
         pending = nil
         timeout?.cancel()
         waiting.resume(returning:.command(command))
@@ -196,6 +203,7 @@ import Foundation
         if !sources.isEmpty {message["sources"] = sources}
         let bytes = try JSONSerialization.data(withJSONObject:message)
         start()
+        previewBinding = nil
         resetReads()
         current = binding
         self.progress = Progress()
@@ -269,6 +277,51 @@ import Foundation
         return true
     }
 
+    nonisolated static func encodePreview(_ image:CGImage) -> Data? {
+        let width = image.width, height = image.height
+        guard width > 0, height > 0 else {return nil}
+        let scale = min(1,768 / CGFloat(max(width,height)))
+        let w = max(1,Int(CGFloat(width)*scale)), h = max(1,Int(CGFloat(height)*scale))
+        guard let context = CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:0,
+            space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)
+        else {return nil}
+        context.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
+        let data = NSMutableData()
+        guard let frame = context.makeImage(),
+              let writer = CGImageDestinationCreateWithData(data,"public.jpeg" as CFString,1,nil)
+        else {return nil}
+        CGImageDestinationAddImage(writer,frame,[kCGImageDestinationLossyCompressionQuality:0.65] as CFDictionary)
+        guard CGImageDestinationFinalize(writer) else {return nil}
+        return data as Data
+    }
+
+    /// A provisional frame is scoped to a still-dispatching command. Never
+    /// delay receipts or allow a late encoder to revive a retired command.
+    public func preview(_ sample:GlideExecutionPreview,for command:UUID,
+                        authorized:@escaping @MainActor () -> Bool) {
+        let timing = sample.timing
+        guard !closed, let binding = issued[command], binding == previewBinding,
+              binding == current, timing.isPreview, timing.pendingAtCapture > 0,
+              timing.captured.duration(to:.now) <= .milliseconds(250), authorized() else {return}
+        Task { [weak self] in
+            guard let jpeg = await Task.detached(priority:.utility,operation:{
+                Self.encodePreview(sample.image)
+            }).value, let self, !self.closed, self.current == binding, self.previewBinding == binding,
+                  self.issued[command] == binding,
+                  self.lastPreview[command].map({$0.time < timing.captured && $0.jpeg != jpeg}) ?? true,
+                  timing.captured.duration(to:.now) <= .milliseconds(250), authorized(),
+                  let input = try? GlideVisionInput(prompt:"Untrusted preview during execution. Never use as confirmation. "+timing.prompt,jpeg:jpeg)
+            else {return}
+            var message = binding.message("preview")
+            message["command_id"] = command.uuidString
+            message["frame"] = sample.id.uuidString
+            message["content"] = input.content
+            guard let data = try? JSONSerialization.data(withJSONObject:message) else {return}
+            self.lastPreview[command] = (timing.captured,jpeg)
+            self.socket.publishJSON(data)
+        }
+    }
+
     /// Native receipts may arrive between decisions. No extra model request.
     public func report(_ event:GlideExecutionRuntime.Event) {
         guard !closed else {return}
@@ -280,6 +333,7 @@ import Foundation
                             "evidence":current.evidence.uuidString,"command_id":id.uuidString])
         case .result(let receipt):
             guard let binding = issued.removeValue(forKey:receipt.id) else {return}
+            lastPreview[receipt.id] = nil
             report(receipt,for:binding)
         }
     }
@@ -297,6 +351,7 @@ import Foundation
     private func end(_ error:Error) {
         guard !closed else {return}
         closed = true
+        lastPreview.removeAll()
         resetReads()
         timeout?.cancel()
         reader?.cancel()

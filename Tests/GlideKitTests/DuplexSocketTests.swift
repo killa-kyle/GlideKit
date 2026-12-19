@@ -1,3 +1,4 @@
+import ImageIO
 import XCTest
 @testable import GlideKit
 
@@ -81,5 +82,18 @@ extension DuplexSocketTests {
         XCTAssertThrowsError(try reads.resolve([first,UUID()]))
         XCTAssertEqual(try reads.resolve([first,second]),["First","Second"])
         XCTAssertEqual(try reads.resolve([second,first]),["Second","First"])
+    }
+}
+
+extension DuplexSocketTests {
+    func testExecutionPreviewScalesAndPreservesAspectRatio() throws {
+        let context = try XCTUnwrap(CGContext(data:nil,width:1536,height:864,bitsPerComponent:8,
+            bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue))
+        let jpeg = try XCTUnwrap(GlideDuplexEngine.encodePreview(try XCTUnwrap(context.makeImage())))
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(jpeg as CFData,nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source,0,nil))
+        XCTAssertEqual(image.width,768)
+        XCTAssertEqual(image.height,432)
+        XCTAssertNoThrow(try GlideVisionInput(prompt:"preview",jpeg:jpeg))
     }
 }

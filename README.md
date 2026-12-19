@@ -1182,3 +1182,23 @@ evidence even if consumer scheduling delayed their arrival.
 The callback runs synchronously on the socket reader. Enqueue work and
 return immediately. This is a provisional channel, never an input permit.
 The ordinary progress callback remains available for UI consumers.
+
+### Execution frames on the duplex socket
+
+An engine can request provisional frames by adding the top-level boolean
+`execution_preview: true` beside the command object. The host independently
+decides whether its current screen-sharing grant permits this. Forward an
+approved channel preview with `preview(_:for:authorized:)` and revalidate
+the live window, revision and grant in the authorization closure.
+
+A **preview** message carries the decision, evidence, command_id, a frame
+UUID and content including a JPEG with a maximum edge of 768 pixels.
+Decode it as untrusted work in progress. Only a new verified observation
+can establish the outcome. Previews can be absent, arrive between native
+receipts or be discarded when stale. The command must still be pending
+when encoding finishes. A receipt never waits for an encoder.
+
+For Responses providers using `decision(using:...)`, a completed tool item
+can be delivered immediately. Argument fragments are provisional. After
+publishing the command, instrumentation can await `validatedTail()` to check
+connection reuse. Dispatch must never depend on the tail arriving.
