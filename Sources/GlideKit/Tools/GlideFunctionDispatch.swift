@@ -41,7 +41,7 @@ extension GlideFunctionStream {
                 var accepted = [Call]()
                 for try await data in events {
                     try Task.checkCancellation()
-                    if commandLines || lineFormat == .chatCompletions {
+                    if commandLines || lineFormat != .responses {
                         let calls = try lines.receive(data)
                         let now = ContinuousClock.now
                         for call in calls {writer.yield(Submission(call:call,received:now))}

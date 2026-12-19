@@ -1492,6 +1492,22 @@ later instruction could revise an earlier operation. A malformed tail
 stops the stream and cannot roll back earlier writes. Chat timing ends
 at the stop chunk. Usage sent only in a later trailer is unavailable.
 
+### Streaming a structured Responses message
+
+With `lineFormat: .responseCommandArray`, ask the provider for a single
+assistant message containing a JSON object like this one.
+
+```json
+{"commands":[{"sequence":1,"name":"inspect","arguments":{"window":1}}]}
+```
+
+Each complete object commits as soon as its closing brace arrives. The
+dispatcher checks sequence and allowed names. The host must validate
+arguments and live targets before acting. Only use independent commands.
+The terminal message must match the deltas and cannot replay them.
+Earlier operations cannot be undone if the response ends incorrectly.
+Providers can deliver all deltas together, so measure actual overlap.
+
 ### Pipelining independent MCP actions
 
 Hosts that stream complete calls can send the next independent

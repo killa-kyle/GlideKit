@@ -6,8 +6,8 @@ final class CommandLinesTests:XCTestCase {
     func event(_ type:String,_ fields:Object)->Data {
         try! JSONSerialization.data(withJSONObject:fields.merging(["type":"response."+type]) {_,new in new})
     }
-    func begin() throws -> GlideCommandLines {
-        var stream = GlideCommandLines(allowing:["edit"])
+    func begin(_ format:GlideCommandLines.Format = .responses) throws -> GlideCommandLines {
+        var stream = GlideCommandLines(allowing:["edit"],format:format)
         _ = try stream.receive(event("created",["response":["id":"turn"]]))
         _ = try stream.receive(event("output_item.added",["item":["role":"assistant","id":"m","type":"message"]]))
         return stream
@@ -83,5 +83,33 @@ extension CommandLinesTests {
             XCTAssertThrowsError(try stream.receive(invalid))
             XCTAssertThrowsError(try stream.receive(chat(second,reason:"stop")))
         }
+    }
+}
+
+extension CommandLinesTests {
+    func testStructuredTextCommitsAtObjectBoundary() throws {
+        var stream = try begin(.responseCommandArray)
+        let prefix = #"{"commands":["#
+        let fragment = prefix + first.dropLast()
+        for c in fragment {XCTAssertTrue(try stream.receive(delta(String(c))).isEmpty)}
+        XCTAssertEqual(try stream.receive(delta("}")).map(\.id),["1"])
+        XCTAssertEqual(try stream.receive(delta("," + second + "]}")).map(\.id),["2"])
+        XCTAssertFalse(stream.completed)
+        XCTAssertTrue(try stream.receive(end(prefix + first + "," + second + "]}")).isEmpty)
+        XCTAssertTrue(stream.completed)
+    }
+
+    func testStructuredTextRejectsInvalidSequenceOrReplay() throws {
+        let prefix = #"{"commands":["#
+        for malformed in [prefix+second, prefix+first+","+first, prefix+first+"]}", prefix+first] {
+            var stream = try begin(.responseCommandArray)
+            XCTAssertThrowsError(try {
+                _ = try stream.receive(delta(malformed))
+                _ = try stream.receive(end(malformed + " "))
+            }())
+        }
+        var stream = try begin(.responseCommandArray)
+        _ = try stream.receive(delta(prefix + first))
+        XCTAssertThrowsError(try stream.receive(end(prefix + first)))
     }
 }

@@ -3,7 +3,7 @@ import Foundation
 /// Opt-in for a single Responses tool with {"commands":[{...}, ...]}.
 /// Each object is an irrevocable independent operation. Delimiters inside
 /// strings and nested containers never close an outer command.
-struct GlideCommandArray {
+struct GlideCommandArray:Sendable {
     typealias Call = GlideFunctionStream.Call
     let name:String
     private var item:String?
@@ -56,6 +56,14 @@ struct GlideCommandArray {
         }
         return []
     }
+
+    // Structured assistant text uses the same object boundaries as a
+    // function argument array. Its envelope is validated by GlideCommandLines.
+    mutating func objects(_ fragment:Data) throws -> [Data] {
+        callID = "text"
+        return try append(fragment).map(\.arguments)
+    }
+    var complete:Bool {phase == .end && count > 0}
 
     private mutating func append(_ fragment:Data) throws -> [Call] {
         let invalid = GlideFunctionStream.Failure.invalidEvent

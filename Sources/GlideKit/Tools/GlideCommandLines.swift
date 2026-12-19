@@ -11,13 +11,14 @@ public struct GlideCommandLines:Sendable {
     Replace the example name and arguments with the requested operation.
     Escape newlines inside strings. No markdown, commentary or final summary.
     """
-    public enum Format:Sendable {case responses, chatCompletions}
+    public enum Format:Sendable {case responses, chatCompletions, responseCommandArray}
     private let format:Format
     private let allowed:Set<String>
     private var responseID:String?
     private var itemID:String?
     private var commentary = Set<String>()
     private var text = Data()
+    private var array = GlideCommandArray("command")
     private var offset = 0
     private var count = 0
     private var sealed = false
@@ -83,7 +84,9 @@ public struct GlideCommandLines:Sendable {
                   let parts = item["content"] as? [Object], parts.count == 1,
                   parts[0]["type"] as? String == "output_text", let final = parts[0]["text"] as? String,
                   text.elementsEqual(final.utf8) else {throw invalid}
-            if offset < text.count {result.append(try parse(text.count))}
+            if format == .responseCommandArray {
+                guard array.complete else {throw invalid}
+            } else if offset < text.count {result.append(try parse(text.count))}
             guard count > 0 else {throw invalid}
             usage = GlideResponseUsage(response:body)
             completed = true
@@ -100,6 +103,12 @@ public struct GlideCommandLines:Sendable {
         var result = [GlideFunctionStream.Call]()
         let start = text.count
         text.append(contentsOf:delta.utf8)
+        if format == .responseCommandArray {
+            for object in try array.objects(Data(delta.utf8)) {
+                result.append(try command(object))
+            }
+            return result
+        }
         for end in start..<text.count where text[end] == 10 {
             result.append(try parse(end))
             offset = end+1
@@ -152,7 +161,11 @@ public struct GlideCommandLines:Sendable {
     }
 
     private mutating func parse(_ end:Int) throws -> GlideFunctionStream.Call {
-        guard let obj = try JSONSerialization.jsonObject(with:text[offset..<end]) as? [String:Any],
+        try command(text[offset..<end])
+    }
+
+    private mutating func command(_ bytes:Data) throws -> GlideFunctionStream.Call {
+        guard let obj = try JSONSerialization.jsonObject(with:bytes) as? [String:Any],
               obj.count == 3, let index = obj["sequence"] as? NSNumber,
               CFGetTypeID(index) != CFBooleanGetTypeID(), index.stringValue == String(count+1),
               let name = obj["name"] as? String, allowed.contains(name),
