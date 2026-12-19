@@ -1168,3 +1168,17 @@ An evidence update cancels outstanding reads and invalidates all their
 receipts. A failed read terminates the exchange. Providers that cannot
 process feedback during generation can use the next decision to consume
 the verified evidence. Report that separately from same-response feedback.
+
+### Streaming provisional output across evidence changes
+
+Use the optional output callback of `GlideContinuousLoop.exchange` with
+a steering observer. Supply the host evidence UUID to
+`steer(_:on:evidence:)` for every update. Each fragment carries the local
+response token, evidence ID and a zero-based sequence within the response.
+The initial response has nil evidence. Associate it with the initial
+snapshot. A successor starts its own sequence. Drop fragments for old
+evidence even if consumer scheduling delayed their arrival.
+
+The callback runs synchronously on the socket reader. Enqueue work and
+return immediately. This is a provisional channel, never an input permit.
+The ordinary progress callback remains available for UI consumers.

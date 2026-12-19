@@ -37,6 +37,28 @@ final class ResponseSteeringTests:XCTestCase {
         }
     }
 
+    func testProvisionalOutputKeepsOriginalBindingAcrossSteering() throws {
+        var state = GlideResponseSteering {_ in}
+        XCTAssertNil(state.fragment("early"))
+        _ = try state.admit("response.created",["response":["id":"parent"]])
+        let delayed = try XCTUnwrap(state.fragment("old"))
+        XCTAssertNil(state.fragment(""))
+        XCTAssertEqual(state.fragment("tail")?.sequence,1)
+        let revision = UUID()
+        _ = try state.submit(GlideVisionInput(prompt:"changed"),on:delayed.response,evidence:revision)
+        XCTAssertNil(state.fragment("late"))
+        _ = try state.admit("response.steer.accepted",["steer":["previous_response_id":"parent","id":"accepted"]])
+        _ = try state.admit("response.completed",["response":["id":"parent"]])
+        _ = try state.admit("response.created",["response":["id":"child"]])
+        let current = try XCTUnwrap(state.fragment("new"))
+        XCTAssertNotEqual(current.response,delayed.response)
+        XCTAssertEqual(current.sequence,0)
+        XCTAssertEqual(current.evidence,revision)
+        XCTAssertNil(delayed.evidence)
+        _ = try state.admit("response.completed",["response":["id":"child","status":"completed"]])
+        XCTAssertNil(state.fragment("after"))
+    }
+
     func testMismatchedAndUnsupportedSteeringFailClosed() throws {
         let record = Recorder()
         var state = GlideResponseSteering {record.event($0)}

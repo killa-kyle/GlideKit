@@ -101,11 +101,11 @@ public actor GlideContinuousLoop {
 
     /// Send a correction or a labeled observation while exchange is receiving.
     /// Wait for a successor before submitting another update. Old tokens fail.
-    public func steer(_ input:GlideVisionInput,on response:UUID) async throws {
+    public func steer(_ input:GlideVisionInput,on response:UUID,evidence:UUID? = nil) async throws {
         try Task.checkCancellation()
         guard active, !stopped, let task = socket,
               steering?.inspecting != true || !liveInspections.isEmpty,
-              let message = try steering?.submit(input,on:response) else {
+              let message = try steering?.submit(input,on:response,evidence:evidence) else {
             throw GlideResponseSteering.Failure.stale
         }
         do {try await task.send(.string(message))}
@@ -217,11 +217,12 @@ public actor GlideContinuousLoop {
                          progressTimeout: ProgressTimeout? = nil,
                          sent: (@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil,
                          steeringObserver:GlideResponseSteering.Observer? = nil,
+                         output:GlideResponseSteering.Output? = nil,
                          functions: GlideFunctionStream? = nil,
                          onCall: (@Sendable (GlideFunctionStream.Call) async throws -> Void)? = nil,
                          progress: (String) async throws -> Void) async throws -> Data {
         guard case .response(let data) = try await receive(session:session,request:request,body:body,incrementalInput:incrementalInput,
-                          timeout:timeout,progressTimeout:progressTimeout,sent:sent,steeringObserver:steeringObserver,functions:functions,
+                          timeout:timeout,progressTimeout:progressTimeout,sent:sent,steeringObserver:steeringObserver,output:output,functions:functions,
                           onCall:onCall,tool:nil,progress:progress) else {throw Failure.invalidEvent}
         return data
     }
@@ -282,12 +283,14 @@ public actor GlideContinuousLoop {
                          progressTimeout: ProgressTimeout? = nil,
                          sent: (@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil,
                          steeringObserver:GlideResponseSteering.Observer? = nil,
+                         output:GlideResponseSteering.Output? = nil,
                          functions: GlideFunctionStream? = nil,
                          onCall: (@Sendable (GlideFunctionStream.Call) async throws -> Void)? = nil,
                          inspect:GlideInspectionStream.Inspect? = nil,
                          tool:GlideDecisionTool?,
                          progress: (String) async throws -> Void) async throws -> Delivery {
-        guard steeringObserver == nil || onCall == nil,
+        guard output == nil || steeringObserver != nil,
+              steeringObserver == nil || onCall == nil,
               (functions == nil) == (onCall == nil && inspect == nil),
               inspect == nil || (onCall == nil && tool == nil) else {throw Failure.invalidEvent}
         var reads = [(GlideFunctionStream.Call,Task<GlideInspectionStream.Receipt,Error>)]()
@@ -422,6 +425,7 @@ public actor GlideContinuousLoop {
                             deadline?.receivedText(at:.now)
                             if let revised = deadline?.next, revised < next {arm(timing.id)}
                         }
+                        if let output, let item = steering?.fragment(delta) {output(item)}
                         try await progress(delta)
                     case "response.completed":
                         guard tool == nil else {throw Failure.invalidEvent}

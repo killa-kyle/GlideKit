@@ -6,6 +6,25 @@ public struct GlideResponseSteering:Sendable {
     public enum Event:Sendable {
         case started(UUID), queued(UUID), retired(UUID), completed(UUID)
     }
+    /// Provisional output stamped on the socket reader, before any asynchronous
+    /// progress consumer can confuse a parent with its successor.
+    public struct Fragment:Sendable {
+        public let response:UUID
+        /// Nil identifies the initial observation. Supply a new ID at steer.
+        public let evidence:UUID?
+        public let sequence:Int
+        public let text:String
+    }
+    public typealias Output = @Sendable (Fragment) -> Void
+    private var evidence:UUID?
+    private var sequence = 0
+
+    mutating func fragment(_ text:String) -> Fragment? {
+        guard let token, !pending, !ended, !text.isEmpty else {return nil}
+        defer {sequence += 1}
+        return Fragment(response:token,evidence:evidence,sequence:sequence,text:text)
+    }
+
     public typealias Observer = @Sendable (Event) -> Void
     public enum Failure:String,Error {
         case stale, invalid, unsupported, rejected, requiresTool, missingResponse, overloaded
@@ -54,12 +73,13 @@ public struct GlideResponseSteering:Sendable {
         self.token = nil
     }
 
-    mutating func submit(_ input:GlideVisionInput,on target:UUID) throws -> String {
+    mutating func submit(_ input:GlideVisionInput,on target:UUID,evidence:UUID? = nil) throws -> String {
         guard token == target, let id, (!ended || inspecting), !pending else {throw Failure.stale}
         let event:[String:Any] = ["type":"response.steer","previous_response_id":id,
             "input":[["role":"user","content":input.content]]]
         let data = try JSONSerialization.data(withJSONObject:event)
         if !inspecting {submitted = data}
+        self.evidence = evidence
         pending = true
         return String(decoding:data,as:UTF8.self)
     }
@@ -118,6 +138,7 @@ public struct GlideResponseSteering:Sendable {
             let next = UUID()
             id = remote
             token = next
+            sequence = 0
             submitted = nil
             withheld = nil
             pending = false
