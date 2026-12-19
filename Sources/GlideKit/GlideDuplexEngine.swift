@@ -50,6 +50,9 @@ import ImageIO
         inspect = nil
     }
     private var current:Binding?
+    /// Per-decision, provider-reported continuity. Nil generation means unreported.
+    public private(set) var continuity:GlideGenerationBinding?
+    private var legacyOutput = false
     private var closed = false
     private var issued = [UUID:Binding]()
     private var previewBinding:Binding?
@@ -139,8 +142,27 @@ import ImageIO
 
     private func receive(_ bytes:Data) throws {
         guard let current else {throw Failure.invalid}
-        struct Header:Decodable {let type:String}
-        let type = try JSONDecoder().decode(Header.self,from:bytes).type
+        struct Header:Decodable {
+            let type:String
+            let decision:UUID
+            let evidence:UUID
+            let generation:UUID?
+        }
+        let header = try JSONDecoder().decode(Header.self,from:bytes)
+        let type = header.type
+        guard pending != nil, current.decision == header.decision else {discarded += 1;return}
+        if type == "generation" {
+            guard !legacyOutput, let generation = header.generation, continuity != nil else {throw Failure.invalid}
+            try continuity?.acknowledge(header.evidence,on:generation)
+            return
+        }
+        guard current.evidence == header.evidence else {discarded += 1;return}
+        if let continuity, continuity.generation != nil || header.generation != nil {
+            guard let generation = header.generation else {throw Failure.invalid}
+            try continuity.requireCurrent(header.evidence,on:generation)
+        } else {
+            legacyOutput = true
+        }
         if type == "read" || type == "use_reads" {
             guard try JSONDecoder().decode(Binding.self,from:bytes) == current,
                   let waiting = pending else {discarded += 1;return}
@@ -228,6 +250,8 @@ import ImageIO
         previewBinding = nil
         resetReads()
         current = binding
+        continuity = GlideGenerationBinding(initial:binding.evidence)
+        legacyOutput = false
         self.progress = Progress()
         previewPending = false
         preview = progress
@@ -268,6 +292,7 @@ import ImageIO
         var message = binding.message("update")
         message["content"] = input.content
         let bytes = try JSONSerialization.data(withJSONObject:message)
+        try continuity?.submit(binding.evidence)
         let allowed = reads.allowed, handler = inspect
         resetReads()
         reads.allowed = allowed

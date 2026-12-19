@@ -34,7 +34,7 @@ public struct GlideResponseSteering:Sendable {
     private(set) var waitingForResults = false
     var needsReceiptConfirmation:Bool {inspecting && pending && !waitingForResults}
     private var id:String?
-    private var token:UUID?
+    private(set) var token:UUID?
     private var pending = false
     private var withheld:(id:String,name:String)?
     private var accepted:String?

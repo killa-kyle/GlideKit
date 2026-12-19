@@ -1299,3 +1299,19 @@ that stamp to the output. A successful write alone cannot prove the model
 used the evidence. The Chat Completions adapter uses a continuous local
 writer that replaces the HTTP request. The Responses adapter requires a
 new permit for each successor. Neither establishes uninterrupted decoding.
+
+### Track whether a provider continued inference
+
+For a streaming provider, send a JSON event with `type` set to
+`generation` and UUID fields `decision`, `evidence` and `generation`
+before the first output and whenever a newer revision is incorporated.
+Include the same three IDs on subsequent output. An acknowledgment
+covers every ordered patch through that revision. Reuse the generation
+ID only if inference actually continued. Allocate a fresh ID on restart.
+
+`GlideDuplexEngine.continuity` reports continued and replaced counts
+for the decision. It rejects unacknowledged output, reordered acknowledgments
+and reuse of a retired ID. Once newer evidence is submitted, older output
+cannot execute. Legacy providers may omit generation events and IDs for
+an entire decision. Their continuity is unknown. These are provider
+declarations, so validate their meaning against the provider lifecycle.

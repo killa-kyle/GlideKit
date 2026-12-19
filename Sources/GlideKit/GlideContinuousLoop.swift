@@ -98,6 +98,16 @@ public actor GlideContinuousLoop {
     /// Local stamp of the steer associated with the last admitted response or
     /// independent function item. Nil for initial input. Read before reuse.
     public private(set) var completedEvidence:UUID?
+    public private(set) var completedGeneration:UUID?
+    public typealias GenerationObserver = @Sendable (_ response:UUID,_ evidence:UUID?) -> Void
+    private var generationObserver:GenerationObserver?
+
+    /// Called on the socket reader when a response starts. The evidence ID
+    /// is nil for the initial response. Never infer this from send timing.
+    public func observeGenerations(_ observer:GenerationObserver?) throws {
+        guard !active, !stopped else {throw Failure.busy}
+        generationObserver = observer
+    }
     private var steering:GlideResponseSteering?
     private var steeredRequest:URLRequest?
     private weak var steeredSession:URLSession?
@@ -313,6 +323,7 @@ public actor GlideContinuousLoop {
         guard !active else { throw Failure.busy }
         active = true
         completedEvidence = nil
+        completedGeneration = nil
         defer {
             for job in liveInspections {job.cancel()}
             liveInspections.removeAll()
@@ -400,6 +411,9 @@ public actor GlideContinuousLoop {
                         continue
                     }
                     let admitted = try steering?.admit(type,event)
+                    if type == "response.created", let stamp = steering?.token {
+                        generationObserver?(stamp,steering?.evidence)
+                    }
                     if type == "response.created", let tool, steering != nil {
                         // A successor owns a separate response ID and item sequence.
                         functions = GlideFunctionStream(allowing:[tool.name])
@@ -410,7 +424,9 @@ public actor GlideContinuousLoop {
                             deadline?.receivedText(at:.now)
                             if let revised = deadline?.next, revised < next {arm(timing.id)}
                             if tool != nil, let stream = functions {
+                                let generation = steering?.token
                                 try steering?.finishDecision()
+                                completedGeneration = generation
                                 completedEvidence = steering?.evidence
                                 previous = nil
                                 draining = Task {await self.drain(task,stream:stream,call:call)}
@@ -473,6 +489,7 @@ public actor GlideContinuousLoop {
                             return .inspections(result)
                         }
                         previous = id
+                        completedGeneration = steering?.token
                         completedEvidence = steering?.evidence
                         return .response(data)
                     case "error", "response.failed", "response.incomplete", "response.refusal.done":

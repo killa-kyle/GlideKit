@@ -165,12 +165,17 @@ import Foundation
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 guard status == 200 else {throw Failure.rejected(status)}
                 guard self?.evidence == revision, !Task.isCancelled else {return}
+                // One HTTP response is one generation. An open provider
+                // session must not make a replacement look continuous.
+                let generation = UUID().uuidString
+                self?.publish(try JSONSerialization.data(withJSONObject:[
+                    "type":"generation","decision":id,"evidence":revision,"generation":generation]))
                 self?.phase(.started)
                 var parser = Parser()
                 for try await line in stream.lines {
                     guard let self, self.evidence == revision, !Task.isCancelled else {return}
                     guard let output = try parser.consume(line) else {continue}
-                    var record:[String:Any] = ["decision":id,"evidence":revision]
+                    var record:[String:Any] = ["decision":id,"evidence":revision,"generation":generation]
                     switch output {
                     case .delta(let n,let text):
                         record["type"] = "delta"
