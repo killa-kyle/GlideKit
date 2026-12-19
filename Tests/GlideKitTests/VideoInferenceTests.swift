@@ -4,48 +4,73 @@ import Vision
 
 final class VideoInferenceTests:XCTestCase {
     typealias Video = GlideVideoInference
-    private let a = Video.Unit(decision:UUID().uuidString,evidence:UUID().uuidString,code:"12345678",text:"A",images:[])
-    private let b = Video.Unit(decision:UUID().uuidString,evidence:UUID().uuidString,code:"23456789",text:"B",images:[])
+    private let a = Video.Unit(decision:UUID().uuidString,evidence:UUID().uuidString,receipt:false,text:"Original screen",images:[])
+    private var b:Video.Unit {Video.Unit(decision:a.decision,evidence:second,receipt:false,text:"Updated screen",images:[])}
+    private let second = UUID().uuidString
+    private let x = UUID(), y = UUID(), z = UUID()
 
-    func testChangedFrameInSameResponse() throws {
+    func testUpdateContinuesOneResponseAndDropsLateOutput() throws {
         var out = Video.Output()
-        let first = try out.consume(#"{"seen":"12345678"}"#,response:"r",unit:a)
-        XCTAssertEqual(first.count,1)
+        out.sent(x,evidence:a.evidence)
+        let first = try out.receive(input:x,kind:"text",response:"r",text:#"{"command":"#,active:a)
+        XCTAssertEqual(first.count,2)
         out.invalidate()
-        XCTAssertTrue(try out.consume(#"{"frame":"12345678","command":{}}"#,response:"r",unit:b).isEmpty)
-        XCTAssertTrue(try out.consume(#"{"frame":"23456789","command":"#,response:"r",unit:b).isEmpty)
-        let next = try out.consume("{}}",response:"r",unit:b)
+        XCTAssertTrue(try out.receive(input:x,kind:"text",response:"r",text:#"{"command":"old"}"#,active:b).isEmpty)
+        out.sent(y,evidence:b.evidence)
+        let next = try out.receive(input:y,kind:"text",response:"r",text:"tail}\n{\"command\":",active:b)
         XCTAssertEqual(next.count,2)
-        let parsed = try (first + next).map {try XCTUnwrap(JSONSerialization.jsonObject(with:$0) as? [String:Any])}
+        XCTAssertTrue(try out.receive(input:x,kind:"listen",response:"r",text:nil,active:b).isEmpty)
+        out.sent(z,evidence:b.evidence)
+        let last = try out.receive(input:z,kind:"text",response:"r",text:"\"current\"}",active:b)
+        XCTAssertEqual(last.count,2)
+        let parsed = try (first + next + last).map {try XCTUnwrap(JSONSerialization.jsonObject(with:$0) as? [String:Any])}
         XCTAssertEqual(Set(parsed.compactMap {$0["generation"] as? String}).count,1)
+        XCTAssertEqual(parsed.compactMap {$0["sequence"] as? Int},[0,0,1])
         XCTAssertEqual(parsed.last?["evidence"] as? String,b.evidence)
-        XCTAssertTrue(try out.consume(#"{"frame":"23456789","command":{}}"#,response:"r",unit:b).isEmpty)
+        XCTAssertEqual((parsed.last?["command"] as? [String:String])?["command"],"current")
+        XCTAssertTrue(try out.receive(input:z,kind:"text",response:"r",text:#"{"command":"again"}"#,active:b).isEmpty)
     }
 
-    func testCannotSpliceAcrossResponses() throws {
+    func testCannotSpliceAcrossResponsesOrUseUnknownInputs() throws {
         var out = Video.Output()
-        _ = try out.consume(#"{"frame":"12345678","command":"#,response:"a",unit:a)
-        XCTAssertTrue(try out.consume("{}}\n",response:"b",unit:a).isEmpty)
-        _ = try out.consume(#"{"seen":"12345678"}"#,response:"b",unit:a)
-        out.listen()
-        XCTAssertTrue(try out.consume(#"{"frame":"12345678","command":{}}"#,response:"c",unit:a).isEmpty)
+        XCTAssertThrowsError(try out.receive(input:x,kind:"text",response:"a",text:"{}",active:a))
+        out.sent(x,evidence:a.evidence)
+        _ = try out.receive(input:x,kind:"text",response:"a",text:#"{"command":"#,active:a)
+        _ = try out.receive(input:x,kind:"listen",response:"a",text:nil,active:a)
+        out.sent(y,evidence:a.evidence)
+        XCTAssertThrowsError(try out.receive(input:y,kind:"text",response:"b",text:"\"wrong\"}",active:a))
+    }
+
+    func testListenEndsContinuity() throws {
+        var out = Video.Output()
+        out.sent(x,evidence:a.evidence)
+        let first = try out.receive(input:x,kind:"text",response:"r",text:"{",active:a)
+        out.invalidate()
+        _ = try out.receive(input:x,kind:"listen",response:"r",text:nil,active:b)
+        out.sent(y,evidence:b.evidence)
+        let next = try out.receive(input:y,kind:"text",response:"new",text:"{",active:b)
+        let stamps = try [first,next].map { records -> String in
+            let obj = try XCTUnwrap(JSONSerialization.jsonObject(with:XCTUnwrap(records.first)) as? [String:String])
+            return try XCTUnwrap(obj["generation"])
+        }
+        XCTAssertNotEqual(stamps.first,stamps.last)
     }
 
     func testVideoInput() throws {
-        let data = try Video.input([a,b])
+        let data = try Video.input([a,b],id:x)
         let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
         let input = try XCTUnwrap(envelope["input"] as? [String:Any])
+        XCTAssertEqual(input["input_id"] as? String,x.uuidString)
         XCTAssertEqual(Data(base64Encoded:try XCTUnwrap(input["audio"] as? String)),Data(count:64000))
         let frames = try XCTUnwrap(input["video_frames"] as? [String])
         XCTAssertEqual(frames.count,2)
-        XCTAssertNotEqual(frames.first,frames.last)
-        for (frame,code) in zip(frames,[a.code,b.code]) {
+        for (frame,label) in zip(frames,[a.text,b.text]) {
             let jpeg = try XCTUnwrap(Data(base64Encoded:frame))
             let read = VNRecognizeTextRequest()
             read.usesLanguageCorrection = false
             try VNImageRequestHandler(data:jpeg).perform([read])
             let words = (read.results ?? []).compactMap {$0.topCandidates(1).first?.string}
-            XCTAssertTrue(words.joined().contains(code),words.description)
+            XCTAssertTrue(words.joined().contains(label),words.description)
         }
     }
 }

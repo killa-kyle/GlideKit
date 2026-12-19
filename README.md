@@ -1328,23 +1328,26 @@ let engine = try GlideDuplexEngine(videoRequest: request)
 ```
 
 Use the same exchange, update, report, finish and cancel calls as for a
-GlideKit server. Each task has one video session. Input advances every
-second independently of text output. The host supplies silent PCM for the
-server clock. The adapter does not record the microphone or play audio.
-Use the host's existing voice transcription for spoken instructions.
+GlideKit server. Each task has one video session. Observations and native
+receipts wake the writer immediately. While idle it sends one second of
+silent PCM per tick. Session initialization requests text only and zero
+forced listening chunks. The host can transcribe voice independently.
 
-The model receives the first task and schema in the session prompt. JPEG
-observations and separate text cards carry later revisions and receipts.
-Each revision has an unpredictable eight-digit code. The adapter accepts
-a complete JSON object with a matching frame code and command, without
-waiting for the model to finish speaking. Stale codes have no authority.
-A standalone seen record can acknowledge a revision before the command.
-The same response ID must persist without a listen boundary for two
-acknowledged revisions to count as continued. A code proves access to the
-card, not understanding of the other frames or continuity inside the GPU.
-Native validation and outcome checks still apply.
+Use the [Python backend with input ID echo](https://github.com/OpenBMB/MiniCPM-o-Demo/blob/47709a9210dfd71afa76c058e017fc8c4db5c8d2/py_backend/server.py#L408-L516).
+Each input has a unique `input_id` bound to the evidence captured before
+encoding. The server echoes it after processing the input. An unknown ID
+fails the session. Late output from an obsolete revision cannot complete
+the current command. A silent tick retains the most recent observation.
 
-This requires a server emitting session and response IDs and a model able
-to follow the JSON instructions from visual input. Silent-input behavior,
-command accuracy and throughput need a live GPU trial. The upstream video
-session has a five-minute limit. Glide does not reconnect and replay input.
+The initial prompt carries the task and command schema. Subsequent inputs
+carry JPEG observations and text cards as needed. The model emits the
+command object directly. The host streams partial JSON for previews and
+accepts the first complete command without waiting for a listen event.
+A stable `response_id` across revisions without a listen boundary is
+counted as continued. This establishes server-side response identity,
+not comprehension or the state of the underlying model. Native validation
+and independent outcome checks still apply.
+
+Silent-input behavior, command accuracy and throughput need a live GPU
+trial. The upstream video session has a five-minute limit. Glide does
+not reconnect and replay input.
