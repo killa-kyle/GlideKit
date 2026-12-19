@@ -14,7 +14,7 @@ public actor GlideContinuousLoop {
             let code = failure?["code"] as? String ?? failure?["type"] as? String
             let status = event["status"] as? Int
             switch code {
-            case "usage_limit_reached","rate_limit_exceeded","insufficient_quota","rate_limit_error":return .limit
+            case "subscription_sharing_usage_limit_exceeded","usage_limit_reached","rate_limit_exceeded","insufficient_quota","rate_limit_error":return .limit
             case "invalid_api_key","invalid_token","authentication_error","permission_denied":return .access
             case "server_error","overloaded_error","service_unavailable":return .unavailable
             case "invalid_request_error","invalid_request","invalid_json_schema":return .invalidRequest
@@ -27,6 +27,7 @@ public actor GlideContinuousLoop {
         }
     }
     public private(set) var lastRejection:Rejection?
+    public private(set) var lastUsage:GlideResponseUsage?
     public struct ProgressTimeout: Sendable {
         public let first: Duration
         public let idle: Duration
@@ -336,6 +337,7 @@ public actor GlideContinuousLoop {
         try Task.checkCancellation()
         if draining != nil {reset()}
         lastRejection = nil
+        lastUsage = nil
         if let start = preparedAt {
             if preparedSession !== session || start.duration(to:.now) > .seconds(20) ||
                 socket?.state != .running ||
@@ -463,6 +465,7 @@ public actor GlideContinuousLoop {
                         guard let response = event["response"] as? [String:Any],
                               response["status"] as? String == "completed",
                               let id = response["id"] as? String, !id.isEmpty else { throw Failure.invalidEvent }
+                        lastUsage = GlideResponseUsage(response:response)
                         if inspect != nil {
                             let completed = ContinuousClock.now
                             try GlideInspectionStream.validate(response,calls:reads.map { $0.0 })

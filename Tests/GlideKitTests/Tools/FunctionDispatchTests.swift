@@ -2,6 +2,22 @@ import XCTest
 @testable import GlideKit
 
 final class FunctionDispatchTests:XCTestCase {
+    func testExplicitSSEWithAbsentMediaType() {
+        let url = URL(string:"https://example.org/responses")!
+        var request = URLRequest(url:url)
+        func check(_ mime:String?,_ status:Int = 200) -> Bool {
+            let headers = mime.map {["Content-Type":$0]}
+            let response = HTTPURLResponse(url:url,statusCode:status,httpVersion:nil,headerFields:headers)!
+            return GlideFunctionStream.accepts(response,for:request)
+        }
+        XCTAssertFalse(check(nil))
+        XCTAssertTrue(check("text/event-stream"))
+        request.setValue("text/event-stream",forHTTPHeaderField:"Accept")
+        XCTAssertTrue(check(nil))
+        XCTAssertFalse(check("text/html"))
+        XCTAssertFalse(check(nil,401))
+    }
+
     private func data(_ object:[String:Any]) -> Data {try! JSONSerialization.data(withJSONObject:object)}
     private func tool(_ id:String) -> [String:String] {
         ["type":"function_call","name":"write","id":"item-"+id,"call_id":id,"arguments":"{}","status":"completed"]

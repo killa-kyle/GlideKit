@@ -1477,3 +1477,13 @@ cancel an earlier action already in flight. Inspect the results and use the
 latest nextBatch before starting another group. Never retry issued input.
 For dependent work wait for the previous observation. Unmarked calls keep
 the single outstanding request behavior.
+
+### Responses usage
+
+Read `await loop.lastUsage` after a completed Responses exchange, or pass a
+`usage` callback to `GlideFunctionStream.dispatch`. A missing count is unknown.
+Cached input is part of input and reasoning is part of output. Use
+`estimatePerMillion(input:cached:output:)` with the applicable provider rate
+card and label the result as an estimate. A token receipt cannot tell you
+whether a subscription covered that request. The callback runs on the
+stream reader and should return immediately.

@@ -21,6 +21,7 @@ extension GlideFunctionStream {
     public static func dispatch(
         events:AsyncThrowingStream<Data,Error>, allowing:Set<String>,
         scheduler:GlideCommandScheduler,
+        usage:@escaping @Sendable (GlideResponseUsage)->Void = {_ in},
         perform:@escaping @MainActor (Call) async throws -> String,
         receipt:@escaping @MainActor (Receipt) -> Void
     ) async throws -> ContinuousClock.Instant {
@@ -39,6 +40,7 @@ extension GlideFunctionStream {
                         let end = ContinuousClock.now
                         guard let body = try JSONSerialization.jsonObject(with:data) as? [String:Any],
                               let response = body["response"] as? [String:Any] else {throw Failure.invalidEvent}
+                        usage(GlideResponseUsage(response:response))
                         try GlideInspectionStream.validate(response,calls:accepted)
                         writer.finish()
                         return end
@@ -68,11 +70,21 @@ extension GlideFunctionStream {
         }
     }
 
+    /// Some Responses endpoints omit Content-Type even when the client
+    /// explicitly negotiated SSE. Never accept a conflicting media type.
+    static func accepts(_ response:HTTPURLResponse,for request:URLRequest) -> Bool {
+        guard response.statusCode == 200 else {return false}
+        if let mime = response.mimeType {return mime == "text/event-stream"}
+        return response.value(forHTTPHeaderField:"Content-Type") == nil &&
+            request.value(forHTTPHeaderField:"Accept") == "text/event-stream"
+    }
+
     /// Responses SSE transport. Provide a host-configured session and request.
     /// The host owns credentials, redirect policy and timeouts.
     public static func dispatch(
         session:URLSession, request:URLRequest, allowing:Set<String>,
         scheduler:GlideCommandScheduler,
+        usage:@escaping @Sendable (GlideResponseUsage)->Void = {_ in},
         perform:@escaping @MainActor (Call) async throws -> String,
         receipt:@escaping @MainActor (Receipt) -> Void
     ) async throws -> ContinuousClock.Instant {
@@ -81,8 +93,7 @@ extension GlideFunctionStream {
             do {
                 let (stream,response) = try await session.bytes(for:request)
                 defer {stream.task.cancel()}
-                guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-                      http.mimeType == "text/event-stream" else {throw Failure.invalidEvent}
+                guard let http = response as? HTTPURLResponse, accepts(http,for:request) else {throw Failure.invalidEvent}
                 for try await line in stream.lines {
                     try Task.checkCancellation()
                     guard line.hasPrefix("data:") else {continue}
@@ -94,6 +105,6 @@ extension GlideFunctionStream {
             } catch {writer.finish(throwing:error)}
         }
         defer {reader.cancel()}
-        return try await dispatch(events:events,allowing:allowing,scheduler:scheduler,perform:perform,receipt:receipt)
+        return try await dispatch(events:events,allowing:allowing,scheduler:scheduler,usage:usage,perform:perform,receipt:receipt)
     }
 }
