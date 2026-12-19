@@ -14,6 +14,31 @@ import Foundation
     private var issued = [UUID:Binding]()
     public private(set) var discarded = 0
 
+    public struct Preview:Sendable {
+        public let decision:UUID
+        public let evidence:UUID
+        public let fragment:String
+        public let destination:String?
+    }
+
+    struct Progress {
+        var destination = GlideDestinationPreview()
+        var next = 0
+        mutating func consume(_ bytes:Data,for current:Binding) throws -> Preview? {
+            struct Delta:Decodable {let sequence:Int;let fragment:String}
+            let id = try JSONDecoder().decode(Binding.self,from:bytes)
+            guard id == current else {return nil}
+            let item = try JSONDecoder().decode(Delta.self,from:bytes)
+            guard item.sequence == next, !item.fragment.isEmpty else {throw Failure.invalid}
+            next += 1
+            return Preview(decision:id.decision,evidence:id.evidence,fragment:item.fragment,
+                           destination:destination.append(item.fragment))
+        }
+    }
+    private var progress = Progress()
+    private var preview:((Preview)throws->Void)?
+    private var previewPending = false
+
     struct Binding:Equatable,Decodable {
         let decision:UUID
         let evidence:UUID
@@ -51,6 +76,15 @@ import Foundation
 
     private func receive(_ bytes:Data) throws {
         guard let current else {throw Failure.invalid}
+        struct Header:Decodable {let type:String}
+        if try JSONDecoder().decode(Header.self,from:bytes).type == "delta" {
+            guard pending != nil, let item = try progress.consume(bytes,for:current) else {
+                discarded += 1
+                return
+            }
+            try preview?(item)
+            return
+        }
         guard let command = try current.command(bytes), let waiting = pending else {
             discarded += 1
             return
@@ -63,6 +97,7 @@ import Foundation
     /// Body contains the host's instructions, inputs and required output schema.
     /// The provider must echo both IDs from the most recent observation.
     public func decide(body:Data,limit:Duration = .seconds(40),
+                       progress:@escaping (Preview)throws->Void = {_ in},
                        opened:(UUID)->Void = {_ in}) async throws -> Data {
         try Task.checkCancellation()
         guard !closed else {throw Failure.closed}
@@ -74,6 +109,10 @@ import Foundation
         let bytes = try JSONSerialization.data(withJSONObject:message)
         start()
         current = binding
+        self.progress = Progress()
+        previewPending = false
+        preview = progress
+        defer {if current?.decision == binding.decision {preview = nil}}
         let command:Data = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 pending = continuation
@@ -109,7 +148,30 @@ import Foundation
         message["content"] = input.content
         let bytes = try JSONSerialization.data(withJSONObject:message)
         current = binding
+        progress = Progress()
+        previewPending = false
         socket.publishJSON(bytes)
+    }
+
+    /// A provider may overlap the rest of generation with this local read.
+    /// A new observation or a command retires the preview automatically.
+    @discardableResult public func inspecting(_ item:Preview) -> Bool {
+        guard !closed, pending != nil, !previewPending, item.destination != nil,
+              let current, current == Binding(decision:item.decision,evidence:item.evidence)
+        else {return false}
+        previewPending = true
+        socket.publish(["type":"inspecting","decision":item.decision.uuidString,"evidence":item.evidence.uuidString])
+        return true
+    }
+
+    @discardableResult public func inspected(_ item:Preview,available:Bool = true) -> Bool {
+        guard !closed, pending != nil, previewPending, item.destination != nil,
+              let current, current == Binding(decision:item.decision,evidence:item.evidence)
+        else {return false}
+        previewPending = false
+        socket.publish(["type":available ? "inspected" : "unavailable",
+                        "decision":item.decision.uuidString,"evidence":item.evidence.uuidString])
+        return true
     }
 
     /// Native receipts may arrive between decisions. No extra model request.

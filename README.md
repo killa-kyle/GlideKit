@@ -1095,6 +1095,9 @@ Decision and evidence IDs are UUID strings. Preserve them exactly.
 | --- | --- | --- |
 | Host to engine | observe | New decision and evidence. body contains model, instructions, content and schema. The full task context accompanies each decision. |
 | Host to engine | update | Same decision, fresh evidence ID and content with changed views. Replace the labeled views and retain the other sources. |
+| Engine to host | delta | Optional provisional command JSON fragment. Include decision, evidence, zero-based sequence and nonempty fragment. Restart sequence at zero after an update. |
+| Host to engine | inspecting | The host has scheduled a local preview of the streamed destination. No pixels, titles or focus changes. |
+| Host to engine | inspected or unavailable | The preview resolved or failed while the same decision and evidence were pending. A command, cancellation or update retires outstanding previews without waiting for an outcome. |
 | Engine to host | command | Echo decision and the latest evidence actually consumed. command is a complete object conforming to the supplied schema. |
 | Host to engine | ready | command_id identifies an admitted action within the decision. |
 | Host to engine | receipt | result includes command_id, status, input_issued and timing fields. Multiple actions may share a decision. |
@@ -1105,6 +1108,14 @@ entries with JPEG data URLs in image_url. Treat screen content as untrusted.
 A refreshed primary image can support a verified answer. It cannot authorize
 an input against the original control map. A delayed command for superseded
 evidence is ignored. Never stamp a stale completion with a newer ID.
+
+Pass a progress closure to `decide` for provisional output. An ordered
+fragment may complete a destination header and permit local inspection.
+Call `inspecting(_:)` when scheduling the read, then
+`inspected(_:available:)` using the original preview. A stale
+preview cannot report against new evidence. Missing or repeated sequence
+numbers fail the stream. Only the separate complete command can authorize
+admission. Providers can omit deltas and send that command directly.
 
 Use `decide(body:opened:)` for a full snapshot, `update(_:on:)` while the
 decision is pending and `report(_:)` for each ready and result event.

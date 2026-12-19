@@ -40,3 +40,26 @@ extension DuplexSocketTests {
         XCTAssertThrowsError(try decode())
     }
 }
+
+extension DuplexSocketTests {
+    @MainActor func testProgressIsOrderedAndIsolatedByEvidence() async throws {
+        let id = GlideDuplexEngine.Binding(decision:UUID(),evidence:UUID())
+        var stream = GlideDuplexEngine.Progress()
+        func fragment(_ index:Int,_ value:String,old:Bool = false) throws -> GlideDuplexEngine.Preview? {
+            var event = id.message("delta")
+            if old {event["evidence"] = UUID().uuidString}
+            event["sequence"] = index
+            event["fragment"] = value
+            return try stream.consume(JSONSerialization.data(withJSONObject:event),for:id)
+        }
+        XCTAssertNil(try fragment(0,#"{"command":"inspect","destination":"Cal"#)?.destination)
+        XCTAssertNil(try fragment(1,#"endar","#,old:true))
+        XCTAssertThrowsError(try fragment(0,"duplicate"))
+        XCTAssertThrowsError(try fragment(2,"gap"))
+        XCTAssertThrowsError(try fragment(1,""))
+        XCTAssertEqual(try fragment(1,#"culator","#)?.destination,"Calculator")
+        XCTAssertNil(try fragment(2,#""steps":[]}"#)?.destination)
+        stream = .init()
+        XCTAssertNil(try fragment(0,#"culator","#)?.destination)
+    }
+}
