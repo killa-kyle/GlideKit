@@ -56,3 +56,20 @@ final class InspectionStreamTests:XCTestCase {
         XCTAssertThrowsError(try GlideVisionInput(prompt:"compare",sources:[]))
     }
 }
+
+extension InspectionStreamTests {
+    func testEarlyImageCanFinishInAnyPosition() throws {
+        let sources = (0..<3).map { i in
+            GlideVisionInput.Source(label:"Window \(i)",jpeg:Data([255,216,255,UInt8(i),255,217]))
+        }
+        for i in sources.indices {
+            let update = try GlideVisionInput(prompt:"compare",sources:sources,previouslySent:i)
+            let labels = update.content.compactMap {$0["text"]}.dropFirst()
+            XCTAssertEqual(labels.map {String($0.suffix(8))},sources.map(\.label))
+            XCTAssertEqual(update.content.compactMap {$0["image_url"]},
+                try GlideVisionInput(prompt:"compare",sources:sources.enumerated().filter {$0.offset != i}.map(\.element)).content.compactMap {$0["image_url"]})
+        }
+        XCTAssertThrowsError(try GlideVisionInput(prompt:"",sources:sources,previouslySent:3))
+        XCTAssertThrowsError(try GlideVisionInput(prompt:"",sources:[.init(label:"X",jpeg:Data())],previouslySent:0))
+    }
+}

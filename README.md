@@ -938,6 +938,13 @@ Use `GlideContinuousLoop.inspections` with a Responses WebSocket provider that s
 
 Receipts preserve call order and include receive, start and finish timestamps. Compare them with the stream completion timestamp to measure overlap. The next exchange includes each result once before your fresh incremental observations. Supply a self-contained full request for reconnects. Starting a new revision discards pending replies.
 
+When a provider accepts an image before the inspection receipts, use
+`GlideVisionInput(prompt:sources:previouslySent:)` for the incremental
+continuation. Supply the zero-based position in the final source list.
+The earlier image may have finished out of order. Verify the same target,
+facts, pixels and connection before omitting it. The constructor keeps
+the label at its original position. Use all images on reconnect.
+
 ### Keep a provider stream open across snapshots
 
 Use `GlideProviderSession.liveCommandFeed` after the first `deliver` when a
