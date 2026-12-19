@@ -15,6 +15,7 @@ import GlideKit
     /// the instruction, allowed names and independently verified readings.
     struct Provider {
         let select:@MainActor (String,[String]) throws -> GlideInspectionSelection
+        var received:(@MainActor (String,String) throws -> Void)? = nil
         let summarize:@MainActor (String,[String:String]) async throws -> GlideDecision
     }
 
@@ -288,6 +289,7 @@ import GlideKit
                 guard let (id,version) = lastVersion, id == receipt.id else {throw Failure.staleApp}
                 bound = names[i]
                 let lineResult = names[i]+" installed version "+version
+                try provider?.received?(names[i],lineResult)
                 verified[names[i]] = version
                 try planner.report(lineResult,for:turn)
             }

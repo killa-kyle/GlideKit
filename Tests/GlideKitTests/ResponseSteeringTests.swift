@@ -50,4 +50,33 @@ final class ResponseSteeringTests:XCTestCase {
         XCTAssertThrowsError(try state.admit("response.steer.pending",[:]))
         XCTAssertTrue(record.completed.isEmpty)
     }
+
+    func testSteerDuringReadRequiresExactReceiptsEvenAfterResponseEnd() throws {
+        let call = GlideFunctionStream.Call(id:"r",name:"inspect",arguments:Data("{}".utf8))
+        for late in [false,true] {
+            let record = Recorder()
+            var state = GlideResponseSteering(inspecting:true) {record.event($0)}
+            XCTAssertTrue(try state.admit("response.created",["response":["id":"parent"]]))
+            let token = try XCTUnwrap(record.started.first)
+            let input = try GlideVisionInput(prompt:"new")
+            if !late {_ = try state.submit(input,on:token)}
+            XCTAssertTrue(try state.admit("response.output_item.done",[:]))
+            XCTAssertTrue(try state.admit("response.completed",["response":["id":"parent","status":"completed"]]))
+            if late {_ = try state.submit(input,on:token)}
+            let receipt = ["previous_response_id":"parent","id":"u"]
+            XCTAssertFalse(try state.admit("response.steer.accepted",["steer":receipt]))
+            XCTAssertThrowsError(try state.finishInspections())
+            func pending(_ id:String) -> [String:Any] {
+                ["steer":receipt,"reason":"waiting_for_required_input",
+                 "required_input":[["type":"function_call_output","name":"inspect","call_id":id]]]
+            }
+            XCTAssertThrowsError(try state.confirmResults(pending("other"),calls:[call]))
+            try state.confirmResults(pending("r"),calls:[call])
+            XCTAssertTrue(state.waitingForResults)
+            XCTAssertThrowsError(try state.confirmResults(pending("r"),calls:[call]))
+            try state.finishInspections()
+            XCTAssertTrue(record.completed.isEmpty)
+            XCTAssertThrowsError(try state.submit(input,on:token))
+        }
+    }
 }

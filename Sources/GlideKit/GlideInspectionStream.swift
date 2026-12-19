@@ -48,10 +48,11 @@ extension GlideContinuousLoop {
     /// the full request body for reconnects. A new revision drops these outputs.
     public func inspections(session:URLSession,request:URLRequest,body:Data,
                             incrementalInput:Data,allowing:Set<String>,timeout:Duration = .seconds(40),
+                            steeringObserver:GlideResponseSteering.Observer? = nil,
                             inspect:@escaping GlideInspectionStream.Inspect) async throws -> GlideInspectionStream {
         guard case .inspections(let result) = try await receive(session:session,request:request,
             body:body,incrementalInput:incrementalInput,timeout:timeout,
-            functions:GlideFunctionStream(allowing:allowing),inspect:inspect,tool:nil,progress:{_ in})
+            steeringObserver:steeringObserver,functions:GlideFunctionStream(allowing:allowing),inspect:inspect,tool:nil,progress:{_ in})
         else {throw Failure.invalidEvent}
         return result
     }

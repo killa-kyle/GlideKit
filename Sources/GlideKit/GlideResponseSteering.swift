@@ -11,6 +11,9 @@ public struct GlideResponseSteering:Sendable {
         case stale, invalid, unsupported, rejected, requiresTool, missingResponse, overloaded
     }
     private let notify:Observer
+    let inspecting:Bool
+    private(set) var waitingForResults = false
+    var needsReceiptConfirmation:Bool {inspecting && pending && !waitingForResults}
     private var id:String?
     private var token:UUID?
     private var pending = false
@@ -18,10 +21,39 @@ public struct GlideResponseSteering:Sendable {
     private var ended = false
     private var seen = Set<String>()
 
-    init(_ notify:@escaping Observer) {self.notify = notify}
+    init(inspecting:Bool = false,_ notify:@escaping Observer) {
+        self.inspecting = inspecting
+        self.notify = notify
+    }
+
+    // An inspection can outlive the response that requested it. The server
+    // must acknowledge the update and identify exactly our outstanding calls.
+    mutating func confirmResults(_ event:[String:Any],calls:[GlideFunctionStream.Call]) throws {
+        guard inspecting, pending, ended, !waitingForResults, let token, let accepted,
+              let steer = event["steer"] as? [String:Any],
+              steer["previous_response_id"] as? String == id, steer["id"] as? String == accepted,
+              event["reason"] as? String == "waiting_for_required_input",
+              let items = event["required_input"] as? [[String:Any]], !calls.isEmpty,
+              items.count == calls.count else {throw Failure.invalid}
+        var remaining = Dictionary(uniqueKeysWithValues:calls.map {($0.id,$0.name)})
+        for item in items {
+            guard item["type"] as? String == "function_call_output",
+                  let key = item["call_id"] as? String,
+                  let name = remaining.removeValue(forKey:key),
+                  item["name"] as? String == name else {throw Failure.requiresTool}
+        }
+        waitingForResults = true
+        notify(.retired(token))
+    }
+
+    mutating func finishInspections() throws {
+        guard inspecting, ended, let token, !needsReceiptConfirmation else {throw Failure.invalid}
+        if !waitingForResults {notify(.completed(token))}
+        self.token = nil
+    }
 
     mutating func submit(_ input:GlideVisionInput,on target:UUID) throws -> String {
-        guard token == target, let id, !ended, !pending else {throw Failure.stale}
+        guard token == target, let id, (!ended || inspecting), !pending else {throw Failure.stale}
         let event:[String:Any] = ["type":"response.steer","previous_response_id":id,
             "input":[["role":"user","content":input.content]]]
         let data = try JSONSerialization.data(withJSONObject:event)
@@ -45,7 +77,7 @@ public struct GlideResponseSteering:Sendable {
             accepted = nil
             ended = false
             notify(.started(next))
-            return false
+            return inspecting
         case "response.steer.accepted":
             guard pending, let token, accepted == nil,
                   steer?["previous_response_id"] as? String == id,
@@ -66,6 +98,10 @@ public struct GlideResponseSteering:Sendable {
         case "response.completed","response.incomplete":
             guard let token, remote == id, !ended else {throw Failure.invalid}
             ended = true
+            if inspecting {
+                guard type == "response.completed" else {throw Failure.rejected}
+                return true
+            }
             if pending {
                 let details = response?["incomplete_details"] as? [String:Any]
                 guard type == "response.completed" || details?["reason"] as? String == "steered"
@@ -78,7 +114,7 @@ public struct GlideResponseSteering:Sendable {
             }
             return true
         case "error","response.failed","response.refusal.done": return true
-        default: return !pending && !ended && token != nil
+        default: return (!pending || inspecting) && !ended && token != nil
         }
     }
 }

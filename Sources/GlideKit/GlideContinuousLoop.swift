@@ -94,12 +94,15 @@ public actor GlideContinuousLoop {
     private var awaitingOutput:String?
     private var draining:Task<Void,Never>?
     private var steering:GlideResponseSteering?
+    private var steeredRequest:URLRequest?
+    private weak var steeredSession:URLSession?
 
     /// Send a correction or a labeled observation while exchange is receiving.
     /// Wait for a successor before submitting another update. Old tokens fail.
     public func steer(_ input:GlideVisionInput,on response:UUID) async throws {
         try Task.checkCancellation()
         guard active, !stopped, let task = socket,
+              steering?.inspecting != true || !liveInspections.isEmpty,
               let message = try steering?.submit(input,on:response) else {
             throw GlideResponseSteering.Failure.stale
         }
@@ -128,6 +131,8 @@ public actor GlideContinuousLoop {
     /// The next exchange must supply the complete revised goal, evidence of
     /// partial delivery and relevant history in its full request body.
     public func beginRevision() -> UUID? {
+        guard !active else {return nil}
+        guard steeredRequest == nil else {reset();return nil}
         guard let id = idleConnection else {return nil}
         previous = nil
         awaitingOutput = nil
@@ -183,6 +188,8 @@ public actor GlideContinuousLoop {
     private func reset() {
         for job in liveInspections {job.cancel()}
         steering = nil
+        steeredSession = nil
+        steeredRequest = nil
         draining?.cancel()
         draining = nil
         awaitingOutput = nil
@@ -277,7 +284,7 @@ public actor GlideContinuousLoop {
                          inspect:GlideInspectionStream.Inspect? = nil,
                          tool:GlideDecisionTool?,
                          progress: (String) async throws -> Void) async throws -> Delivery {
-        guard steeringObserver == nil || (functions == nil && tool == nil),
+        guard steeringObserver == nil || (onCall == nil && tool == nil),
               (functions == nil) == (onCall == nil && inspect == nil),
               inspect == nil || (onCall == nil && tool == nil) else {throw Failure.invalidEvent}
         var reads = [(GlideFunctionStream.Call,Task<GlideInspectionStream.Receipt,Error>)]()
@@ -308,6 +315,15 @@ public actor GlideContinuousLoop {
             preparedSession = nil
             preparedRequest = nil
         }
+        if let original = steeredRequest {
+            guard session === steeredSession, Self.matchesUpgrade(original,request),
+                  socket?.state == .running, pendingInspections != nil, previous != nil else {
+                reset()
+                throw GlideResponseSteering.Failure.stale
+            }
+            steeredRequest = nil
+            steeredSession = nil
+        }
         let task = socket ?? session.webSocketTask(with: request)
         if socket == nil {
             socket = task
@@ -315,7 +331,7 @@ public actor GlideContinuousLoop {
             task.maximumMessageSize = 2_097_152
             task.resume()
         }
-        steering = steeringObserver.map(GlideResponseSteering.init)
+        steering = steeringObserver.map {GlideResponseSteering(inspecting:inspect != nil,$0)}
         let timing = Deadline(now:.now,timeout:timeout,progress:progressTimeout)
         deadline = timing
         arm(timing.id)
@@ -342,7 +358,7 @@ public actor GlideContinuousLoop {
                     @unknown default: throw Failure.invalidEvent
                     }
                     try Task.checkCancellation()
-                    guard !stopped else {throw Failure.closed}
+                    guard !stopped, socket === task else {throw Failure.closed}
                     guard ContinuousClock.now < next else {throw Failure.timedOut}
                     guard let event = try JSONSerialization.jsonObject(with: data) as? [String:Any],
                           let type = event["type"] as? String else { throw Failure.invalidEvent }
@@ -401,6 +417,12 @@ public actor GlideContinuousLoop {
                                 guard ContinuousClock.now < next else {throw Failure.timedOut}
                                 receipts.append(receipt)
                             }
+                            if steering?.needsReceiptConfirmation == true {
+                                try await confirmSteeredReads(task,calls:receipts.map(\.call),until:next)
+                                steeredRequest = request
+                                steeredSession = session
+                            }
+                            try steering?.finishInspections()
                             let result = GlideInspectionStream(receipts:receipts,completed:completed)
                             previous = id
                             pendingInspections = result
@@ -421,6 +443,30 @@ public actor GlideContinuousLoop {
             guard !stopped else {throw Failure.closed}
             if expired == timing.id {throw Failure.timedOut}
             throw error
+        }
+    }
+
+    private func confirmSteeredReads(_ task:URLSessionWebSocketTask,calls:[GlideFunctionStream.Call],
+                                     until deadline:ContinuousClock.Instant) async throws {
+        while steering?.needsReceiptConfirmation == true {
+            let data:Data
+            switch try await task.receive() {
+            case .string(let text): data = Data(text.utf8)
+            case .data(let bytes): data = bytes
+            @unknown default: throw Failure.invalidEvent
+            }
+            try Task.checkCancellation()
+            guard !stopped, socket === task else {throw Failure.closed}
+            guard ContinuousClock.now < deadline else {throw Failure.timedOut}
+            guard let event = try JSONSerialization.jsonObject(with:data) as? [String:Any],
+                  let type = event["type"] as? String else {throw Failure.invalidEvent}
+            switch type {
+            case "response.steer.accepted","response.steer.failed":
+                _ = try steering?.admit(type,event)
+            case "response.steer.pending":
+                try steering?.confirmResults(event,calls:calls)
+            default: throw Failure.invalidEvent
+            }
         }
     }
 

@@ -751,7 +751,16 @@ successor automatically. Keep receiving on the same exchange. Only the
 last completed payload can become a decision. Earlier deltas are provisional
 and must never dispatch input. Revalidate the latest evidence at admission.
 
-This adapter supports whole decisions without outstanding tool calls.
+For read-only tools, pass a steeringObserver to `inspections`. Once a
+tool starts, its handler can send one update with the response token
+before returning its receipt. Keep the tool results separate from that
+update. A provider waiting for tool outputs must acknowledge the update
+and identify every outstanding call by ID and name. Here `.retired`
+means the pending requests matched. Continue with the next decision
+on the same loop, URL session and upgrade request. The loop supplies
+the receipts. Starting a new revision discards the pending exchange.
+This path does not authorize input or replay tool calls.
+
 The exchange deadline covers the entire chain. On failure, stale token,
 or missing tool results, reobserve and reconcile any effects before
 starting a new request. Never blindly replay an accepted update. The
