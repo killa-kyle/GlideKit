@@ -299,6 +299,19 @@ public extension GlideDriver {
         waiting = []
     }
 
+    // A live binding can change while another window is being edited. Only
+    // continue when the driver positively accounts for every unstarted step.
+    static func mayAdvance(_ request:GlideRequest, after result:GlideReceipt) -> Bool {
+        guard result.total > 0 else {return false}
+        if result.state == "sent" {return result.completed == result.total}
+        guard request.targets.count == 1, request.targets[0].observationID != nil,
+              result.state == "stale", result.reason == "content_changed_before_input",
+              result.completed == 0, let commands = result.commands,
+              commands.count == result.total, Set(commands.map(\.id)).count == result.total
+        else {return false}
+        return commands.allSatisfy {!$0.attempted && !$0.inputIssued && !$0.completed}
+    }
+
     private func dispatchIndependent(_ call:Pending) {
         active = (call.id,false,Task {
             let sink = progress(call.token,id:call.id)
@@ -311,8 +324,7 @@ public extension GlideDriver {
             progressID = nil
             active = nil
             finish(call.id,result)
-            guard !Task.isCancelled, result.state == "sent", result.total > 0,
-                  result.completed == result.total else {retirePipeline();return}
+            guard !Task.isCancelled, Self.mayAdvance(call.request,after:result) else {retirePipeline();return}
             if let next = waiting.popFirst() {dispatchIndependent(next)}
             else {waiting = []}
         })

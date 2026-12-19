@@ -1471,8 +1471,12 @@ Set `params._meta["glide/independentFrom"]` on **every** call in the group
 to the first batch number. Use separate JSON-RPC IDs and progress tokens.
 
 Glide admits requests as they arrive, serializes native dispatch and
-returns individual receipts. A correction, incomplete result, cancellation
-or stale target retires pending work. A cancelled pending call does not
+returns individual receipts. A single observed window whose content changed
+before input can return a stale receipt with reason `content_changed_before_input`.
+Only when every command is explicitly skipped without issuing input may
+other independent targets continue. Inspect the changed window before
+deciding what to do there. A correction, cancellation, other stale target
+or incomplete result retires pending work. A cancelled pending call does not
 cancel an earlier action already in flight. Inspect the results and use the
 latest nextBatch before starting another group. Never retry issued input.
 For dependent work wait for the previous observation. Unmarked calls keep

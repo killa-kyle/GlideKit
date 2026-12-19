@@ -15,6 +15,11 @@ import XCTest
         }
         if Task.isCancelled {return .init("stopped","")}
         if batch == 2 {return .init("reply","Correction")}
+        if batch == 10 || batch == 12 {
+            let step = GlideCommandResult(id:UUID(),status:batch == 10 ? .skipped : .failed,
+                inputIssued:batch == 12,captureToReadyMS:nil,readyToStartMS:0,executionMS:0)
+            return .init("stale","Changed",total:1,commands:[step],reason:"content_changed_before_input")
+        }
         if batch == 4 {return .init("stale","Target changed")}
         return .init("sent","",completed:1,total:1)
     }
@@ -61,7 +66,7 @@ final class IndependentTests:XCTestCase {
         }
         try send("initialize",90)
         try await expect(90)
-        for first in [0,2,4,6,8] {
+        for first in [0,2,4,6,8,10,12] {
             driver.holding = true
             let binding = UUID()
             try submit(first,first:first,binding:binding)
@@ -71,7 +76,7 @@ final class IndependentTests:XCTestCase {
             try send("ping",91)
             try await expect(91)
             XCTAssertEqual(driver.executed.last,UInt64(first))
-            if first >= 6 {
+            if first == 6 || first == 8 {
                 try send("notifications/cancelled",92,["requestId":first == 6 ? first : first+1])
                 if first == 6 {try await expect(first,"stopped")}
                 try await expect(first+1,"skipped")
@@ -80,14 +85,14 @@ final class IndependentTests:XCTestCase {
             } else {
                 driver.holding = false
                 try await expect(first,first == 0 ? "sent" : first == 2 ? "reply":"stale")
-                try await expect(first+1,first == 0 ? "sent":"skipped")
+                try await expect(first+1,first == 0 || first == 10 ? "sent":"skipped")
             }
-            if first != 0 {
+            if first != 0 && first != 10 {
                 try submit(first+2,first:first)
                 try await expect(first+2,"out_of_order")
             }
         }
-        XCTAssertEqual(driver.executed,[0,1,2,4,6,8])
+        XCTAssertEqual(driver.executed,[0,1,2,4,6,8,10,11,12])
         try input.fileHandleForWriting.close()
         await task.value
     }
