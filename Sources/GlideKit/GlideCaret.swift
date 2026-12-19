@@ -59,7 +59,7 @@ public struct GlideReadbackPixels:Equatable,Sendable {
     private let size:CGSize
     private let digest:Data
 
-    @MainActor static func capture(_ image:CGImage,in bounds:CGRect,window:AXUIElement,caret:GlideCaret) -> Self? {
+    @MainActor fileprivate static func buttons(in bounds:CGRect,window:AXUIElement) -> [CGRect]? {
         var controls = [CGRect]()
         for key in [kAXCloseButtonAttribute,kAXMinimizeButtonAttribute,kAXZoomButtonAttribute] {
             guard let value = GlideAccessibility.attribute(window,key), CFGetTypeID(value) == AXUIElementGetTypeID(),
@@ -68,6 +68,11 @@ public struct GlideReadbackPixels:Equatable,Sendable {
                   bounds.contains(rect) else {return nil}
             controls.append(rect)
         }
+        return controls
+    }
+
+    @MainActor static func capture(_ image:CGImage,in bounds:CGRect,window:AXUIElement,caret:GlideCaret) -> Self? {
+        guard let controls = buttons(in:bounds,window:window) else {return nil}
         // Match the existing 16 image-pixel allowance for titlebar paint.
         // Keep the caret separate so text between it and the buttons counts.
         let buttons = controls.reduce(CGRect.null) {$0.union($1)}
@@ -104,5 +109,45 @@ public struct GlideReadbackPixels:Equatable,Sendable {
         }
         hash.update(bufferPointer:UnsafeRawBufferPointer(start:pixels+start,count:image.height*stride-start))
         return Data(hash.finalize())
+    }
+}
+
+/// Local evidence for named controls outside native window buttons. No
+/// caret, text or lossy JPEG tolerance. Both captures must use the same
+/// geometry. The host still verifies focus, identity and live AX targets.
+public struct GlideWindowContent:Sendable {
+    private let bounds:CGRect
+    private let controls:[CGRect]
+    private let size:CGSize
+    private let paint:CGRect
+    private let digest:Data
+
+    @MainActor static func capture(_ image:CGImage,in bounds:CGRect,window:AXUIElement) -> Self? {
+        guard let controls = GlideReadbackPixels.buttons(in:bounds,window:window) else {return nil}
+        return Self(image,in:bounds,buttons:controls)
+    }
+
+    init?(_ image:CGImage,in bounds:CGRect,buttons:[CGRect]) {
+        guard buttons.count == 3, buttons.allSatisfy({ rect in
+            !rect.isEmpty && bounds.contains(rect) && rect.width <= 24 && rect.height <= 24 &&
+            rect.maxY - bounds.minY <= 64 && buttons.filter({$0.intersects(rect)}).count == 1
+        }) else {return nil}
+        let strip = buttons.reduce(CGRect.null) {$0.union($1)}
+        guard strip.width <= 96, strip.height <= 32 else {return nil}
+        let paint = strip.insetBy(dx:-2,dy:-2).intersection(bounds)
+        guard let digest = GlideReadbackPixels.digest(image,in:bounds,excluding:[paint]) else {return nil}
+        self.bounds = bounds
+        self.controls = buttons
+        self.paint = paint
+        self.size = CGSize(width:image.width,height:image.height)
+        self.digest = digest
+    }
+
+    /// All rectangles are in screen points, including on secondary displays.
+    public func matches(_ fresh:Self,targets:[CGRect]) -> Bool {
+        bounds == fresh.bounds && controls == fresh.controls && size == fresh.size &&
+        digest == fresh.digest && !targets.isEmpty && targets.allSatisfy {
+            !$0.isEmpty && bounds.contains($0) && !$0.intersects(paint)
+        }
     }
 }

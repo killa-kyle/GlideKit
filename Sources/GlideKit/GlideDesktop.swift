@@ -173,6 +173,7 @@ public struct GlideWindowCapture: Sendable {
     public let jpeg: Data
     public let outsideCaretDigest: Data?
     public let readbackPixels: GlideReadbackPixels?
+    public let windowContent: GlideWindowContent?
     public let captured: ContinuousClock.Instant
 
     /// Validate the capture handle against live Accessibility facts and WindowServer.
@@ -249,6 +250,8 @@ public struct GlideWindowCapture: Sendable {
             target.flatMap { GlideReadbackPixels.capture(image,in:bounds,window:$0,caret:cursor) }
         }
         return Self(windowID:window.windowID,bounds:bounds,jpeg:jpeg,
-                    outsideCaretDigest:caret?.fingerprint(image,in:bounds),readbackPixels:readback,captured:captured)
+                    outsideCaretDigest:caret?.fingerprint(image,in:bounds),readbackPixels:readback,
+                    windowContent:detail == .readable ? target.flatMap {GlideWindowContent.capture(image,in:bounds,window:$0)} : nil,
+                    captured:captured)
     }
 }
