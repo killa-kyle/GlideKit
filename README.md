@@ -1117,3 +1117,19 @@ After all admitted actions have reported their results, call
 the task. It waits for local sends for up to one second. A failed flush
 does not imply execution failed. Never repeat input to recover a receipt.
 For immediate interruption, use `cancel()` instead.
+
+### Replace a pending read without waiting for teardown
+
+`GlideLatestRead<Value>` schedules one read-only result for a host decision.
+Start with `run`. If the complete evidence changes, call `replace` with
+a new read. The scheduler retires the old result immediately, requests
+cancellation and accepts only the current read's result. Use `accepts`
+with the ID passed to each closure before publishing provisional output.
+Cancelling the waiter stops the current read. No provider operation may
+execute input directly.
+
+Use this only when the new request contains everything required to
+answer independently. For incremental evidence, use a provider that can
+retain the other observations. A replacement can consume another request
+and cancellation may leave billable work on a remote provider. A host
+must recheck its sharing grant, target and latest view before acceptance.
