@@ -63,6 +63,29 @@ public struct GlideVisionInput: Sendable {
         content = parts
     }
 
+    // Keep message order, including repeated source labels across updates.
+    init(joining inputs:[Self]) {
+        content = inputs.flatMap(\.content)
+    }
+
+    public init(content:[[String:String]]) throws {
+        guard content.first?["type"] == "input_text" else {throw Failure.invalidFrame}
+        let prefix = "data:image/jpeg;base64,"
+        for part in content {
+            switch part["type"] {
+            case "input_text":
+                guard part["text"] != nil else {throw Failure.invalidFrame}
+            case "input_image":
+                guard let url = part["image_url"], url.hasPrefix(prefix),
+                      let jpeg = Data(base64Encoded:String(url.dropFirst(prefix.count)))
+                else {throw Failure.invalidFrame}
+                try Self.validate(jpeg)
+            default: throw Failure.invalidFrame
+            }
+        }
+        self.content = content
+    }
+
     private static func validate(_ jpeg:Data) throws {
         guard jpeg.count <= 2_097_152, jpeg.starts(with:[0xff,0xd8,0xff]),
               jpeg.suffix(2).elementsEqual([0xff,0xd9]) else {throw Failure.invalidFrame}

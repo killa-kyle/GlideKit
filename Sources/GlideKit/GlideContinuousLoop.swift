@@ -95,6 +95,9 @@ public actor GlideContinuousLoop {
     private var draining:Task<Void,Never>?
     /// Client-created successors after a provider explicitly failed to start one.
     public private(set) var explicitSuccessors = 0
+    /// Local stamp of the steer associated with the last admitted response or
+    /// independent function item. Nil for initial input. Read before reuse.
+    public private(set) var completedEvidence:UUID?
     private var steering:GlideResponseSteering?
     private var steeredRequest:URLRequest?
     private weak var steeredSession:URLSession?
@@ -309,6 +312,7 @@ public actor GlideContinuousLoop {
         guard !stopped else { throw Failure.closed }
         guard !active else { throw Failure.busy }
         active = true
+        completedEvidence = nil
         defer {
             for job in liveInspections {job.cancel()}
             liveInspections.removeAll()
@@ -407,6 +411,7 @@ public actor GlideContinuousLoop {
                             if let revised = deadline?.next, revised < next {arm(timing.id)}
                             if tool != nil, let stream = functions {
                                 try steering?.finishDecision()
+                                completedEvidence = steering?.evidence
                                 previous = nil
                                 draining = Task {await self.drain(task,stream:stream,call:call)}
                                 return .call(call)
@@ -468,6 +473,7 @@ public actor GlideContinuousLoop {
                             return .inspections(result)
                         }
                         previous = id
+                        completedEvidence = steering?.evidence
                         return .response(data)
                     case "error", "response.failed", "response.incomplete", "response.refusal.done":
                         lastRejection = Rejection.classify(type,event)

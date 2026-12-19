@@ -18,6 +18,7 @@ import Foundation
     private let phase:(Phase)->Void
     private let failed:(Error)->Void
     private var worker:Task<Void,Never>?
+    private var patches:GlideProviderEvidence?
     private var decision:String?
     private var evidence:String?
     private var seen = Set<UUID>()
@@ -45,6 +46,8 @@ import Foundation
 
     public func stop() {
         closed = true
+        patches?.cancel()
+        patches = nil
         worker?.cancel()
         worker = nil
         messages.removeAll()
@@ -93,16 +96,42 @@ import Foundation
             }
             messages = [["role":"system","content":system],["role":"user","content":content]]
             decision = id
+            patches?.cancel()
+            let input = GlideProviderEvidence(initial:key) { [weak self] _,batch in
+                guard let self, !self.closed, self.decision == id else {throw CancellationError()}
+                do {
+                    let parts = try Self.parts(batch.input.content)
+                    self.messages.append(["role":"user","content":parts])
+                    guard let latest = self.evidence, UUID(uuidString:latest) == batch.evidence else {throw Failure.invalid}
+                    try self.issue(id:id,revision:latest)
+                } catch {
+                    self.stop()
+                    self.failed(error)
+                    throw error
+                }
+            }
+            // The local writer can accept further revisions immediately.
+            // HTTP completions are still replaced, never steered in place.
+            patches = input
+            input.openContinuous(identity)
         case "update":
-            guard decision == id else {throw Failure.invalid}
-            let content = try Self.parts(item["content"])
-            if let worker {worker.cancel();phase(.retired)}
-            messages.append(["role":"user","content":content])
+            guard decision == id, let patches, seen.insert(key).inserted,
+                  let content = item["content"] as? [[String:String]] else {throw Failure.invalid}
+            try patches.append(GlideVisionInput(content:content),evidence:key)
+            evidence = revision
+            if let worker {
+                self.worker = nil
+                worker.cancel()
+                phase(.retired)
+            }
+            return
         case "cancel":
             guard decision == id, evidence == revision else {throw Failure.invalid}
             worker?.cancel()
             worker = nil
             decision = nil
+            patches?.cancel()
+            patches = nil
             messages.removeAll()
             return
         case "ready":
@@ -118,6 +147,10 @@ import Foundation
         default: throw Failure.invalid
         }
         guard seen.insert(key).inserted else {throw Failure.invalid}
+        try issue(id:id,revision:revision)
+    }
+
+    private func issue(id:String,revision:String) throws {
         evidence = revision
         var post = request
         post.httpMethod = "POST"
@@ -144,6 +177,8 @@ import Foundation
                         record["sequence"] = n
                         record["fragment"] = text
                     case .command(let object):
+                        guard let stamp = UUID(uuidString:revision), let patches = self.patches else {throw Failure.invalid}
+                        try patches.requireCurrent(stamp)
                         record["type"] = "command"
                         record["command"] = object
                         self.worker = nil

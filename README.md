@@ -1265,3 +1265,37 @@ For a separate process see `Examples/ChatProvider.swift`. Supply
 only to that process. Connect trusted, newline-delimited host records
 on stdin to engine records on stdout, one task per process. The diagnostic
 flag `GLIDE_CHAT_TRACE=1` adds phase records for a test harness only.
+
+### Receive partial evidence while a decision is running
+
+An update can replace only one window. Preserve all admitted patches in
+arrival order, even if several arrive before the provider can accept a
+write. Create one `GlideProviderEvidence` per decision on the main actor.
+The upload closure receives the ordered revision IDs and the concatenated
+input parts, including every label and image. It can suspend without
+blocking reception of the next update.
+
+```swift
+let feedback = GlideProviderEvidence(initial: initialEvidence) { token, batch in
+    try await loop.steer(batch.input, on: token, evidence: batch.evidence)
+}
+// On each provider response start
+feedback.open(responseToken)
+// On each authorized host update for this decision
+try feedback.append(GlideVisionInput(content: parts), evidence: revision)
+// After the provider returns and before reusing the Responses connection
+let stamp = await loop.completedEvidence ?? initialEvidence
+try await feedback.finish(matching: stamp)
+```
+
+Bind the decision ID before calling append. Cancel feedback when retiring
+the decision. If completion crosses a newer update, withhold the command
+and reobserve. Never stamp an older result with `latest` to make it pass.
+
+For a writer that accepts repeated updates, use `openContinuous(writerID)`
+once instead of opening one permit per response. Pass the evidence stamp
+from the returned result to `finish(matching:)`. The provider must bind
+that stamp to the output. A successful write alone cannot prove the model
+used the evidence. The Chat Completions adapter uses a continuous local
+writer that replaces the HTTP request. The Responses adapter requires a
+new permit for each successor. Neither establishes uninterrupted decoding.

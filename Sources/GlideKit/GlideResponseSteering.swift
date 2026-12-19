@@ -16,7 +16,7 @@ public struct GlideResponseSteering:Sendable {
         public let text:String
     }
     public typealias Output = @Sendable (Fragment) -> Void
-    private var evidence:UUID?
+    private(set) var evidence:UUID?
     private var sequence = 0
 
     mutating func fragment(_ text:String) -> Fragment? {
