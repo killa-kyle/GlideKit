@@ -1459,3 +1459,21 @@ might already have delivered input. Inspect live state before continuing
 and never retry the entire stream. The host owns request credentials,
 timeouts and redirect policy. No observer, logging or approval UI is
 installed by this API.
+
+### Pipelining independent MCP actions
+
+Hosts that stream complete calls can send the next independent
+`glide_computer` request before the previous result arrives. First observe
+the windows with `includeState`. Supply a distinct current `observationID`
+for each action target, set `includeState: true`, and use consecutive
+`batch` numbers starting at the server’s next batch (initially zero).
+Set `params._meta["glide/independentFrom"]` on **every** call in the group
+to the first batch number. Use separate JSON-RPC IDs and progress tokens.
+
+Glide admits requests as they arrive, serializes native dispatch and
+returns individual receipts. A correction, incomplete result, cancellation
+or stale target retires pending work. A cancelled pending call does not
+cancel an earlier action already in flight. Inspect the results and use the
+latest nextBatch before starting another group. Never retry issued input.
+For dependent work wait for the previous observation. Unmarked calls keep
+the single outstanding request behavior.

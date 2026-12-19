@@ -149,11 +149,19 @@ public extension GlideDriver {
     }
 }
 
-/// One host connection, one outstanding desktop call. Notifications and ping
-/// stay live during review. Never queue work behind an outstanding gesture.
+/// One dispatch at a time. Only explicitly independent, observation-bound
+/// commands may arrive ahead of their predecessors' receipts.
 @MainActor public final class GlideServer {
     private typealias Object = [String:Any]
     private var active:(id:AnyHashable,inspection:Bool,task:Task<Void,Never>)?
+    private struct Pending {
+        let id:AnyHashable
+        let request:GlideRequest
+        let token:Any?
+    }
+    private var pipeline:UInt64?
+    private var bindings = Set<UUID>()
+    private var waiting = ArraySlice<Pending>()
     private var initialized = false
     private var progressID:UUID?
     private var batches = GlideBatchSequence()
@@ -282,6 +290,65 @@ public extension GlideDriver {
         guard let data = try? JSONSerialization.data(withJSONObject:args) else {return nil}
         return try? JSONDecoder().decode(GlideRequest.self,from:data)
     }
+    private func retirePipeline() {
+        pipeline = nil
+        bindings.removeAll()
+        for call in waiting {
+            finish(call.id,.init("skipped","Earlier work stopped. Inspect before continuing.",reason:"pipeline_retired"))
+        }
+        waiting = []
+    }
+
+    private func dispatchIndependent(_ call:Pending) {
+        active = (call.id,false,Task {
+            let sink = progress(call.token,id:call.id)
+            let result:GlideReceipt
+            if Task.isCancelled {
+                result = .init("stopped","Cancelled before dispatch.")
+            } else {
+                result = await driver.handle(call.request,validateOnly:false,progress:sink)
+            }
+            progressID = nil
+            active = nil
+            finish(call.id,result)
+            guard !Task.isCancelled, result.state == "sent", result.total > 0,
+                  result.completed == result.total else {retirePipeline();return}
+            if let next = waiting.popFirst() {dispatchIndependent(next)}
+            else {waiting = []}
+        })
+    }
+
+    /// A group starts at its own first batch number. A late suffix cannot
+    /// become the start of a new group after cancellation or a correction.
+    private func independent(_ id:AnyHashable,_ params:Object,_ meta:Object) {
+        guard let raw = meta["glide/independentFrom"] as? NSNumber,
+              CFGetTypeID(raw) != CFBooleanGetTypeID(), let first = UInt64(raw.stringValue),
+              params["name"] as? String == "glide_computer",
+              let request = request(params["arguments"]), let number = request.batch,
+              request.includeState == true, request.includePicture != true, request.pictureID == nil,
+              request.targets.allSatisfy({$0.app != "macOS" && $0.actions?.isEmpty == false && $0.pictureID == nil}),
+              Set(request.targets.compactMap(\.observationID)).count == request.targets.count else {
+            finish(id,.init("invalid","Independent actions require a batch, includeState and distinct observation IDs."))
+            return
+        }
+        if let active {
+            guard pipeline == first, !active.task.isCancelled, active.id != id,
+                  !waiting.contains(where:{$0.id == id}) else {
+                finish(id,.init("busy","Another request is active."));return
+            }
+        }
+        let starting = number == first && active == nil
+        let ids = Set(request.targets.compactMap(\.observationID))
+        guard starting || (pipeline == first && bindings.isDisjoint(with:ids)),
+              batches.admit(number) else {
+            finish(id,.init("out_of_order","Use the next batch with fresh observations."));return
+        }
+        if starting {retirePipeline();pipeline = first}
+        bindings.formUnion(ids)
+        let call = Pending(id:id,request:request,token:meta["progressToken"])
+        if active == nil {dispatchIndependent(call)} else {waiting.append(call)}
+    }
+
     private func receive(_ data:Data) {
         guard let obj = (try? JSONSerialization.jsonObject(with:data)) as? Object,
               obj["jsonrpc"] as? String == "2.0", let method = obj["method"] as? String else {
@@ -289,7 +356,10 @@ public extension GlideDriver {
         }
         let params = obj["params"] as? Object ?? [:]
         if method == "notifications/cancelled" {
-            if let key = params["requestId"] as? AnyHashable, key == active?.id {active?.task.cancel()}
+            if let key = params["requestId"] as? AnyHashable {
+                if key == active?.id {active?.task.cancel()}
+                else if waiting.contains(where:{$0.id == key}) {retirePipeline()}
+            }
             return
         }
         guard let id = obj["id"] as? AnyHashable, obj["id"] is String || obj["id"] is Int else {return}
@@ -303,6 +373,10 @@ public extension GlideDriver {
         case "ping": send(id,[:])
         case "tools/list" where initialized: send(id,["tools":tools])
         case "tools/call" where initialized:
+            if let meta = params["_meta"] as? Object, meta["glide/independentFrom"] != nil {
+                independent(id,params,meta)
+                return
+            }
             if let active {
                 // The first inspection alone owns review, pixels and sequence admission.
                 // A concurrent request may name different windows. Never fan out its result.
@@ -317,6 +391,7 @@ public extension GlideDriver {
                 }
                 return
             }
+            retirePipeline()
             if params["name"] as? String == "glide_chat" {
                 let args = params["arguments"] as? Object ?? [:]
                 guard Set(args.keys).isSubset(of:["response"]), let response = (args["response"] ?? "") as? String, response.count <= 600 else {
@@ -362,6 +437,7 @@ public extension GlideDriver {
         } catch {}
         let current = active?.task
         current?.cancel()
+        retirePipeline()
         await current?.value
         driver.disconnect()
         await withCheckedContinuation { done in writer.async {done.resume()} }
