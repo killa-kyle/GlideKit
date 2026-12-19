@@ -1460,6 +1460,24 @@ and never retry the entire stream. The host owns request credentials,
 timeouts and redirect policy. No observer, logging or approval UI is
 installed by this API.
 
+### Streaming independent objects within a Responses tool
+
+Opt in with `arrayTool: "write"` and `allowing: ["write"]` on
+`GlideFunctionStream.dispatch` only when the provider and host agree that
+each closed object is final. Request a single function call using a strict
+object schema with one nonempty `commands` array of independent objects.
+For example, `{"commands":[{"target":1},{"target":2}]}` produces two
+callbacks with separate arguments and local IDs ending in `#1` and `#2`.
+Only the original call ID belongs to the provider.
+
+Each object can execute before the remaining arguments or response
+arrive. Validate each object's fields and its target against fresh evidence
+inside `perform`. Never use this for dependent commands or when approval
+requires a complete plan. A contradictory or malformed tail fails the
+stream and cannot undo committed work. Keep individual receipts and do
+not automatically retry. Without this option native tools still wait for
+the completed item. Providers may deliver all deltas together.
+
 ### Streaming command lines
 
 For text models, include `GlideCommandLines.instructions` and describe your

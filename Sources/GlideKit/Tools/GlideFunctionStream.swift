@@ -31,6 +31,9 @@ public struct GlideFunctionStream: Sendable {
         if let id = event["response_id"] {
             guard let response, id as? String == response else {throw Failure.invalidEvent}
         }
+        if type == "response.output_item.added" || type == "response.function_call_arguments.delta" {
+            guard response != nil else {throw Failure.invalidEvent}
+        }
         var call:Call?
         switch type {
         case "response.created":

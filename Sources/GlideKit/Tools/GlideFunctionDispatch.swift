@@ -22,6 +22,7 @@ extension GlideFunctionStream {
     public static func dispatch(
         events:AsyncThrowingStream<Data,Error>, allowing:Set<String>,
         scheduler:GlideCommandScheduler,
+        arrayTool:String? = nil,
         commandLines:Bool = false,
         lineFormat:GlideCommandLines.Format = .responses,
         usage:@escaping @Sendable (GlideResponseUsage)->Void = {_ in},
@@ -31,6 +32,10 @@ extension GlideFunctionStream {
         let (pending,writer) = AsyncStream<Submission>.makeStream()
         return try await withThrowingTaskGroup(of:ContinuousClock.Instant?.self) { group in
             group.addTask {
+                if let arrayTool {
+                    guard allowing.contains(arrayTool), !commandLines, lineFormat == .responses else {throw Failure.invalidEvent}
+                }
+                var array = arrayTool.map(GlideCommandArray.init)
                 var parser = GlideFunctionStream(allowing:allowing)
                 var lines = GlideCommandLines(allowing:allowing,format:lineFormat)
                 var accepted = [Call]()
@@ -47,10 +52,12 @@ extension GlideFunctionStream {
                         }
                         continue
                     }
-                    if let call = try parser.receive(data) {
-                        accepted.append(call)
-                        writer.yield(Submission(call:call,received:.now))
-                    }
+                    let call = try parser.receive(data)
+                    if let call {accepted.append(call)}
+                    if let parts = try array?.receive(data,completed:call) {
+                        let now = ContinuousClock.now
+                        for part in parts {writer.yield(Submission(call:part,received:now))}
+                    } else if let call {writer.yield(Submission(call:call,received:.now))}
                     if parser.completed {
                         let end = ContinuousClock.now
                         guard let body = try JSONSerialization.jsonObject(with:data) as? [String:Any],
@@ -99,6 +106,7 @@ extension GlideFunctionStream {
     public static func dispatch(
         session:URLSession, request:URLRequest, allowing:Set<String>,
         scheduler:GlideCommandScheduler,
+        arrayTool:String? = nil,
         commandLines:Bool = false,
         lineFormat:GlideCommandLines.Format = .responses,
         usage:@escaping @Sendable (GlideResponseUsage)->Void = {_ in},
@@ -122,6 +130,6 @@ extension GlideFunctionStream {
             } catch {writer.finish(throwing:error)}
         }
         defer {reader.cancel()}
-        return try await dispatch(events:events,allowing:allowing,scheduler:scheduler,commandLines:commandLines,lineFormat:lineFormat,usage:usage,perform:perform,receipt:receipt)
+        return try await dispatch(events:events,allowing:allowing,scheduler:scheduler,arrayTool:arrayTool,commandLines:commandLines,lineFormat:lineFormat,usage:usage,perform:perform,receipt:receipt)
     }
 }
