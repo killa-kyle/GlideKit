@@ -208,7 +208,6 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         let current = revision
         let frame = try channel.observe(value,captured:captured,revision:current)
         newestFrame = frame
-        cancelPlanners()
         deliveredFrame = nil
         // No older delivery can start a new decision. Existing commands
         // retain their independent per-target admission checks.
@@ -222,6 +221,11 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
                 else {next[key] = (signature,captured)}
             }
             bindings = next
+        }
+        // Evaluate against the complete new binding set, including removals.
+        for (id,work) in planners {
+            if let keys = work.reading, keys.allSatisfy({ key in bindings[key].map { $0.since <= work.frame.captured } == true }) {continue}
+            planners.removeValue(forKey:id)?.cancel()
         }
         // Snapshot the IDs. A callback can cancel, submit or start a replacement.
         // Never replay this observation to the replacement it just created.
@@ -259,21 +263,37 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         guard newestFrame == frame, deliveredFrame == frame else {throw Channel.Failure.changedFrame}
     }
 
-    private var planners = [UUID:() -> Void]()
+    private struct Planner {
+        let frame:Frame
+        let reading:Set<String>?
+        let cancel:() -> Void
+    }
+    private var planners = [UUID:Planner]()
+
+    /// A read-only conclusion may outlive incidental changes to unrelated
+    /// targets. Each dependency must have held continuously since capture.
+    /// This check never authorizes an effect or a new provider request.
+    public func requireEvidence(_ frame:Frame,reading keys:Set<String>?) throws {
+        guard let keys else {return try requireDelivered(frame)}
+        guard !keys.isEmpty else {throw Channel.Failure.changedFrame}
+        for key in keys {try requireTarget(key,on:frame)}
+    }
 
     private func cancelPlanners() {
         let current = planners
         planners.removeAll()
-        for cancel in current.values {cancel()}
+        for work in current.values {work.cancel()}
     }
 
     /// For providers that cannot incorporate new observations mid-generation.
-    /// Publish meaningful changes only. New observations cancel all requests on
-    /// the previous frame, without stopping the session or its native drivers.
+    /// By default each new observation cancels the previous request. For a
+    /// pure conclusion only, pass the complete nonempty set of target keys
+    /// covering its evidence. Missing or changed targets cancel immediately.
     /// The closure must only produce a proposal. Recheck the frame at dispatch.
-    public func infer<Value:Sendable>(on frame:Frame,
+    public func infer<Value:Sendable>(on frame:Frame,reading keys:Set<String>? = nil,
         _ generate:@escaping @MainActor () async throws -> Value) async throws -> Value {
         try requireDelivered(frame)
+        if let keys {try requireEvidence(frame,reading:keys)}
         let id = UUID()
         let expected = revision
         let task = Task { @MainActor in
@@ -281,14 +301,14 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
             try self.requireDelivered(frame)
             return try await generate()
         }
-        planners[id] = {task.cancel()}
+        planners[id] = Planner(frame:frame,reading:keys,cancel:{task.cancel()})
         defer {planners[id] = nil}
         let result = await withTaskCancellationHandler {
             await task.result
         } onCancel: {task.cancel()}
         try Task.checkCancellation()
         guard !closed, revision == expected else {throw CancellationError()}
-        try requireDelivered(frame)
+        try requireEvidence(frame,reading:keys)
         return try result.get()
     }
 

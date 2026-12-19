@@ -24,6 +24,7 @@ import GlideKit
     struct App: Codable, Sendable, Equatable {
         let bundle: String
         let active: Bool
+        let version:String?
     }
     enum Failure: Error { case missingScope, ambiguousApp, staleApp, outsideScope }
     typealias Session = GlideProviderSession<[App], String>
@@ -56,10 +57,20 @@ import GlideKit
             guard matches.count == 1, let app = matches.first else {throw Failure.ambiguousApp}
             apps[id] = app
         }
+        var summarizeVersions = false
+        func version(_ id:String) throws -> String {
+            guard let app = apps[id], !app.isTerminated, app.bundleIdentifier == id,
+                  let url = app.bundleURL,
+                  let data = try? Data(contentsOf:url.appendingPathComponent("Contents/Info.plist")),
+                  let info = try PropertyListSerialization.propertyList(from:data,format:nil) as? [String:Any],
+                  let version = info["CFBundleShortVersionString"] as? String,
+                  !version.contains(where: { $0.isNewline }) else {throw Failure.staleApp}
+            return version
+        }
         func snapshot() throws -> [App] {
             try ids.map { id in
                 guard let app = apps[id], !app.isTerminated, app.bundleIdentifier == id else {throw Failure.staleApp}
-                return App(bundle:id,active:app.isActive)
+                return App(bundle:id,active:app.isActive,version:summarizeVersions ? try version(id) : nil)
             }
         }
         let goal = device ? (readLine() ?? "") : "Inspect the selected running apps"
@@ -67,7 +78,11 @@ import GlideKit
         var delivered = [App]()
         var refresh:(() -> Void)?
         let session = try Session(instruction:goal,targets:{ sample in
-            Dictionary(uniqueKeysWithValues:sample.map {($0.bundle,String($0.active))})
+            var signatures = Dictionary(uniqueKeysWithValues:sample.map {($0.bundle,String($0.active))})
+            for app in sample {
+                if let version = app.version {signatures["version:"+app.bundle] = version}
+            }
+            return signatures
         }) { event in
             switch event {
             case .observation(_,let frame,let apps,_):
@@ -91,8 +106,8 @@ import GlideKit
         defer {session.stop()}
         let initial = try snapshot()
         let (frame,_) = try await session.deliver(initial,captured:.now)
+        var last = initial
         let monitor = Task { @MainActor in
-            var last = initial
             while !Task.isCancelled {
                 try await Task.sleep(for:.milliseconds(200))
                 guard let next = try? snapshot() else {session.stop();return}
@@ -164,7 +179,6 @@ import GlideKit
                 return name
             }
             guard Set(names).count == ids.count else {throw Failure.ambiguousApp}
-            let instances = apps
             var planner = GlideEngineSession(goal:goal)
             var bound:String?
             var reads = Set<String>()
@@ -180,15 +194,18 @@ import GlideKit
                 let scope = "Only these unread applications are available for inspection: "+remaining.joined(separator:", ")
                 let source:Session.Frame
                 do {
-                    source = try await session.deliver(snapshot(),captured:.now).0
+                    summarizeVersions = verified.count == ids.count
+                    last = try snapshot()
+                    source = try await session.deliver(last,captured:.now).0
                     try session.requireDelivered(source)
                 } catch Session.Channel.Failure.changedFrame {continue}
                 let facts = ([scope] + verified.keys.sorted().map { $0+" installed version "+(verified[$0] ?? "") }).joined(separator:"\n")
                 let complete = verified.count == ids.count
                 let turn = try planner.submit(observation:facts+(!requireAll || complete ? "" : "\nRequired evidence still missing. Inspect another requested app from the unread list."))
+                let dependencies = complete ? Set(ids.map {"version:"+$0}) : nil
                 let decision:GlideDecision
                 do {
-                    decision = try await session.infer(on:source) {
+                    decision = try await session.infer(on:source,reading:dependencies) {
                         emit(["inference":source.id.uuidString,"phase":complete ? "summary" : "selection"])
                         if complete {
                             if let pass = selection {
@@ -205,13 +222,7 @@ import GlideKit
                             return try await versions.conclude(labels:labels,refresh:{
                                 var current = [String:String]()
                                 for (index,id) in ids.enumerated() {
-                                    guard let app = instances[id], !app.isTerminated, app.bundleIdentifier == id,
-                                          let url = app.bundleURL,
-                                          let data = try? Data(contentsOf:url.appendingPathComponent("Contents/Info.plist")),
-                                          let info = try PropertyListSerialization.propertyList(from:data,format:nil) as? [String:Any],
-                                          let version = info["CFBundleShortVersionString"] as? String,
-                                          !version.contains(where: { $0.isNewline }) else {throw Failure.staleApp}
-                                    current[names[index]] = version
+                                    current[names[index]] = try version(id)
                                 }
                                 return current
                             },select:{ _,rows in rows.count == 1 ? rows.values.first : nil },
@@ -239,7 +250,7 @@ import GlideKit
                                 readOnly:true,allowsDone:bound != nil && !requireAll,unreadSources:remaining).decision
                         }
                     }
-                    try session.requireDelivered(source)
+                    try session.requireEvidence(source,reading:dependencies)
                 } catch Session.Channel.Failure.changedFrame {
                     emit(["retired":source.id.uuidString])
                     // No command ran. Carry only independently verified versions.

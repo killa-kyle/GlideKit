@@ -292,7 +292,7 @@ Use the raw channel for an ordered stream of incremental patches.
 Receipts remain ordered and queued actions retain their target checks.
 
 For a turn-based provider, use `try await session.infer(on: frame) { ... }`
-to produce a proposal. Each new observation signals task cancellation, so
+to produce a proposal. By default each new observation signals task cancellation, so
 publish meaningful changes only. A superseded proposal throws
 `Channel.Failure.changedFrame` even if generation ignores cancellation and
 returns a value. The scope waits for the generator to exit. Forward task
@@ -300,6 +300,17 @@ cancellation to the underlying provider to minimize delay. Stop and steering
 cancel the old instruction. Keep effects outside the closure and validate
 again before dispatch. LiveInspector uses this scope for source selection
 and synthesis, retaining verified reads across a focus change.
+
+For a pure answer based entirely on known inputs, pass their complete set
+of keys to `session.infer(on: frame, reading: keys)`. The session still
+requires the latest delivered frame to start. The target signatures from
+`targets` must cover every value the answer depends on. Empty dependencies,
+missing targets and changed signatures invalidate the answer, including
+disappearance followed by a return. Other observations still reach the
+provider feedback callback. Use `try session.requireEvidence(frame, reading: keys)`
+before presenting the answer and recheck live data. This mode cannot
+authorize input. LiveInspector tracks installed versions separately from
+focus during synthesis and retains strict frame checks during selection.
 
 ```swift
 @MainActor

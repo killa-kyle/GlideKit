@@ -83,4 +83,43 @@ final class ProviderFreshnessTests:XCTestCase {
             XCTFail("Accepted superseded instruction")
         } catch is CancellationError {}
     }
+
+    @MainActor func testPureReadSurvivesFocusButDoesNotAuthorizeAnotherRequest() async throws {
+        let link = try Link(instruction:"compare",targets:{["focus":$0,"left":"A","right":"B"]}) {_ in}
+        defer {link.stop()}
+        let source = try await link.deliver("first",captured:.now).0
+        let result = try await link.infer(on:source,reading:["left","right"]) {
+            try link.observe("second",captured:.now)
+            XCTAssertFalse(Task.isCancelled)
+            return "unchanged"
+        }
+        XCTAssertEqual(result,"unchanged")
+        XCTAssertThrowsError(try link.requireDelivered(source))
+        XCTAssertThrowsError(try link.requireEvidence(source,reading:["focus"]))
+        do {
+            _ = try await link.infer(on:source,reading:["left"]) {XCTFail("Started on stale frame")}
+            XCTFail("Accepted obsolete start")
+        } catch Link.Channel.Failure.changedFrame {}
+    }
+
+    @MainActor func testAllReadDependenciesMustRemainContinuous() async throws {
+        let link = try Link(instruction:"compare",targets:{ value in
+            value.isEmpty ? ["a":"stable"] : ["a":"stable","b":value]
+        }) {_ in}
+        defer {link.stop()}
+        for update in ["changed",""] {
+            let frame = try await link.deliver("original",captured:.now).0
+            XCTAssertThrowsError(try link.requireEvidence(frame,reading:[]))
+            XCTAssertThrowsError(try link.requireEvidence(frame,reading:["missing"]))
+            do {
+                _ = try await link.infer(on:frame,reading:["a","b"]) {
+                    try link.observe(update,captured:.now)
+                    XCTAssertTrue(Task.isCancelled)
+                    try link.observe("original",captured:.now)
+                    return "obsolete"
+                }
+                XCTFail("A restored target revived an old answer")
+            } catch Link.Channel.Failure.changedFrame {}
+        }
+    }
 }
