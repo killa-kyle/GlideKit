@@ -845,3 +845,26 @@ until each has an inspection receipt. It does not force a particular order.
 The final local answer uses the verified versions. Check its conclusion
 independently. Without this flag, a provider may decide it has enough
 evidence before reading the entire scope.
+
+### Stream a group of independent reads
+
+On macOS 26 with Apple Intelligence available, call
+`GlideDeviceInference.inspections(goal:allowed:)` on the main actor with
+one to twelve distinct, explicitly named application labels. The selector
+only sees the goal and labels. It emits a name as soon as the corresponding
+constrained field is complete, while later fields can still be generating.
+Only use this for independent, read-only work. A skipped label grants no
+permission. Other providers can construct `GlideInspectionSelection` with
+their own asynchronous producer of complete, independent names.
+
+Consume `try await selection.next()` serially until nil. Bind each name to
+the original app instance and a fresh authorized observation. Use ordinary
+session admission, delivery receipts and final verification for each read.
+Cancel the selection on steering, changed scope or stale targets. Cancellation
+discards buffered names. It cannot reverse a completed inspection.
+
+LiveInspector uses this path for explicitly named multi-app comparisons
+with `--on-device --require-all`. Its signed `firstReadLead` duration measures
+from receipt of the first read to selector completion. A positive duration
+means the first read completed while selection was still running. Completion
+of the selector provides no evidence about later answer generation.

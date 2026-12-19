@@ -157,6 +157,11 @@ import GlideKit
             var reads = Set<String>()
             var verified = [String:String]()
             var sequence:UInt64 = 0
+            var selection:GlideInspectionSelection?
+            defer {selection?.cancel()}
+            let combined = requireAll && names.count > 1 && names.count <= 12 &&
+                GlideInspectionRouter.candidates(goal:goal,running:names,ignoringCase:true).count == names.count
+            var firstRead:ContinuousClock.Instant?
             while true {
                 let remaining = names.filter {verified[$0] == nil}
                 let scope = "Only these unread applications are available for inspection: "+remaining.joined(separator:", ")
@@ -169,6 +174,13 @@ import GlideKit
                 let complete = verified.count == ids.count
                 let turn = try planner.submit(observation:facts+(!requireAll || complete ? "" : "\nRequired evidence still missing. Inspect another requested app from the unread list."))
                 if complete {
+                    if let pass = selection {
+                        guard try await pass.next() == nil else {throw Failure.staleApp}
+                        if let firstRead, let finished = pass.finishedAt {
+                            emit(["firstReadLead":String(describing:firstRead.duration(to:finished))])
+                        }
+                        selection = nil
+                    }
                     let versions = GlideSourceReadings(verified)
                     let labels = Dictionary(uniqueKeysWithValues:versions.sources.map {
                         ($0,versions.entries(for:$0).first?.id ?? "")
@@ -195,12 +207,26 @@ import GlideKit
                     emit(["result":reply,"status":decision.operation.rawValue])
                     break
                 }
-                let result = try await GlideDeviceInference.propose(turn,goal:goal,boundApp:bound,
-                    readOnly:true,allowsDone:bound != nil && !requireAll,unreadSources:remaining)
-                let decision = result.decision
+                let decision:GlideDecision
+                if combined {
+                    if selection == nil {
+                        selection = try GlideDeviceInference.inspections(goal:goal,allowed:remaining)
+                    }
+                    guard let name = try await selection?.next() else {
+                        emit(["status":"blocked","result":"Missing a required source selection."])
+                        break
+                    }
+                    decision = .init(operation:.inspect,app:name)
+                } else {
+                    decision = try await GlideDeviceInference.propose(turn,goal:goal,boundApp:bound,
+                        readOnly:true,allowsDone:bound != nil && !requireAll,unreadSources:remaining).decision
+                }
                 do {try session.requireDelivered(source)}
                 catch Session.Channel.Failure.changedFrame {
                     // No command ran. Carry only independently verified versions.
+                    selection?.cancel()
+                    selection = nil
+                    firstRead = nil
                     planner = GlideEngineSession(goal:goal)
                     continue
                 }
@@ -227,6 +253,7 @@ import GlideKit
                 try feed.append(line)
                 guard let latest else {throw Failure.staleApp}
                 let receipt = try await latest.value()
+                if firstRead == nil {firstRead = .now}
                 guard let (id,version) = lastVersion, id == receipt.id else {throw Failure.staleApp}
                 bound = names[i]
                 let lineResult = names[i]+" installed version "+version

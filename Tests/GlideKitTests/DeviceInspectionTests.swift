@@ -4,6 +4,23 @@ import XCTest
 @testable import GlideKit
 
 final class DeviceInspectionTests:XCTestCase {
+    func testPrefixWaitsForEarlierProperties() throws {
+        guard #available(macOS 26.0,*) else {throw XCTSkip("Requires Foundation Models")}
+        let data = try GeneratedContent(json:#"{"source0":"skip","source1":"inspect","source2":"ins"#)
+        XCTAssertEqual(GlideDeviceInference.inspectionPrefix(data,count:3),[false,true])
+    }
+
+    @MainActor func testInspectionPassDeliversOnceAndRetiresBufferedNames() async throws {
+        let pass = GlideInspectionSelection {emit in emit("First");emit("Second");emit("Third")}
+        let first = try await pass.next()
+        let second = try await pass.next()
+        XCTAssertEqual(first,"First")
+        XCTAssertEqual(second,"Second")
+        pass.cancel()
+        do {_ = try await pass.next();XCTFail("Cancelled read escaped")}
+        catch is CancellationError {}
+    }
+
     func testSourceBoundary() throws {
         guard #available(macOS 26.0,*) else {throw XCTSkip("Requires Foundation Models")}
         let allowed = ["Mail","Mail Plus"]
