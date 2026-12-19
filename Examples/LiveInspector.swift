@@ -46,7 +46,18 @@ import GlideKit
 
     static func run(provider:Provider? = nil, scope:[String]? = nil) async throws {
         let offsets = CommandLine.arguments.dropFirst().first == "--live-offsets"
-        let live = offsets || CommandLine.arguments.dropFirst().first == "--live"
+        var socket:GlideDuplexSocket?
+        if CommandLine.arguments.dropFirst().first == "--socket" {
+            guard let address = ProcessInfo.processInfo.environment["GLIDE_PROVIDER_SOCKET"],
+                  let url = URL(string:address) else {throw Failure.missingScope}
+            socket = try GlideDuplexSocket(request:URLRequest(url:url))
+        }
+        defer {socket?.cancel()}
+        func publish<T:Encodable>(_ value:T) {
+            emit(value)
+            socket?.publish(value)
+        }
+        let live = socket != nil || offsets || CommandLine.arguments.dropFirst().first == "--live"
         let responses = CommandLine.arguments.dropFirst().first == "--responses"
         let device = provider != nil || CommandLine.arguments.dropFirst().first == "--on-device"
         let requireAll = provider != nil || device && CommandLine.arguments.dropFirst(2).first == "--require-all"
@@ -89,10 +100,10 @@ import GlideKit
             case .observation(_,let frame,let apps,_):
                 if live || device {
                     delivered = apps
-                    emit(Snapshot(observation:frame.id,apps:apps))
-                } else {emit(apps)}
+                    publish(Snapshot(observation:frame.id,apps:apps))
+                } else {publish(apps)}
             case .delivery(_, .result(let receipt)):
-                emit(receipt)
+                publish(receipt)
                 refresh?()
             default: break
             }
@@ -101,17 +112,17 @@ import GlideKit
             refresh = { [weak session] in
                 guard let session else {return}
                 do {_ = try session.observe(snapshot(),captured:.now)}
-                catch {session.stop()}
+                catch {session.stop();socket?.cancel()}
             }
         }
-        defer {session.stop()}
+        defer {session.stop();socket?.cancel()}
         let initial = try snapshot()
         let (frame,_) = try await session.deliver(initial,captured:.now)
         var last = initial
         let monitor = Task { @MainActor in
             while !Task.isCancelled {
                 try await Task.sleep(for:.milliseconds(200))
-                guard let next = try? snapshot() else {session.stop();return}
+                guard let next = try? snapshot() else {session.stop();socket?.cancel();return}
                 if next != last {
                     _ = try session.observe(next,captured:.now)
                     last = next
@@ -140,12 +151,12 @@ import GlideKit
                       let version = info.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String
                 else {throw Failure.staleApp}
                 lastVersion = (attempt.id,version)
-                emit(["command":attempt.id.uuidString,"bundle":bundle,"active":String(app.active),"version":version])
+                publish(["command":attempt.id.uuidString,"bundle":bundle,"active":String(app.active),"version":version])
             },accepted:{ sequence,submission in
                 latest = submission
                 var ready = ["ready":submission.id.uuidString,"sequence":String(sequence)]
                 if let callID {ready["call_id"] = callID}
-                emit(ready)
+                publish(ready)
             })
         }
         let feed:Session.CommandFeed
@@ -163,16 +174,23 @@ import GlideKit
                       let version = Bundle(url:url)?.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String
                 else {throw Failure.staleApp}
                 lastVersion = (attempt.id,version)
-                emit(["command":attempt.id.uuidString,"bundle":bundle,"active":String(app.isActive),"version":version])
+                publish(["command":attempt.id.uuidString,"bundle":bundle,"active":String(app.isActive),"version":version])
             },stale:{ sequence,id in
-                emit(["stale":id.uuidString,"sequence":String(sequence)])
+                publish(["stale":id.uuidString,"sequence":String(sequence)])
             },accepted:{ sequence,source,job in
                 latest = job
-                emit(["ready":job.id.uuidString,"sequence":String(sequence),
+                publish(["ready":job.id.uuidString,"sequence":String(sequence),
                       "observation":source.id.uuidString,"captureToAdmission":String(describing:source.captured.duration(to:.now))])
             })
         } else {feed = try makeFeed(frame,initial,first:0)}
         defer {feed.cancel()}
+        if let socket {
+            try await socket.run(admit:{try feed.append($0)},drain:{
+                try feed.finish()
+                _ = try await latest?.value()
+            })
+            return
+        }
         if device {
             if provider == nil {guard #available(macOS 26.0,*) else {throw Failure.missingScope}}
             let names = try ids.map {id -> String in
@@ -207,12 +225,12 @@ import GlideKit
                 let decision:GlideDecision
                 do {
                     decision = try await session.infer(on:source,reading:dependencies) {
-                        emit(["inference":source.id.uuidString,"phase":complete ? "summary" : "selection"])
+                        publish(["inference":source.id.uuidString,"phase":complete ? "summary" : "selection"])
                         if complete {
                             if let pass = selection {
                                 guard try await pass.next() == nil else {throw Failure.staleApp}
                                 if let firstRead, let finished = pass.finishedAt {
-                                    emit(["firstReadLead":String(describing:firstRead.duration(to:finished))])
+                                    publish(["firstReadLead":String(describing:firstRead.duration(to:finished))])
                                 }
                                 selection = nil
                             }
@@ -253,7 +271,7 @@ import GlideKit
                     }
                     try session.requireEvidence(source,reading:dependencies)
                 } catch Session.Channel.Failure.changedFrame {
-                    emit(["retired":source.id.uuidString])
+                    publish(["retired":source.id.uuidString])
                     // No command ran. Carry only independently verified versions.
                     selection?.cancel()
                     selection = nil
@@ -265,7 +283,7 @@ import GlideKit
                 if complete || decision.operation == .done || decision.operation == .blocked {
                     try planner.admit(decision,for:turn)
                     try planner.report(decision.message,for:turn)
-                    emit(["result":decision.message,"status":decision.operation.rawValue])
+                    publish(["result":decision.message,"status":decision.operation.rawValue])
                     break
                 }
                 // Local routing may name an app to open. Only read its
@@ -274,7 +292,7 @@ import GlideKit
                       decision.actions.isEmpty else {throw Failure.outsideScope}
                 let matches = names.indices.filter {names[$0].caseInsensitiveCompare(decision.app) == .orderedSame}
                 guard matches.count == 1, let i = matches.first, reads.insert(ids[i]).inserted else {
-                    emit(["status":"blocked","result":"The requested source was unavailable or already inspected."])
+                    publish(["status":"blocked","result":"The requested source was unavailable or already inspected."])
                     break
                 }
                 try planner.admit(.init(operation:.inspect,app:names[i]),for:turn)
@@ -303,7 +321,7 @@ import GlideKit
             for try await line in FileHandle.standardInput.bytes.lines {
                 let chunk = try JSONDecoder().decode(Chunk.self,from:Data(line.utf8))
                 try feed.append(chunk.bytes,at:chunk.offset)
-                if let next = feed.nextOffset {emit(["nextOffset":next])}
+                if let next = feed.nextOffset {publish(["nextOffset":next])}
             }
             try feed.finish()
             _ = try await latest?.value()

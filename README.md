@@ -1049,3 +1049,32 @@ candidate identities. Check `finishedAt` at submission if the host should
 never wait for a cold selector. Completion alone does not establish that
 the set was valid. Consume and validate it after authorization. Cancel on
 correction and discard it if any original application has been replaced.
+
+### Duplex provider connection
+
+Use `GlideDuplexSocket(request:)` with a host-authorized WSS request. For
+local relays, unencrypted WS is limited to loopback IPs. The connection
+is single use. Publish scoped observations and individual command receipts
+with `publish`, including the initial observation before calling `run`.
+The writer runs independently while the reader admits complete records.
+Keep the session alive until drain completes and stop it on any error.
+
+```swift
+defer { session.stop(); socket.cancel() }
+try await socket.run(admit: { try feed.append($0) }, drain: {
+    try feed.finish()
+    _ = try await latest?.value()
+})
+```
+
+For the read-only example, set `GLIDE_PROVIDER_SOCKET` to your endpoint
+and launch `LiveInspector --socket` with allowed running bundle IDs.
+Each outbound message contains one JSON event from the live example.
+Reply with one compact JSON object per text or binary message, no newline.
+Include the exact observation UUID used for the decision, a zero-based
+sequence and the bundle ID to inspect. A stale decision consumes its sequence
+and sends a stale notice. Wait for a result matching the ready command ID
+and use the new observation for subsequent work. Send `{"finish":true}`
+to drain admitted work and close. Disconnect aborts the session. Never use
+speculative model fragments as committed records. Continuous transport
+alone cannot guarantee a provider incorporates updates during generation.
