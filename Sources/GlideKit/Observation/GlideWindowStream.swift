@@ -11,7 +11,7 @@ public final class GlideWindowStream: NSObject, SCStreamOutput, SCStreamDelegate
     private let context = CIContext()
     private let discard = OSAllocatedUnfairLock(initialState:false)
     @MainActor private var earliest:CMTime?
-    @MainActor private var afterInput:CMTime?
+    private let pictures = GlidePictureFence()
     @MainActor private var recovery:Task<Void,Never>?
     @MainActor public func requireCapture(after time:CMTime,window:SCWindow) {
         requireCapture(after:time,window:window,delay:.milliseconds(350))
@@ -19,9 +19,8 @@ public final class GlideWindowStream: NSObject, SCStreamOutput, SCStreamDelegate
 
     /// Arm a fallback for a quiet window without waiting on the input path.
     @MainActor public func requireCapture(after time:CMTime,window:SCWindow,delay:Duration) {
-        guard time.isNumeric, afterInput.map({time >= $0}) ?? true, window.windowID == sourceID else {return}
+        guard window.windowID == sourceID, pictures.advance(after:time) else {return}
         recovery?.cancel()
-        afterInput = time
         guard let source = stream else {return}
         // A static window can deliver only idle buffers after a no-op.
         // Take one new still if the stream has supplied no post-input frame.
@@ -33,11 +32,12 @@ public final class GlideWindowStream: NSObject, SCStreamOutput, SCStreamDelegate
                 let filter = SCContentFilter(desktopIndependentWindow:window)
                 let config = Self.configuration(window,filter:filter)
                 let started = CMClockGetTime(CMClockGetHostTimeClock())
+                guard let permit = self.pictures.reserve(started) else {return}
                 let image = try await InspectionDeadline.run(until:deadline) {
                     try await SCScreenshotManager.captureImage(contentFilter:filter,configuration:config)
                 }
                 try Task.checkCancellation()
-                guard self.stream === source, started > time,
+                guard self.stream === source, self.pictures.commit(permit),
                       self.admission.accept(started,focus:.shared) else {return}
                 self.deliver(image,started)
             } catch {
@@ -54,7 +54,7 @@ public final class GlideWindowStream: NSObject, SCStreamOutput, SCStreamDelegate
     }
     @MainActor private var sourceID:CGWindowID?
     @MainActor private var stream: SCStream?
-    private let queued = LatestFrame<CGImage>()
+    private let queued = LatestFrame<(CGImage,GlidePictureFence.Permit)>()
     @MainActor private var admission = FrameAdmission()
     @MainActor public var deliver: @MainActor (CGImage,CMTime) -> Void = { _,_ in }
     @MainActor public var inspectionTimedOut: @MainActor () -> Void = {}
@@ -94,6 +94,7 @@ public final class GlideWindowStream: NSObject, SCStreamOutput, SCStreamDelegate
     @MainActor public func stop() {
         recovery?.cancel()
         recovery = nil
+        pictures.stop()
         queued.close()
         admission.close()
         stream?.stopCapture(completionHandler:nil)
@@ -104,6 +105,7 @@ public final class GlideWindowStream: NSObject, SCStreamOutput, SCStreamDelegate
             guard let self, self.stream === stream, !self.admission.closed else {return}
             self.recovery?.cancel()
             self.recovery = nil
+            self.pictures.stop()
             self.queued.close()
             self.admission.close()
             self.stream = nil
@@ -116,15 +118,17 @@ public final class GlideWindowStream: NSObject, SCStreamOutput, SCStreamDelegate
               let buffer = sample.imageBuffer else { return }
         let frame = CIImage(cvPixelBuffer: buffer)
         let pts = sample.presentationTimeStamp
-        guard let cg = context.createCGImage(frame, from: frame.extent), queued.offer(cg,at:pts) else {return}
+        guard let permit = pictures.reserve(pts),
+              let cg = context.createCGImage(frame, from: frame.extent),
+              queued.offer((cg,permit),at:pts) else {return}
         Task { @MainActor [weak self] in
-            guard let self, self.stream === stream, let (time,image) = self.queued.take(),
-                  self.afterInput.map({time > $0}) ?? true,
+            guard let self, self.stream === stream, let (time,pair) = self.queued.take(),
+                  self.pictures.commit(pair.1),
                   self.earliest.map({time >= $0}) ?? true,
                   self.admission.accept(time,focus:.shared) else {return}
             self.recovery?.cancel()
             self.recovery = nil
-            self.deliver(image,time)
+            self.deliver(pair.0,time)
         }
     }
 }
