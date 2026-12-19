@@ -1,0 +1,39 @@
+import XCTest
+@testable import GlideKit
+
+final class ChatProviderTests:XCTestCase {
+    func testFragmentsAreProvisionalUntilCleanStop() throws {
+        var parser = GlideChatProvider.Parser()
+        XCTAssertNil(try parser.consume(": processing"))
+        let line = #"data: {"choices":[{"index":0,"delta":{"content":"{\"command\":\"done\"}"},"finish_reason":null}]}"#
+        guard case .delta(0,_) = try parser.consume(line) else {return XCTFail()}
+        var partial = parser
+        XCTAssertThrowsError(try partial.consume("data: [DONE]"))
+        XCTAssertNil(try parser.consume(#"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#))
+        XCTAssertNil(try parser.consume(#"data: {"choices":[],"usage":{"total_tokens":7}}"#))
+        guard case .command(let object) = try parser.consume("data: [DONE]") else {return XCTFail()}
+        XCTAssertEqual(object["command"] as? String,"done")
+        XCTAssertThrowsError(try parser.consume("data: [DONE]"))
+    }
+
+    func testInvalidCompletionIsNeverPublished() {
+        for line in [
+            #"{"choices":[{"index":0,"delta":{},"finish_reason":"error"}],"error":{"type":"upstream"}}"#,
+            #"{"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}"#,
+            #"{"choices":[{"index":0,"delta":{"refusal":"no"}}]}"#,
+            #"{"choices":[{"index":0,"delta":{"tool_calls":[]}}]}"#
+        ] {
+            var parser = GlideChatProvider.Parser()
+            XCTAssertThrowsError(try parser.consume("data: "+line))
+        }
+    }
+
+    @MainActor func testRejectUntrustedEndpointAndOrphanedUpdates() async throws {
+        let bad = URLRequest(url:URL(string:"http://example.org/chat")!)
+        XCTAssertThrowsError(try GlideDuplexEngine(chatRequest:bad,model:"test"))
+        let adapter = try GlideChatProvider(request:URLRequest(url:URL(string:"http://127.0.0.1:8080")!),
+            model:"test",publish:{_ in XCTFail()},failed:{_ in XCTFail()})
+        let update = ["type":"update","decision":UUID().uuidString,"evidence":UUID().uuidString]
+        XCTAssertThrowsError(try adapter.receive(JSONEncoder().encode(update)))
+    }
+}

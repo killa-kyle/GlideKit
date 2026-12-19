@@ -1228,3 +1228,32 @@ and checks that every further upload has its own acknowledged retirement.
 A change during handoff can stage before the next permit arrives.
 The stream is sealed on completion. Check the live target again before
 acting. Never use a refreshed answer to authorize an old input target.
+
+### Streaming Chat Completions without a relay
+
+Use the same desktop engine with a Chat Completions endpoint that streams
+SSE and follows JSON schemas in its prompt. The request supplies the URL
+and any authentication headers. The host selects the model.
+
+```swift
+let engine = try GlideDuplexEngine(chatRequest: request, model: model)
+```
+
+Use the same `exchange`, `report`, `update` and `finish` calls as for
+WebSocket. HTTPS and HTTP on 127.0.0.1 are supported. Redirects are
+refused. Vision requires a model accepting base64 JPEG image parts.
+Only use an endpoint you trust with the approved task and observations.
+
+The Swift adapter sends a full observation and available delivery receipts.
+A change cancels the current HTTP stream and requests a new completion
+with the original observation and ordered updates for that decision.
+This may incur additional charges. Cancellation cannot guarantee that a
+remote provider stops billing. Deltas are provisional. Only a clean stop
+followed by the end marker publishes a command to host validation.
+This adapter does not offer independent read tools or execution previews.
+
+For a separate process see `Examples/ChatProvider.swift`. Supply
+`GLIDE_CHAT_URL`, `GLIDE_CHAT_MODEL` and optionally `GLIDE_CHAT_KEY`
+only to that process. Connect trusted, newline-delimited host records
+on stdin to engine records on stdout, one task per process. The diagnostic
+flag `GLIDE_CHAT_TRACE=1` adds phase records for a test harness only.

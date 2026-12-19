@@ -6,7 +6,8 @@ import ImageIO
 /// Admission, target validation and execution stay in the calling host.
 @MainActor public final class GlideDuplexEngine {
     public enum Failure:Error {case closed, busy, invalid, timeout}
-    private let socket:GlideDuplexSocket
+    private let socket:GlideDuplexSocket?
+    private var chat:GlideChatProvider?
     private var reader:Task<Void,Never>?
     private var timeout:Task<Void,Never>?
     public enum Decision:Sendable {
@@ -102,8 +103,29 @@ import ImageIO
         socket = try GlideDuplexSocket(request:request)
     }
 
+    /// Use a caller-selected Chat Completions endpoint without a relay.
+    /// Request headers stay in the adapter. A new evidence ID replaces the
+    /// active SSE request while this engine keeps the native session alive.
+    public init(chatRequest:URLRequest,model:String,phase:@escaping (GlideChatProvider.Phase)->Void = {_ in}) throws {
+        socket = nil
+        chat = try GlideChatProvider(request:chatRequest,model:model,publish:{ [weak self] data in
+            do {try self?.receive(data)} catch {self?.end(error)}
+        },phase:phase,failed:{ [weak self] error in self?.end(error) })
+    }
+
+    private func publish<T:Encodable>(_ event:T) {
+        do {publishJSON(try JSONEncoder().encode(event))} catch {end(error)}
+    }
+
+    private func publishJSON(_ data:Data) {
+        if let socket {socket.publishJSON(data)}
+        else if let chat {
+            do {try chat.receive(data)} catch {end(error)}
+        }
+    }
+
     private func start() {
-        guard reader == nil else {return}
+        guard let socket, reader == nil else {return}
         reader = Task { [weak self,socket] in
             do {
                 try await socket.run(admit:{ [weak self] bytes in
@@ -145,7 +167,7 @@ import ImageIO
                     message["source"] = source
                     message["receipt"] = try self.reads.complete(source).uuidString
                     message["content"] = input.content
-                    self.socket.publishJSON(try JSONSerialization.data(withJSONObject:message))
+                    self.publishJSON(try JSONSerialization.data(withJSONObject:message))
                 } catch {
                     guard let self, self.current == current, self.pending != nil else {return}
                     self.end(error)
@@ -220,7 +242,7 @@ import ImageIO
                     guard self?.current?.decision == binding.decision, self?.pending != nil else {return}
                     self?.end(Failure.timeout)
                 }
-                socket.publishJSON(bytes)
+                publishJSON(bytes)
                 opened(binding.decision)
             }
         } onCancel: {
@@ -229,7 +251,7 @@ import ImageIO
                       let waiting = pending else {return}
                 pending = nil
                 timeout?.cancel()
-                socket.publish(["type":"cancel","decision":latest.decision.uuidString,
+                publish(["type":"cancel","decision":latest.decision.uuidString,
                                 "evidence":latest.evidence.uuidString])
                 waiting.resume(throwing:CancellationError())
             }
@@ -253,7 +275,7 @@ import ImageIO
         current = binding
         progress = Progress()
         previewPending = false
-        socket.publishJSON(bytes)
+        publishJSON(bytes)
     }
 
     /// A provider may overlap the rest of generation with this local read.
@@ -263,7 +285,7 @@ import ImageIO
               let current, current == Binding(decision:item.decision,evidence:item.evidence)
         else {return false}
         previewPending = true
-        socket.publish(["type":"inspecting","decision":item.decision.uuidString,"evidence":item.evidence.uuidString])
+        publish(["type":"inspecting","decision":item.decision.uuidString,"evidence":item.evidence.uuidString])
         return true
     }
 
@@ -272,7 +294,7 @@ import ImageIO
               let current, current == Binding(decision:item.decision,evidence:item.evidence)
         else {return false}
         previewPending = false
-        socket.publish(["type":available ? "inspected" : "unavailable",
+        publish(["type":available ? "inspected" : "unavailable",
                         "decision":item.decision.uuidString,"evidence":item.evidence.uuidString])
         return true
     }
@@ -316,7 +338,7 @@ import ImageIO
             message["content"] = input.content
             guard let data = try? JSONSerialization.data(withJSONObject:message) else {return}
             self.lastPreview[command] = (timing.captured,jpeg)
-            self.socket.publishJSON(data)
+            self.publishJSON(data)
         }
     }
 
@@ -327,7 +349,7 @@ import ImageIO
         case .ready(let id):
             guard let current, issued[id] == nil else {return}
             issued[id] = current
-            socket.publish(["type":"ready","decision":current.decision.uuidString,
+            publish(["type":"ready","decision":current.decision.uuidString,
                             "evidence":current.evidence.uuidString,"command_id":id.uuidString])
         case .result(let receipt):
             guard let binding = issued.removeValue(forKey:receipt.id) else {return}
@@ -343,7 +365,7 @@ import ImageIO
             let evidence:UUID
             let result:GlideCommandResult
         }
-        socket.publish(Report(decision:binding.decision,evidence:binding.evidence,result:receipt))
+        publish(Report(decision:binding.decision,evidence:binding.evidence,result:receipt))
     }
 
     private func end(_ error:Error) {
@@ -353,7 +375,8 @@ import ImageIO
         resetReads()
         timeout?.cancel()
         reader?.cancel()
-        socket.cancel()
+        socket?.cancel()
+        chat?.stop()
         pending?.resume(throwing:error)
         pending = nil
     }
@@ -367,7 +390,7 @@ import ImageIO
             self?.end(Failure.timeout)
         }
         defer {deadline.cancel();cancel()}
-        try await socket.finishSending()
+        try await socket?.finishSending()
     }
 
     public func cancel() {end(CancellationError())}
