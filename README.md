@@ -728,6 +728,37 @@ from the final response or after a disconnect. Use this mode only if each
 completed call is independently binding. Whole-decision providers retain
 their existing completion checks.
 
+### Send evidence during a running response
+
+For a provider supporting [Responses mid-turn steering](https://developers.openai.com/api/docs/guides/steering),
+pass a `steeringObserver` to `GlideContinuousLoop.exchange`. Run the
+observation producer independently of the exchange. Each `.started(token)`
+opens an opportunity to send an updated instruction or fresh approved
+evidence, including images.
+
+```swift
+func forward(_ evidence: GlideVisionInput, on token: UUID,
+             through loop: GlideContinuousLoop) async throws {
+    try await loop.steer(evidence, on: token)
+}
+```
+
+A token targets that response once. The observer runs synchronously on
+the transport actor, so forward events to your application without
+blocking. A `.queued` receipt means the server accepted the input. It can
+finish the original output item before emitting `.retired` and starting a
+successor automatically. Keep receiving on the same exchange. Only the
+last completed payload can become a decision. Earlier deltas are provisional
+and must never dispatch input. Revalidate the latest evidence at admission.
+
+This adapter supports whole decisions without outstanding tool calls.
+The exchange deadline covers the entire chain. On failure, stale token,
+or missing tool results, reobserve and reconcile any effects before
+starting a new request. Never blindly replay an accepted update. The
+provider can create multiple billable responses on one client request.
+This mechanism does not establish that a single decoder continuously
+changes its already emitted output.
+
 ### Bind feedback to a decision
 
 Create a `GlideInferenceFeedback` per instruction. On a verified capture,
