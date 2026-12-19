@@ -23,6 +23,7 @@ extension GlideFunctionStream {
         events:AsyncThrowingStream<Data,Error>, allowing:Set<String>,
         scheduler:GlideCommandScheduler,
         commandLines:Bool = false,
+        lineFormat:GlideCommandLines.Format = .responses,
         usage:@escaping @Sendable (GlideResponseUsage)->Void = {_ in},
         perform:@escaping @MainActor (Call) async throws -> String,
         receipt:@escaping @MainActor (Receipt) -> Void
@@ -31,11 +32,11 @@ extension GlideFunctionStream {
         return try await withThrowingTaskGroup(of:ContinuousClock.Instant?.self) { group in
             group.addTask {
                 var parser = GlideFunctionStream(allowing:allowing)
-                var lines = GlideCommandLines(allowing:allowing)
+                var lines = GlideCommandLines(allowing:allowing,format:lineFormat)
                 var accepted = [Call]()
                 for try await data in events {
                     try Task.checkCancellation()
-                    if commandLines {
+                    if commandLines || lineFormat == .chatCompletions {
                         let calls = try lines.receive(data)
                         let now = ContinuousClock.now
                         for call in calls {writer.yield(Submission(call:call,received:now))}
@@ -99,6 +100,7 @@ extension GlideFunctionStream {
         session:URLSession, request:URLRequest, allowing:Set<String>,
         scheduler:GlideCommandScheduler,
         commandLines:Bool = false,
+        lineFormat:GlideCommandLines.Format = .responses,
         usage:@escaping @Sendable (GlideResponseUsage)->Void = {_ in},
         perform:@escaping @MainActor (Call) async throws -> String,
         receipt:@escaping @MainActor (Receipt) -> Void
@@ -120,6 +122,6 @@ extension GlideFunctionStream {
             } catch {writer.finish(throwing:error)}
         }
         defer {reader.cancel()}
-        return try await dispatch(events:events,allowing:allowing,scheduler:scheduler,commandLines:commandLines,usage:usage,perform:perform,receipt:receipt)
+        return try await dispatch(events:events,allowing:allowing,scheduler:scheduler,commandLines:commandLines,lineFormat:lineFormat,usage:usage,perform:perform,receipt:receipt)
     }
 }

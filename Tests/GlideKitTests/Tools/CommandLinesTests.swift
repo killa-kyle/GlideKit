@@ -59,3 +59,29 @@ final class CommandLinesTests:XCTestCase {
         XCTAssertThrowsError(try stream.receive(end(second)))
     }
 }
+
+extension CommandLinesTests {
+    func chat(_ part:String,id:String = "turn",reason:String? = nil,role:String = "assistant") throws -> Data {
+        let choice:Object = ["index":0,"delta":["role":role,"content":part],"finish_reason":reason as Any]
+        return try JSONSerialization.data(withJSONObject:["id":id,"choices":[choice],"usage":["prompt_tokens":21]])
+    }
+    func testChatCommitsMultipleLinesBeforeStop() throws {
+        var stream = GlideCommandLines(allowing:["edit"],format:.chatCompletions)
+        XCTAssertTrue(try stream.receive(chat(first)).isEmpty)
+        XCTAssertEqual(try stream.receive(chat("\n"+second+"\n")).map(\.id),["1","2"])
+        XCTAssertFalse(stream.completed)
+        XCTAssertTrue(try stream.receive(chat("",reason:"stop")).isEmpty)
+        XCTAssertEqual(stream.usage?.inputTokens,21)
+        XCTAssertTrue(stream.completed)
+        XCTAssertThrowsError(try stream.receive(chat(first+"\n")))
+    }
+    func testChatCannotSpliceOrReplay() throws {
+        for invalid in [try chat(second,id:"next"),try chat(second,reason:"length"),
+                        try chat(second,role:"user"),try chat(first+"\n")] {
+            var stream = GlideCommandLines(allowing:["edit"],format:.chatCompletions)
+            XCTAssertEqual(try stream.receive(chat(first+"\n")).count,1)
+            XCTAssertThrowsError(try stream.receive(invalid))
+            XCTAssertThrowsError(try stream.receive(chat(second,reason:"stop")))
+        }
+    }
+}

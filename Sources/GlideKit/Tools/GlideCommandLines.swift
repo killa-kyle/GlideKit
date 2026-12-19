@@ -11,6 +11,8 @@ public struct GlideCommandLines:Sendable {
     Replace the example name and arguments with the requested operation.
     Escape newlines inside strings. No markdown, commentary or final summary.
     """
+    public enum Format:Sendable {case responses, chatCompletions}
+    private let format:Format
     private let allowed:Set<String>
     private var responseID:String?
     private var itemID:String?
@@ -21,7 +23,10 @@ public struct GlideCommandLines:Sendable {
     private var sealed = false
     public private(set) var completed = false
     public private(set) var usage:GlideResponseUsage?
-    public init(allowing:Set<String>) {allowed = allowing}
+    public init(allowing:Set<String>,format:Format = .responses) {
+        allowed = allowing
+        self.format = format
+    }
 
     public mutating func receive(_ bytes:Data) throws -> [GlideFunctionStream.Call] {
         typealias Object = [String:Any]
@@ -29,7 +34,13 @@ public struct GlideCommandLines:Sendable {
         guard !sealed else {throw GlideFunctionStream.Failure.closed}
         sealed = true
         guard bytes.count <= 2_097_152,
-              let event = try JSONSerialization.jsonObject(with:bytes) as? Object,
+              let event = try JSONSerialization.jsonObject(with:bytes) as? Object else {throw invalid}
+        if format == .chatCompletions {
+            let calls = try chat(event)
+            sealed = completed
+            return calls
+        }
+        guard
               let type = event["type"] as? String else {throw invalid}
         if let id = event["response_id"] {guard let responseID, id as? String == responseID else {throw invalid}}
         var result = [GlideFunctionStream.Call]()
@@ -56,12 +67,7 @@ public struct GlideCommandLines:Sendable {
             guard let itemID, event["item_id"] as? String == itemID,
                   event["content_index"] as? Int == 0, let delta = event["delta"] as? String,
                   text.count + delta.utf8.count <= 2_097_152 else {throw invalid}
-            let start = text.count
-            text.append(contentsOf:delta.utf8)
-            for end in start..<text.count where text[end] == 10 {
-                result.append(try parse(end))
-                offset = end+1
-            }
+            result = try append(delta)
         case "response.completed":
             guard let responseID, let itemID, let body = event["response"] as? Object,
                   body["id"] as? String == responseID, body["status"] as? String == "completed",
@@ -88,6 +94,56 @@ public struct GlideCommandLines:Sendable {
         }
         sealed = false
         return result
+    }
+
+    private mutating func append(_ delta:String) throws -> [GlideFunctionStream.Call] {
+        var result = [GlideFunctionStream.Call]()
+        let start = text.count
+        text.append(contentsOf:delta.utf8)
+        for end in start..<text.count where text[end] == 10 {
+            result.append(try parse(end))
+            offset = end+1
+        }
+        return result
+    }
+
+    // Chat streams have no terminal replay. Bind all deltas to one assistant
+    // choice and commit an unterminated last line only on a clean stop.
+    private mutating func chat(_ event:[String:Any]) throws -> [GlideFunctionStream.Call] {
+        typealias Object = [String:Any]
+        let invalid = GlideFunctionStream.Failure.invalidEvent
+        guard !completed, event["error"] == nil, let id = event["id"] as? String, !id.isEmpty,
+              responseID == nil || responseID == id,
+              let choices = event["choices"] as? [Object], choices.count == 1,
+              let choice = choices.first, let index = choice["index"] as? NSNumber,
+              CFGetTypeID(index) != CFBooleanGetTypeID(), index.stringValue == "0",
+              let delta = choice["delta"] as? Object,
+              delta["role"] == nil || delta["role"] as? String == "assistant"
+        else {throw invalid}
+        responseID = id
+        for key in ["refusal","tool_calls","function_call"] {
+            if let value = delta[key], !(value is NSNull) {throw invalid}
+        }
+        let content = delta["content"]
+        guard content == nil || content is NSNull || content is String else {throw invalid}
+        let part = content as? String ?? ""
+        guard text.count + part.utf8.count <= 2_097_152 else {throw invalid}
+        let stop = choice["finish_reason"]
+        guard stop == nil || stop is NSNull || stop as? String == "stop" else {throw invalid}
+        var calls = try append(part)
+        if stop as? String == "stop" {
+            if offset < text.count {calls.append(try parse(text.count))}
+            guard count > 0 else {throw invalid}
+            completed = true
+            if var fields = event["usage"] as? Object {
+                fields["input_tokens"] = fields["prompt_tokens"]
+                fields["output_tokens"] = fields["completion_tokens"]
+                fields["input_tokens_details"] = fields["prompt_tokens_details"]
+                fields["output_tokens_details"] = fields["completion_tokens_details"]
+                usage = GlideResponseUsage(response:["usage":fields])
+            }
+        }
+        return calls
     }
 
     private static func assistant(_ item:[String:Any])->Bool {

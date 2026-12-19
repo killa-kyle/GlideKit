@@ -1460,6 +1460,20 @@ and never retry the entire stream. The host owns request credentials,
 timeouts and redirect policy. No observer, logging or approval UI is
 installed by this API.
 
+### Streaming command lines
+
+For text models, include `GlideCommandLines.instructions` and describe your
+allowed operations and argument schemas. Set `commandLines: true` on
+`GlideFunctionStream.dispatch`. The default format accepts Responses SSE.
+For Chat Completions, also pass `lineFormat: .chatCompletions` and send
+one streaming choice. Pass decoded SSE data bodies if using your own transport.
+
+Each newline commits one complete, sequential JSON command. The last
+line can also commit at a successful stop. Never use this mode when a
+later instruction could revise an earlier operation. A malformed tail
+stops the stream and cannot roll back earlier writes. Chat timing ends
+at the stop chunk. Usage sent only in a later trailer is unavailable.
+
 ### Pipelining independent MCP actions
 
 Hosts that stream complete calls can send the next independent
