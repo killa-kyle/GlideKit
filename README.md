@@ -1267,7 +1267,13 @@ admits the completed decision call before the response tail. A revision
 during generation sends fresh evidence and cancels the superseded response
 on the same connection. This is response replacement, not in-place
 steering of an active generation.
-Neither adapter offers independent read tools or execution previews.
+For independent read-only tasks, supply at least two authorized names
+to Realtime's `exchange(body:sources:inspect:)`. This opts the exchange
+into inspection. Each complete name in the streamed tool call starts
+an independent local read. The engine returns the ordered selection
+after the tool call seals and every requested read completes. The host
+must revalidate the windows and send the observations in the next
+exchange. Partial arguments never authorize desktop input.
 
 For a separate process see `Examples/ChatProvider.swift`. Supply
 `GLIDE_CHAT_URL`, `GLIDE_CHAT_MODEL` and optionally `GLIDE_CHAT_KEY`

@@ -26,9 +26,21 @@ import ImageIO
         var allowed = Set<String>()
         private(set) var requested = Set<String>()
         private var receipts = [UUID:String]()
+        private var sealed:[String]?
+
+        mutating func seal(_ names:[String]) throws {
+            guard sealed == nil, !names.isEmpty, names.count == requested.count, Set(names) == requested
+            else {throw Failure.invalid}
+            sealed = names
+        }
+
+        var ready:[String]? {
+            guard let sealed, receipts.count == sealed.count else {return nil}
+            return sealed
+        }
 
         mutating func request(_ source:String) throws {
-            guard allowed.contains(source), requested.insert(source).inserted else {throw Failure.invalid}
+            guard sealed == nil, allowed.contains(source), requested.insert(source).inserted else {throw Failure.invalid}
         }
 
         mutating func complete(_ source:String) throws -> UUID {
@@ -166,6 +178,13 @@ import ImageIO
         }
     }
 
+    private func finishSealedReads() {
+        guard let names = reads.ready, let waiting = pending else {return}
+        pending = nil
+        timeout?.cancel()
+        waiting.resume(returning:.observations(names))
+    }
+
     private func receive(_ bytes:Data) throws {
         guard let current else {throw Failure.invalid}
         struct Header:Decodable {
@@ -188,6 +207,12 @@ import ImageIO
             try continuity.requireCurrent(header.evidence,on:generation)
         } else {
             legacyOutput = true
+        }
+        if type == "seal_reads", realtime != nil {
+            struct Seal:Decodable {let sources:[String]}
+            try reads.seal(JSONDecoder().decode(Seal.self,from:bytes).sources)
+            finishSealedReads()
+            return
         }
         if type == "read" || type == "use_reads" {
             guard try JSONDecoder().decode(Binding.self,from:bytes) == current,
@@ -214,6 +239,8 @@ import ImageIO
                     var message = current.message("reading")
                     message["source"] = source
                     message["receipt"] = try self.reads.complete(source).uuidString
+                    // Realtime reads stay local until the host validates the full set.
+                    if self.realtime != nil {self.finishSealedReads(); return}
                     message["content"] = input.content
                     self.publishJSON(try JSONSerialization.data(withJSONObject:message))
                 } catch {
