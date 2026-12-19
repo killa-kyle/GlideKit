@@ -131,3 +131,31 @@ import Foundation
         measure(phase,observed.duration(to:time))
     }
 }
+
+/// A change to one stable, non-editable source. Detect a verbatim stale
+/// answer without inferring the task, rewriting its answer or issuing input.
+public struct GlideReadingChange: Sendable {
+    public let previous:String
+    public let current:String
+
+    public init?(previous:String,current:String) {
+        func clean(_ text:String) -> String {
+            text.filter { !$0.unicodeScalars.allSatisfy { $0.properties.isBidiControl } }
+                .trimmingCharacters(in:.whitespacesAndNewlines)
+        }
+        let old = clean(previous), new = clean(current)
+        guard !old.isEmpty, !new.isEmpty, old != new, old.count <= 160, new.count <= 160 else {return nil}
+        self.previous = old
+        self.current = new
+    }
+
+    /// Require the old reading as a distinct token. A longer current value
+    /// may share its prefix, and an explanation can legitimately cite both.
+    public func citesOnlyPrevious(_ answer:String) -> Bool {
+        func mentions(_ value:String) -> Bool {
+            let literal = NSRegularExpression.escapedPattern(for:value)
+            return answer.range(of:"(?<![\\p{L}\\p{N}])"+literal+"(?![\\p{L}\\p{N}])",options:.regularExpression) != nil
+        }
+        return mentions(previous) && !mentions(current)
+    }
+}

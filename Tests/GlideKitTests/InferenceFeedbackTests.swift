@@ -118,3 +118,14 @@ extension InferenceFeedbackTests {
         XCTAssertEqual(statuses,[.failed,.noAdvice,.advised])
     }
 }
+
+extension InferenceFeedbackTests {
+    func testSupersededCitation() throws {
+        let change = try XCTUnwrap(GlideReadingChange(previous:"\u{200e}24,008,731",current:"240,087,318"))
+        XCTAssertTrue(change.citesOnlyPrevious("The display reads 24,008,731."))
+        XCTAssertFalse(change.citesOnlyPrevious("24,008,731 changed to 240,087,318."))
+        XCTAssertFalse(change.citesOnlyPrevious("124,008,731"))
+        XCTAssertFalse(change.citesOnlyPrevious("240,087,318"))
+        XCTAssertNil(GlideReadingChange(previous:" Ready ",current:"Ready"))
+    }
+}

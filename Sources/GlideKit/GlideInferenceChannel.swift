@@ -145,7 +145,7 @@ import CoreGraphics
         try check(id)
         guard !awaitingSpeech, current.authorized, let command = current.dispatching,
               let started = current.dispatchStart, presented.isNumeric, presented > started,
-              let sample = timeline.preview(image,presented:presented,after:boundary),
+              let sample = timeline.preview(image,presented:presented,after:boundary,dispatchStart:started),
               acceptsPreview(id,command) else {return nil}
         output.yield(.preview(id,command,sample))
         return sample

@@ -146,22 +146,33 @@ public struct GlideExecutionPreview:Sendable {
     public let id:UUID
     public let image:CGImage
     public let timing:GlideDeliveryTimeline.Frame
+    /// Host-clock age of the actual dispatch at presentation, excluding
+    /// time spent waiting for a frame, encoder or network consumer.
+    public let dispatchElapsed:Duration?
 }
 
 extension GlideDeliveryTimeline {
     /// Convert a host-clock presentation timestamp to the timeline clock.
     /// Use one boundary per input lease. Never cache pixels in the ledger.
-    public func preview(_ image:CGImage,presented:CMTime,after boundary:CMTime) -> GlideExecutionPreview? {
+    public func preview(_ image:CGImage,presented:CMTime,after boundary:CMTime,
+                        dispatchStart:CMTime? = nil) -> GlideExecutionPreview? {
         let now = ContinuousClock.now
         let host = CMClockGetTime(CMClockGetHostTimeClock())
         guard boundary.isNumeric, presented.isNumeric, presented > boundary,
               presented <= host else {return nil}
+        let elapsed:Duration?
+        if let start = dispatchStart {
+            guard start.isNumeric, start < presented else {return nil}
+            let interval = CMTimeSubtract(presented,start).seconds
+            guard interval.isFinite, interval >= 0 else {return nil}
+            elapsed = .seconds(interval)
+        } else {elapsed = nil}
         let age = CMTimeSubtract(host,presented).seconds
         guard age.isFinite, age >= 0, age <= 0.25 else {return nil}
         let captured = now.advanced(by:.seconds(-age))
         let frame = timing(at:captured,preview:true)
         let id = UUID()
         recordPreview(id,frame)
-        return GlideExecutionPreview(id:id,image:image,timing:frame)
+        return GlideExecutionPreview(id:id,image:image,timing:frame,dispatchElapsed:elapsed)
     }
 }

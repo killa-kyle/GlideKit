@@ -1198,6 +1198,14 @@ can establish the outcome. Previews can be absent, arrive between native
 receipts or be discarded when stale. The command must still be pending
 when encoding finishes. A receipt never waits for an encoder.
 
+Channel previews include `dispatchElapsed` in Swift and the integer
+`dispatch_elapsed_ms` on the wire. This is the time from native command
+dispatch to presentation of that frame. It excludes queueing, encoding
+and transport delay. A provider can use it to start provisional inference
+during longer actions and skip the extra request for quick ones. A raw
+timeline preview without a dispatch timestamp omits this field. Never use
+elapsed time to infer success or authorize a command.
+
 For Responses providers using `decision(using:...)`, a completed tool item
 can be delivered immediately. Argument fragments are provisional. After
 publishing the command, instrumentation can await `validatedTail()` to check

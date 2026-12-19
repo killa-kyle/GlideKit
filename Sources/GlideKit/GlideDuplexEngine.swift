@@ -335,6 +335,10 @@ import ImageIO
             var message = binding.message("preview")
             message["command_id"] = command.uuidString
             message["frame"] = sample.id.uuidString
+            if let elapsed = sample.dispatchElapsed {
+                let parts = elapsed.components
+                message["dispatch_elapsed_ms"] = Int64(clamping:Int128(parts.seconds)*1000 + Int128(parts.attoseconds)/1_000_000_000_000_000)
+            }
             message["content"] = input.content
             guard let data = try? JSONSerialization.data(withJSONObject:message) else {return}
             self.lastPreview[command] = (timing.captured,jpeg)
