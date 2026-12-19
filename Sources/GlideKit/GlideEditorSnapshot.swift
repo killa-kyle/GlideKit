@@ -45,6 +45,42 @@ public struct GlideEditorSnapshot:Equatable {
 
     @MainActor public static func focused(in app:AXUIElement,window:AXUIElement,
                                           includeTextFields:Bool = false) -> Self? {
+        capture(in:app,window:window,includeTextFields:includeTextFields)?.current
+    }
+
+    public struct DeliveryChanged:LocalizedError {
+        public init() {}
+        public var errorDescription:String? {"The editor changed or didn’t confirm the last input. I stopped typing. Check the partial edit."}
+    }
+
+    /// Predict one literal insertion locally. Retain only digests and offsets
+    /// between events, including when replacing a nonempty selection.
+    @MainActor public func expecting(_ literal:String,in app:AXUIElement) throws -> Self {
+        guard let observed = Self.capture(in:app,window:window,includeTextFields:true),
+              observed.current == self, let range = Range(selection,in:observed.text) else {throw DeliveryChanged()}
+        let next = observed.text.replacingCharacters(in:range,with:literal)
+        guard next.utf8.count <= 1_048_576 else {throw DeliveryChanged()}
+        return Self(field:field,digest:SHA256.hash(data:Data(next.utf8)),source:source,
+                    selection:NSRange(location:selection.location + literal.utf16.count,length:0),
+                    window:window,length:next.utf16.count)
+    }
+
+    /// Wait only while AX still reports the previous state. Any other visible
+    /// change invalidates the remainder immediately. Never replay a posted key.
+    @MainActor public func confirm(after previous:Self,in app:AXUIElement,
+                                   timeout:Duration = .milliseconds(120)) async throws {
+        let deadline = ContinuousClock.now.advanced(by:timeout)
+        while true {
+            try Task.checkCancellation()
+            guard let now = Self.focused(in:app,window:window,includeTextFields:true) else {throw DeliveryChanged()}
+            if now == self {return}
+            guard now == previous, ContinuousClock.now < deadline else {throw DeliveryChanged()}
+            try await Task.sleep(for:.milliseconds(3))
+        }
+    }
+
+    @MainActor private static func capture(in app:AXUIElement,window:AXUIElement,
+                                           includeTextFields:Bool) -> (current:Self,text:String)? {
         guard let focus = GlideAccessibility.attribute(app,kAXFocusedUIElementAttribute),
               CFGetTypeID(focus) == AXUIElementGetTypeID() else {return nil}
         let field = focus as! AXUIElement
@@ -61,8 +97,8 @@ public struct GlideEditorSnapshot:Equatable {
               range.location >= 0, range.length >= 0, range.location <= length,
               range.length <= length - range.location else {return nil}
         let source = GlideAccessibility.attribute(window,kAXDocumentAttribute) as? String
-        return Self(field:field,digest:SHA256.hash(data:Data(text.utf8)),
+        return (Self(field:field,digest:SHA256.hash(data:Data(text.utf8)),
                     source:source.map {SHA256.hash(data:Data($0.utf8))},
-                    selection:NSRange(location:range.location,length:range.length),window:window,length:length)
+                    selection:NSRange(location:range.location,length:range.length),window:window,length:length),text)
     }
 }
