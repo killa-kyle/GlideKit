@@ -15,12 +15,14 @@ extension GlideFunctionStream {
     }
 
     /// Use only for independent tools where output_item.done is a commit.
+    /// With commandLines, each validated newline commits one command instead.
     /// The reader continues during native work. A terminal copy never executes.
     /// An error can follow real input. Persist each receipt in the host and never
     /// retry the batch on failure. Revalidate scope and target inside perform.
     public static func dispatch(
         events:AsyncThrowingStream<Data,Error>, allowing:Set<String>,
         scheduler:GlideCommandScheduler,
+        commandLines:Bool = false,
         usage:@escaping @Sendable (GlideResponseUsage)->Void = {_ in},
         perform:@escaping @MainActor (Call) async throws -> String,
         receipt:@escaping @MainActor (Receipt) -> Void
@@ -29,9 +31,21 @@ extension GlideFunctionStream {
         return try await withThrowingTaskGroup(of:ContinuousClock.Instant?.self) { group in
             group.addTask {
                 var parser = GlideFunctionStream(allowing:allowing)
+                var lines = GlideCommandLines(allowing:allowing)
                 var accepted = [Call]()
                 for try await data in events {
                     try Task.checkCancellation()
+                    if commandLines {
+                        let calls = try lines.receive(data)
+                        let now = ContinuousClock.now
+                        for call in calls {writer.yield(Submission(call:call,received:now))}
+                        if lines.completed {
+                            if let report = lines.usage {usage(report)}
+                            writer.finish()
+                            return now
+                        }
+                        continue
+                    }
                     if let call = try parser.receive(data) {
                         accepted.append(call)
                         writer.yield(Submission(call:call,received:.now))
@@ -84,6 +98,7 @@ extension GlideFunctionStream {
     public static func dispatch(
         session:URLSession, request:URLRequest, allowing:Set<String>,
         scheduler:GlideCommandScheduler,
+        commandLines:Bool = false,
         usage:@escaping @Sendable (GlideResponseUsage)->Void = {_ in},
         perform:@escaping @MainActor (Call) async throws -> String,
         receipt:@escaping @MainActor (Receipt) -> Void
@@ -105,6 +120,6 @@ extension GlideFunctionStream {
             } catch {writer.finish(throwing:error)}
         }
         defer {reader.cancel()}
-        return try await dispatch(events:events,allowing:allowing,scheduler:scheduler,usage:usage,perform:perform,receipt:receipt)
+        return try await dispatch(events:events,allowing:allowing,scheduler:scheduler,commandLines:commandLines,usage:usage,perform:perform,receipt:receipt)
     }
 }

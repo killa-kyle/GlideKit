@@ -28,6 +28,20 @@ public actor GlideContinuousLoop {
     }
     public private(set) var lastRejection:Rejection?
     public private(set) var lastUsage:GlideResponseUsage?
+    private var usageObserver:(@Sendable (GlideResponseUsage)->Void)?
+
+    /// Invoked on the reader for completed responses, including the validated
+    /// tail of an early decision. No payload or credentials leave the loop.
+    public func observeUsage(_ observer:(@Sendable (GlideResponseUsage)->Void)?) {
+        usageObserver = observer
+    }
+
+    private func recordUsage(_ response:[String:Any]) {
+        let report = GlideResponseUsage(response:response)
+        lastUsage = report
+        if response["usage"] is [String:Any] {usageObserver?(report)}
+    }
+
     public struct ProgressTimeout: Sendable {
         public let first: Duration
         public let idle: Duration
@@ -292,6 +306,8 @@ public actor GlideContinuousLoop {
                       try stream.receive(data) == nil else {throw Failure.invalidEvent}
                 if stream.completed {
                     previous = try GlideDecisionTool.completion(data,matches:call)
+                    if let event = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+                       let response = event["response"] as? [String:Any] {recordUsage(response)}
                     awaitingOutput = call.id
                 }
             }
@@ -465,7 +481,7 @@ public actor GlideContinuousLoop {
                         guard let response = event["response"] as? [String:Any],
                               response["status"] as? String == "completed",
                               let id = response["id"] as? String, !id.isEmpty else { throw Failure.invalidEvent }
-                        lastUsage = GlideResponseUsage(response:response)
+                        recordUsage(response)
                         if inspect != nil {
                             let completed = ContinuousClock.now
                             try GlideInspectionStream.validate(response,calls:reads.map { $0.0 })
