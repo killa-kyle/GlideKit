@@ -217,8 +217,24 @@ public enum GlideDesktopPrompt {
     """
     }
 
+    /// App activation alone does not mean the bound window has keyboard focus.
+    public enum WindowFocus:Sendable {
+        case focused, background, unknown
+
+        public var guidance:String {
+            switch self {
+            case .focused:
+                return "The bound window is already focused. For input here use act now. Do not reopen or re-inspect this window to send keys."
+            case .background:
+                return "The bound window is in the background. For keyboard input here use open to focus the intended window first. Reading alone requires no activation."
+            case .unknown:
+                return "Window focus is unconfirmed. Check the requested destination before keyboard input."
+            }
+        }
+    }
+
     public static func commandRules(initial:Bool) -> String {
-        let base = GlideEngineCommand.instructions
+        let base = GlideEngineCommand.instructions(initial:initial)
         if initial {return base}
         return base + """
 
