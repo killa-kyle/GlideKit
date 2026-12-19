@@ -803,6 +803,29 @@ follows the receipt. A `stale` event replaces admission for a late record.
 Echoing an ID correlates a decision with feedback. It cannot prove what
 a remote model saw internally.
 
+### Resuming an interrupted command stream
+
+If a transport can resend bytes from the same logical stream, use
+`feed.append(chunk, at: offset)` from the first chunk. The offset is an
+absolute byte position starting at zero. Retransmitted bytes must match
+exactly, including whitespace, across complete and partial lines. Only the
+new suffix reaches the decoder. Gaps, conflicting bytes and mixing offset
+and ordinary appends close the feed. Check `nextOffset` after each successful
+append. This acknowledges bytes, not execution. Keep matching terminal
+receipts by command ID.
+
+Offset mode retains the stream bytes in memory until finish or cancellation.
+Use ordinary append for ordered transports that need no replay history.
+Resume only within the same open feed and instruction. A fresh generation or
+process restart needs a new decision grounded in current observations and
+prior receipts. No durable deduplication is implied.
+
+To exercise this with LiveInspector, use `--live-offsets` in place of
+`--live`. Send one JSON envelope per line with numeric `offset` and
+base64 `bytes` containing chunks of the same newline-delimited command
+stream. Each accepted envelope returns `nextOffset` alongside the ordinary
+events. A chunk may split a UTF-8 character.
+
 For a local comparison use `--on-device --require-all` before the bundle IDs
 when the instruction requires every listed app. This withholds completion
 until each has an inspection receipt. It does not force a particular order.

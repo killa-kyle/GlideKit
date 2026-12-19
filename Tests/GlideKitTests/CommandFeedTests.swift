@@ -206,4 +206,54 @@ extension CommandFeedTests {
         try host.steer("new goal")
         XCTAssertNil(host.deliveredFrame)
     }
+
+    @MainActor func testResumeAcrossCompletedRecordAndSplitScalar() async throws {
+        let host = try Link(instruction:"inspect") {_ in}
+        defer {host.stop()}
+        let frame = try host.observe("source",captured:.now)
+        var admitted = [Link.Submission]()
+        var executed = [String]()
+        let feed = try host.commandFeed(on:frame,decode:Self.decode,
+            driver:{ action,_,_ in executed.append(action) },accepted:{ _,job in admitted.append(job) })
+        let first = Data("{\"id\":0,\"action\":\"first\"}\r\n".utf8)
+        let bytes = first + Data("{\"id\":1,\"action\":\"résumé\"}\n".utf8)
+        let split = try XCTUnwrap(bytes.firstIndex(of:0xc3)) + 1
+        try feed.append(bytes.prefix(split),at:0)
+        _ = try await XCTUnwrap(admitted.first).value()
+        XCTAssertEqual(executed,["first"])
+        try feed.append(first,at:0)
+        XCTAssertEqual(feed.nextOffset,split)
+        try feed.append(bytes.dropFirst(first.count-3),at:first.count-3)
+        try feed.append(bytes,at:0)
+        XCTAssertEqual(feed.nextOffset,bytes.count)
+        try feed.finish()
+        _ = try await XCTUnwrap(admitted.last).value()
+        XCTAssertEqual(admitted.count,2)
+        XCTAssertEqual(executed,["first","résumé"])
+    }
+
+    @MainActor func testResumeRejectsConflictGapAndModeSwitch() async throws {
+        let host = try Link(instruction:"inspect") {_ in}
+        defer {host.stop()}
+        let frame = try host.observe("source",captured:.now)
+        func make() throws -> Link.CommandFeed {
+            try host.commandFeed(on:frame,decode:Self.decode,driver:{ _,_,_ in XCTFail() },accepted:{ _,_ in XCTFail() })
+        }
+        for offset in [-1,0,2,Int.max] {
+            let feed = try make()
+            try feed.append(Data([123]),at:0)
+            XCTAssertThrowsError(try feed.append(Data([125,10]),at:offset))
+            XCTAssertThrowsError(try feed.append(Data([123]),at:0))
+        }
+        let ordinary = try make()
+        try ordinary.append(Data([123]))
+        XCTAssertThrowsError(try ordinary.append(Data([125]),at:1))
+        let resumed = try make()
+        try resumed.append(Data([123]),at:0)
+        XCTAssertThrowsError(try resumed.append(Data([125])))
+        let interrupted = try make()
+        try interrupted.append(Data([123]),at:0)
+        try host.steer("new instruction")
+        XCTAssertThrowsError(try interrupted.append(Data([123]),at:0))
+    }
 }

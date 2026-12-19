@@ -30,7 +30,8 @@ import GlideKit
     }
 
     static func run() async throws {
-        let live = CommandLine.arguments.dropFirst().first == "--live"
+        let offsets = CommandLine.arguments.dropFirst().first == "--live-offsets"
+        let live = offsets || CommandLine.arguments.dropFirst().first == "--live"
         let responses = CommandLine.arguments.dropFirst().first == "--responses"
         let device = CommandLine.arguments.dropFirst().first == "--on-device"
         let requireAll = device && CommandLine.arguments.dropFirst(2).first == "--require-all"
@@ -237,6 +238,17 @@ import GlideKit
         }
         // Keep stdin open across actions. Never block the channel reader
         // while waiting for the next provider record.
+        if offsets {
+            struct Chunk:Decodable {let offset:Int; let bytes:Data}
+            for try await line in FileHandle.standardInput.bytes.lines {
+                let chunk = try JSONDecoder().decode(Chunk.self,from:Data(line.utf8))
+                try feed.append(chunk.bytes,at:chunk.offset)
+                if let next = feed.nextOffset {emit(["nextOffset":next])}
+            }
+            try feed.finish()
+            _ = try await latest?.value()
+            return
+        }
         if responses {
             var stream = GlideFunctionStream(allowing:["inspect"])
             for try await line in FileHandle.standardInput.bytes.lines {

@@ -6,6 +6,11 @@ extension GlideProviderSession {
     /// response after sending text. The adapter owns decoding and admission.
     @MainActor public final class CommandFeed {
         public enum Failure: Error { case closed, invalidSequence, incompleteRecord, oversizedRecord, reentrant }
+        public enum ReplayError:Error { case mixedMode, gap, conflict }
+        private var sequential = false
+        private var history = Data()
+        /// Next byte in a resumable stream. Nil for ordinary append-only feeds.
+        public private(set) var nextOffset:Int?
         public typealias Decode = @MainActor (Data) throws -> (sequence:UInt64, command:Command)
         private weak var session:GlideProviderSession?
         private let revision:UUID
@@ -50,12 +55,36 @@ extension GlideProviderSession {
         /// Publish every accepted ID immediately, even if a later record in
         /// this chunk fails. A failed feed cannot be resumed or replayed.
         public func append(_ bytes:Data) throws {
+            try consume(bytes,offset:nil)
+        }
+
+        /// Use absolute byte offsets for a provider that may resume by
+        /// retransmitting any prefix of this same logical stream. Keep exact
+        /// bytes until finish/cancel. A different generation needs a new feed.
+        public func append(_ bytes:Data,at offset:Int) throws {
+            try consume(bytes,offset:offset)
+        }
+
+        private func consume(_ bytes:Data,offset:Int?) throws {
             guard !consuming else {throw Failure.reentrant}
             consuming = true
             defer {consuming = false}
             do {
                 _ = try current()
                 var start = bytes.startIndex
+                if let offset {
+                    guard !sequential else {throw ReplayError.mixedMode}
+                    guard offset >= 0, offset <= history.count else {throw ReplayError.gap}
+                    let overlap = min(history.count-offset,bytes.count)
+                    guard history[offset..<(offset+overlap)].elementsEqual(bytes.prefix(overlap))
+                    else {throw ReplayError.conflict}
+                    start += overlap
+                    history.append(contentsOf:bytes[start...])
+                    nextOffset = history.count
+                } else {
+                    guard nextOffset == nil else {throw ReplayError.mixedMode}
+                    sequential = true
+                }
                 while start < bytes.endIndex {
                     let end = bytes[start...].firstIndex(of:10) ?? bytes.endIndex
                     guard end - start <= 2_097_152 - buffer.count else {throw Failure.oversizedRecord}
@@ -108,6 +137,7 @@ extension GlideProviderSession {
         /// interrupt previously admitted commands and drain their receipts.
         public func cancel() {
             session = nil
+            history = Data()
             buffer = Data()
         }
     }
