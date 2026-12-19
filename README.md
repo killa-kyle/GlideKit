@@ -1315,3 +1315,36 @@ and reuse of a retired ID. Once newer evidence is submitted, older output
 cannot execute. Legacy providers may omit generation events and IDs for
 an entire decision. Their continuity is unknown. These are provider
 declarations, so validate their meaning against the provider lifecycle.
+
+### Experimental MiniCPM-o video inference
+
+Use a user-controlled [MiniCPM-o video server](https://github.com/OpenBMB/MiniCPM-o-Demo/blob/47709a9210dfd71afa76c058e017fc8c4db5c8d2/docs/en/video-duplex-protocol.md).
+Glide selects video mode only for the explicit streaming endpoint
+`/v1/realtime?mode=video`. The server selects the model. Other WebSocket
+URLs still use the GlideKit protocol. In a custom Swift host use
+
+```swift
+let engine = try GlideDuplexEngine(videoRequest: request)
+```
+
+Use the same exchange, update, report, finish and cancel calls as for a
+GlideKit server. Each task has one video session. Input advances every
+second independently of text output. The host supplies silent PCM for the
+server clock. The adapter does not record the microphone or play audio.
+Use the host's existing voice transcription for spoken instructions.
+
+The model receives the first task and schema in the session prompt. JPEG
+observations and separate text cards carry later revisions and receipts.
+Each revision has an unpredictable eight-digit code. The adapter accepts
+a complete JSON object with a matching frame code and command, without
+waiting for the model to finish speaking. Stale codes have no authority.
+A standalone seen record can acknowledge a revision before the command.
+The same response ID must persist without a listen boundary for two
+acknowledged revisions to count as continued. A code proves access to the
+card, not understanding of the other frames or continuity inside the GPU.
+Native validation and outcome checks still apply.
+
+This requires a server emitting session and response IDs and a model able
+to follow the JSON instructions from visual input. Silent-input behavior,
+command accuracy and throughput need a live GPU trial. The upstream video
+session has a five-minute limit. Glide does not reconnect and replay input.

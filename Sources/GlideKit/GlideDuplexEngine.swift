@@ -7,6 +7,7 @@ import ImageIO
 @MainActor public final class GlideDuplexEngine {
     public enum Failure:Error {case closed, busy, invalid, timeout}
     private let socket:GlideDuplexSocket?
+    private var video:GlideVideoInference?
     private var chat:GlideChatProvider?
     private var reader:Task<Void,Never>?
     private var timeout:Task<Void,Never>?
@@ -106,6 +107,13 @@ import ImageIO
         socket = try GlideDuplexSocket(request:request)
     }
 
+    /// Open a task-scoped MiniCPM-o video session. No microphone or audio playback.
+    public init(videoRequest:URLRequest) throws {
+        let connection = try GlideDuplexSocket(request:videoRequest)
+        socket = connection
+        video = GlideVideoInference(socket:connection) { [weak self] error in self?.end(error) }
+    }
+
     /// Use a caller-selected Chat Completions endpoint without a relay.
     /// Request headers stay in the adapter. A new evidence ID replaces the
     /// active SSE request while this engine keeps the native session alive.
@@ -121,7 +129,9 @@ import ImageIO
     }
 
     private func publishJSON(_ data:Data) {
-        if let socket {socket.publishJSON(data)}
+        if let video {
+            do {try video.submit(data)} catch {end(error)}
+        } else if let socket {socket.publishJSON(data)}
         else if let chat {
             do {try chat.receive(data)} catch {end(error)}
         }
@@ -133,7 +143,9 @@ import ImageIO
             do {
                 try await socket.run(admit:{ [weak self] bytes in
                     guard let self else {throw CancellationError()}
-                    try self.receive(bytes)
+                    if let video = self.video {
+                        try video.receive(bytes,admit:self.receive)
+                    } else {try self.receive(bytes)}
                 },drain:{})
                 self?.end(Failure.closed)
             } catch {self?.end(error)}
@@ -405,6 +417,7 @@ import ImageIO
         timeout?.cancel()
         reader?.cancel()
         socket?.cancel()
+        video?.stop()
         chat?.stop()
         pending?.resume(throwing:error)
         pending = nil
@@ -419,6 +432,7 @@ import ImageIO
             self?.end(Failure.timeout)
         }
         defer {deadline.cancel();cancel()}
+        try await video?.finish()
         try await socket?.finishSending()
     }
 
