@@ -761,7 +761,15 @@ on the same loop, URL session and upgrade request. The loop supplies
 the receipts. Starting a new revision discards the pending exchange.
 This path does not authorize input or replay tool calls.
 
-The exchange deadline covers the entire chain. On failure, stale token,
+When a decision provider explicitly reports `successor_creation_failed`
+after retiring the parent and accepting the update, the loop checks both
+IDs and sends one `response.create` with the locally retained update
+and retired parent ID. The same socket, settings and deadline apply.
+The cumulative `explicitSuccessors` counter includes these extra writes.
+This path excludes inspections with pending tool results. A timeout or
+a queue acknowledgement alone never triggers a resend.
+
+The exchange deadline covers the entire chain. On other failures, stale token,
 or missing tool results, reobserve and reconcile any effects before
 starting a new request. Never blindly replay an accepted update. The
 provider can create multiple billable responses on one client request.

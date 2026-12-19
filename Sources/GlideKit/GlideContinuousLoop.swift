@@ -93,6 +93,8 @@ public actor GlideContinuousLoop {
     private var pendingInspections:GlideInspectionStream?
     private var awaitingOutput:String?
     private var draining:Task<Void,Never>?
+    /// Client-created successors after a provider explicitly failed to start one.
+    public private(set) var explicitSuccessors = 0
     private var steering:GlideResponseSteering?
     private var steeredRequest:URLRequest?
     private weak var steeredSession:URLSession?
@@ -362,6 +364,14 @@ public actor GlideContinuousLoop {
                     guard ContinuousClock.now < next else {throw Failure.timedOut}
                     guard let event = try JSONSerialization.jsonObject(with: data) as? [String:Any],
                           let type = event["type"] as? String else { throw Failure.invalidEvent }
+                    if type == "response.steer.failed",
+                       let successor = try steering?.explicitSuccessor(event,body:body) {
+                        try Task.checkCancellation()
+                        guard ContinuousClock.now < next else {throw Failure.timedOut}
+                        try await task.send(.string(successor))
+                        explicitSuccessors += 1
+                        continue
+                    }
                     if try steering?.admit(type,event) == false {continue}
                     if functions != nil, type != "error", type != "response.failed",
                        type != "response.incomplete", type != "response.refusal.done" {

@@ -79,4 +79,34 @@ final class ResponseSteeringTests:XCTestCase {
             XCTAssertThrowsError(try state.submit(input,on:token))
         }
     }
+
+    func testOnlyMatchedFailedSuccessorCanReissueLocalInputOnce() throws {
+        let record = Recorder()
+        var state = GlideResponseSteering {record.event($0)}
+        _ = try state.admit("response.created",["response":["id":"p"]])
+        _ = try state.submit(GlideVisionInput(prompt:"new evidence"),on:record.started[0])
+        let receipt = ["previous_response_id":"p","id":"u"]
+        _ = try state.admit("response.steer.accepted",["steer":receipt])
+        let body = Data(#"{"model":"example","input":["old"],"stream":true}"#.utf8)
+        func failure(_ parent:String = "p",_ id:String = "u",_ code:String = "successor_creation_failed") -> [String:Any] {
+            ["type":"response.steer.failed","error":["code":code],
+             "steer":["previous_response_id":parent,"id":id,"input":"foreign"]]
+        }
+        XCTAssertThrowsError(try state.explicitSuccessor(failure(),body:body))
+        _ = try state.admit("response.completed",["response":["id":"p","status":"completed"]])
+        XCTAssertThrowsError(try state.explicitSuccessor(failure("other"),body:body))
+        XCTAssertThrowsError(try state.explicitSuccessor(failure("p","wrong"),body:body))
+        XCTAssertNil(try state.explicitSuccessor(failure("p","u","other"),body:body))
+        let message = try XCTUnwrap(state.explicitSuccessor(failure(),body:body))
+        let event = try XCTUnwrap(JSONSerialization.jsonObject(with:Data(message.utf8)) as? [String:Any])
+        XCTAssertEqual(event["type"] as? String,"response.create")
+        XCTAssertEqual(event["previous_response_id"] as? String,"p")
+        XCTAssertEqual(event["model"] as? String,"example")
+        XCTAssertTrue(message.contains("new evidence"))
+        XCTAssertFalse(message.contains("old") || message.contains("foreign"))
+        XCTAssertThrowsError(try state.explicitSuccessor(failure(),body:body))
+        _ = try state.admit("response.created",["response":["id":"next"]])
+        _ = try state.admit("response.completed",["response":["id":"next","status":"completed"]])
+        XCTAssertEqual(record.completed,[record.started[1]])
+    }
 }

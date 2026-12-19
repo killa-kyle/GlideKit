@@ -18,6 +18,7 @@ public struct GlideResponseSteering:Sendable {
     private var token:UUID?
     private var pending = false
     private var accepted:String?
+    private var submitted:Data?
     private var ended = false
     private var seen = Set<String>()
 
@@ -57,8 +58,25 @@ public struct GlideResponseSteering:Sendable {
         let event:[String:Any] = ["type":"response.steer","previous_response_id":id,
             "input":[["role":"user","content":input.content]]]
         let data = try JSONSerialization.data(withJSONObject:event)
+        if !inspecting {submitted = data}
         pending = true
         return String(decoding:data,as:UTF8.self)
+    }
+
+    // Only this explicit failure tells us the queued update was not applied
+    // and requests a client continuation. Never replay data echoed by the peer.
+    mutating func explicitSuccessor(_ event:[String:Any],body:Data) throws -> String? {
+        guard event["type"] as? String == "response.steer.failed",
+              let steer = event["steer"] as? [String:Any],
+              let error = (event["error"] ?? steer["error"]) as? [String:Any],
+              error["code"] as? String == "successor_creation_failed" else {return nil}
+        guard !inspecting, pending, ended, let id, let accepted, let submitted,
+              steer["previous_response_id"] as? String == id,
+              steer["id"] as? String == accepted,
+              let original = try JSONSerialization.jsonObject(with:submitted) as? [String:Any],
+              let input = original["input"] as? [[String:Any]] else {throw Failure.invalid}
+        self.submitted = nil
+        return try GlideContinuousLoop.create(body,previous:id,input:JSONSerialization.data(withJSONObject:input))
     }
 
     /// Return true only for events belonging to a still-current response.
@@ -73,6 +91,7 @@ public struct GlideResponseSteering:Sendable {
             let next = UUID()
             id = remote
             token = next
+            submitted = nil
             pending = false
             accepted = nil
             ended = false
