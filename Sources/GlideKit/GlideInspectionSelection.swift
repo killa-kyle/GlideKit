@@ -15,7 +15,7 @@ import Foundation
 
     /// The provider must emit each requested name once and check cancellation
     /// during generation. Never forward partial names to the host.
-    public init(generate:@escaping @Sendable (@Sendable (String) -> Void) async throws -> Void) {
+    public init(generate:@escaping @Sendable (@escaping @Sendable (String) -> Void) async throws -> Void) {
         let (stream,sink) = AsyncThrowingStream<String,Error>.makeStream()
         let timing = Timing()
         self.stream = stream

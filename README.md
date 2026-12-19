@@ -675,6 +675,19 @@ arguments. The host pins those instances and never launches an app or posts
 desktop input. Only app identifiers, foreground state and requested bundle
 versions are exposed.
 
+To use the same example with another provider, include the example file
+in your executable target with `-D GLIDE_EMBED_INSPECTOR` to omit its entry
+point. Call `try await LiveInspector.run(provider: provider, scope: bundleIDs)`
+with one instruction on stdin. Construct `LiveInspector.Provider` with two
+closures. In `select`, return a `GlideInspectionSelection` and emit each
+complete requested name exactly once before the producer finishes. The
+callback may escape into a streaming transport. Cancel the transport when
+its task is cancelled. In `summarize`, return a `.done` or `.blocked`
+decision from the verified names and versions. Supply credentials in the
+host's closures. A changed snapshot cancels the current proposal and
+retains independently verified readings. This mode requires all named
+apps and never authorizes desktop input.
+
 On a Mac with Apple Intelligence available, pass `--on-device` before the
 bundle IDs and supply a single instruction on stdin. For example, with both
 apps open, ask it to inspect Font Book and Calculator and compare their

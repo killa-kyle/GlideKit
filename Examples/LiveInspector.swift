@@ -2,9 +2,22 @@
 // command line. The provider can inspect only those exact app instances.
 import AppKit
 import FoundationModels
+#if canImport(GlideKit)
 import GlideKit
+#endif
+#if !GLIDE_EMBED_INSPECTOR
+@main struct InspectorEntry {
+    static func main() async {await LiveInspector.main()}
+}
+#endif
+@MainActor struct LiveInspector {
+    /// Host-owned authentication and transport. The provider only gets
+    /// the instruction, allowed names and independently verified readings.
+    struct Provider {
+        let select:@MainActor (String,[String]) throws -> GlideInspectionSelection
+        let summarize:@MainActor (String,[String:String]) async throws -> GlideDecision
+    }
 
-@main @MainActor struct LiveInspector {
     struct Read: Codable { let sequence: UInt64; let inspect: String }
     struct LiveRead:Codable { let sequence:UInt64; let observation:UUID; let inspect:String }
     struct Snapshot:Encodable { let observation:UUID; let apps:[App] }
@@ -29,13 +42,13 @@ import GlideKit
         }
     }
 
-    static func run() async throws {
+    static func run(provider:Provider? = nil, scope:[String]? = nil) async throws {
         let offsets = CommandLine.arguments.dropFirst().first == "--live-offsets"
         let live = offsets || CommandLine.arguments.dropFirst().first == "--live"
         let responses = CommandLine.arguments.dropFirst().first == "--responses"
-        let device = CommandLine.arguments.dropFirst().first == "--on-device"
-        let requireAll = device && CommandLine.arguments.dropFirst(2).first == "--require-all"
-        let ids = Array(CommandLine.arguments.dropFirst(requireAll ? 3 : (live || responses || device ? 2 : 1)))
+        let device = provider != nil || CommandLine.arguments.dropFirst().first == "--on-device"
+        let requireAll = provider != nil || device && CommandLine.arguments.dropFirst(2).first == "--require-all"
+        let ids = scope ?? Array(CommandLine.arguments.dropFirst(requireAll ? 3 : (live || responses || device ? 2 : 1)))
         guard !ids.isEmpty, Set(ids).count == ids.count else {throw Failure.missingScope}
         var apps = [String:NSRunningApplication]()
         for id in ids {
@@ -145,7 +158,7 @@ import GlideKit
         } else {feed = try makeFeed(frame,initial,first:0)}
         defer {feed.cancel()}
         if device {
-            guard #available(macOS 26.0,*) else {throw Failure.missingScope}
+            if provider == nil {guard #available(macOS 26.0,*) else {throw Failure.missingScope}}
             let names = try ids.map {id -> String in
                 guard let name = apps[id]?.localizedName else {throw Failure.staleApp}
                 return name
@@ -159,7 +172,7 @@ import GlideKit
             var sequence:UInt64 = 0
             var selection:GlideInspectionSelection?
             defer {selection?.cancel()}
-            let combined = requireAll && names.count > 1 && names.count <= 12 &&
+            let combined = provider != nil || requireAll && names.count > 1 && names.count <= 12 &&
                 GlideInspectionRouter.candidates(goal:goal,running:names,ignoringCase:true).count == names.count
             var firstRead:ContinuousClock.Instant?
             while true {
@@ -202,17 +215,26 @@ import GlideKit
                                 }
                                 return current
                             },select:{ _,rows in rows.count == 1 ? rows.values.first : nil },
-                              summarize:{try await GlideDeviceInference.summarize(goal:goal,readings:$0)})
+                              summarize:{ readings in
+                                if let provider {return try await provider.summarize(goal,readings)}
+                                guard #available(macOS 26.0,*) else {throw Failure.missingScope}
+                                return try await GlideDeviceInference.summarize(goal:goal,readings:readings)
+                              })
                         }
                         if combined {
                             if selection == nil {
-                                selection = try GlideDeviceInference.inspections(goal:goal,allowed:remaining)
+                                if let provider {selection = try provider.select(goal,remaining)}
+                                else {
+                                    guard #available(macOS 26.0,*) else {throw Failure.missingScope}
+                                    selection = try GlideDeviceInference.inspections(goal:goal,allowed:remaining)
+                                }
                             }
                             guard let name = try await selection?.next() else {
                                 return .init(operation:.blocked,message:"Missing a required source selection.")
                             }
                             return .init(operation:.inspect,app:name)
                         } else {
+                            guard #available(macOS 26.0,*) else {throw Failure.missingScope}
                             return try await GlideDeviceInference.propose(turn,goal:goal,boundApp:bound,
                                 readOnly:true,allowsDone:bound != nil && !requireAll,unreadSources:remaining).decision
                         }
@@ -227,6 +249,7 @@ import GlideKit
                     planner = GlideEngineSession(goal:goal)
                     continue
                 }
+                if complete, decision.operation != .done && decision.operation != .blocked {throw Failure.outsideScope}
                 if complete || decision.operation == .done || decision.operation == .blocked {
                     try planner.admit(decision,for:turn)
                     try planner.report(decision.message,for:turn)
