@@ -167,6 +167,8 @@ import CoreMedia
         try ticket.check()
         guard captured <= .now, captureFloor.map({captured >= $0}) ?? true,
               latest.map({captured > $0.captured}) ?? true else {throw Failure.staleFrame}
+        let stamp = runtime.state.stamp(target:generation.uuidString,captured:captured)
+        guard runtime.state.admit(stamp) != .stale else {throw Failure.staleFrame}
         let id = FrameID(generation:generation,id:UUID(),captured:captured)
         latest = id
         send(.observation(.init(id:id,observation:observation,timing:timeline.observed(id:id.id,at:captured))))

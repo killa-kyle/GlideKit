@@ -8,6 +8,7 @@ import Foundation
         case result(GlideCommandResult)
     }
     public enum Failure:Error {case reusedBatch, incompleteBatch}
+    public let state = GlideExecutionState()
     private let scheduler = GlideCommandScheduler()
     private let interruption:GlideInterruption
     private let fence: @MainActor (Bool) -> Void
@@ -32,11 +33,13 @@ import Foundation
 
     func cancelPlan(_ ticket:GlideInterruption.Ticket) -> GlideInterruption.Ticket? {
         guard let next = ticket.supersede() else {return nil}
+        state.steer()
         scheduler.cancelAll()
         return next
     }
 
     public func interrupt() {
+        state.steer()
         interruption.interrupt()
         scheduler.cancelAll()
     }
@@ -114,9 +117,13 @@ import Foundation
         guard Set(batches.map(ObjectIdentifier.init)).count == batches.count,
               batches.allSatisfy({!$0.claimed && $0.results().isEmpty}) else {throw Failure.reusedBatch}
         let guardTicket = ticket ?? interruption.ticket()
+        state.claim(batches.reduce(0) {$0 + $1.ids.count})
         for batch in batches {
             batch.claimed = true
-            batch.emit = {onEvent(.result($0))}
+            batch.emit = { [state] receipt in
+                state.complete()
+                onEvent(.result(receipt))
+            }
         }
         defer {
             for batch in batches {
@@ -127,8 +134,10 @@ import Foundation
         for batch in batches {for id in batch.ids {onEvent(.ready(id))}}
         return try await scheduler.withLease { [self] in
             try guardTicket.check()
+            state.begin()
+            defer {state.end(); fence(false)}
             fence(true)
-            defer {fence(false)}
+            try guardTicket.check()
             let value = try await body(guardTicket)
             try guardTicket.check()
             guard batches.allSatisfy({$0.completed == $0.ids.count}) else {throw Failure.incompleteBatch}
