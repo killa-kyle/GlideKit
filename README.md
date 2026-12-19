@@ -394,6 +394,37 @@ reconcile outstanding receipts before choosing a new starting sequence.
 Do not replay admitted records. Closing the feed discards unfinished bytes.
 Steer or stop the session to interrupt admitted work.
 
+### Updating evidence during a decision
+
+Use one `GlideEvidenceStream` per decision and jointly sampled set of
+sources. It has no transport or model dependency. The provider adapter
+opens one unique permit for each allowed update. A continuous provider
+can open the next permit as soon as its send completes. A provider that
+requires a successor opens it when the new response starts.
+
+```swift
+@MainActor
+func evidenceStream(
+    refresh: @escaping GlideEvidenceStream<UUID>.Refresh
+) -> GlideEvidenceStream<UUID> {
+    GlideEvidenceStream(refresh: refresh)
+}
+```
+
+Call `changed()` from each relevant observation callback, including
+during upload. The refresh closure receives a permit. Recheck the grant
+and target, capture the current source set and send the approved update.
+Return `.sent` after sending. Return `.unchanged` for identical evidence
+or `.resample` for a capture already out of date. Both retain the permit
+and require that no write occurred. Multiple notifications can share the
+next capture. Keep receipts, instructions and audio on their own paths.
+
+On final response, `try await stream.finish()` before using the decision.
+Reject it on error. Revalidate the live target and check `stream.pending`
+after any additional suspension. Call `cancel()` on interruption or
+teardown. Log `signals`, `sent`, `unchanged`, `discarded` and
+`lastChangeToSend` to separate local recapture from remote waits.
+
 ### Concurrent inference and interruption
 
 Use `GlideInferenceChannel<Observation, Command>` with a dedicated
