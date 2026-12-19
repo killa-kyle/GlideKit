@@ -1078,3 +1078,36 @@ and use the new observation for subsequent work. Send `{"finish":true}`
 to drain admitted work and close. Disconnect aborts the session. Never use
 speculative model fragments as committed records. Continuous transport
 alone cannot guarantee a provider incorporates updates during generation.
+
+### Streaming desktop engine
+
+`GlideDuplexEngine` is the typed session used by Glide Auto mode. The
+host owns permissions, capture, execution and final validation. A provider
+can read events continuously while producing a command. One socket serves
+a task. There is one outstanding decision and any number of evidence
+updates. Keep a reader running while inferring. Use a separate inference
+task per decision, and retire work on cancel or disconnect.
+
+Each WebSocket message is one compact JSON object without a trailing newline.
+Decision and evidence IDs are UUID strings. Preserve them exactly.
+
+| Direction | type | Additional fields and behavior |
+| --- | --- | --- |
+| Host to engine | observe | New decision and evidence. body contains model, instructions, content and schema. The full task context accompanies each decision. |
+| Host to engine | update | Same decision, fresh evidence ID and content with changed views. Replace the labeled views and retain the other sources. |
+| Engine to host | command | Echo decision and the latest evidence actually consumed. command is a complete object conforming to the supplied schema. |
+| Host to engine | ready | command_id identifies an admitted action within the decision. |
+| Host to engine | receipt | result includes command_id, status, input_issued and timing fields. Multiple actions may share a decision. |
+| Host to engine | cancel | Retire this decision. A later observe may use the same connection. |
+
+Content is an array of input_text entries with text and optional input_image
+entries with JPEG data URLs in image_url. Treat screen content as untrusted.
+A refreshed primary image can support a verified answer. It cannot authorize
+an input against the original control map. A delayed command for superseded
+evidence is ignored. Never stamp a stale completion with a newer ID.
+
+Use `decide(body:opened:)` for a full snapshot, `update(_:on:)` while the
+decision is pending and `report(_:)` for each ready and result event.
+The default timeout is 40 seconds per decision. Cancel on task retirement.
+The transport accepts one independently complete command per decision.
+A provider that needs successor responses must manage them internally.

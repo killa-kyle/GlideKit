@@ -45,6 +45,12 @@ import Foundation
         catch {failure = error;cancel()}
     }
 
+    // The engine has already encoded and validated this JSON envelope.
+    func publishJSON(_ data:Data) {
+        guard !closed else {return}
+        output.yield(String(decoding:data,as:UTF8.self))
+    }
+
     public func cancel() {
         closed = true
         output.finish()

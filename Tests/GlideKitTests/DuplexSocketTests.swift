@@ -23,3 +23,20 @@ final class DuplexSocketTests:XCTestCase {
         } catch GlideDuplexSocket.Failure.closed {}
     }
 }
+
+extension DuplexSocketTests {
+    @MainActor func testDecisionAndEvidenceMustBothMatch() async throws {
+        let binding = GlideDuplexEngine.Binding(decision:UUID(),evidence:UUID())
+        var record = binding.message("command")
+        record["command"] = ["operation":"inspect"]
+        func decode() throws -> Data? {try binding.command(JSONSerialization.data(withJSONObject:record))}
+        XCTAssertNotNil(try decode())
+        record["evidence"] = UUID().uuidString
+        XCTAssertNil(try decode())
+        record["evidence"] = binding.evidence.uuidString
+        record["decision"] = UUID().uuidString
+        XCTAssertNil(try decode())
+        record["command"] = "partial"
+        XCTAssertThrowsError(try decode())
+    }
+}
