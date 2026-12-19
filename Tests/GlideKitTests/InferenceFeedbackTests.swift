@@ -70,10 +70,12 @@ extension InferenceFeedbackTests {
         send.finish()
         let deadline = ContinuousClock.now.advanced(by:.seconds(1))
         while !feedback.reviewFinished && ContinuousClock.now < deadline {await Task.yield()}
+        XCTAssertEqual(try feedback.latestAdvice(for:request),.obstruction)
         XCTAssertEqual(try feedback.finishReview(for:request),.obstruction)
         XCTAssertNil(try feedback.finishReview(for:request))
         let retry = try feedback.begin(scene:scene)
         XCTAssertNil(retry.advice)
+        XCTAssertThrowsError(try feedback.latestAdvice(for:request))
         XCTAssertThrowsError(try feedback.finishReview(for:request))
     }
 }

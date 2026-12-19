@@ -7,6 +7,7 @@ import ImageIO
 @MainActor public final class GlideDuplexEngine {
     public enum Failure:Error {case closed, busy, invalid, timeout}
     private let socket:GlideDuplexSocket?
+    private var realtime:GlideRealtimeProvider?
     private var video:GlideVideoInference?
     private var chat:GlideChatProvider?
     private var reader:Task<Void,Never>?
@@ -109,6 +110,13 @@ import ImageIO
         socket = try GlideDuplexSocket(request:request)
     }
 
+    /// A persistent text and vision connection using Realtime events.
+    public init(realtimeRequest:URLRequest,trace:@escaping (String)->Void = {_ in}) throws {
+        let connection = try GlideDuplexSocket(request:realtimeRequest)
+        socket = connection
+        realtime = GlideRealtimeProvider(socket:connection,trace:trace)
+    }
+
     /// Open a task-scoped MiniCPM-o video session. No microphone or audio playback.
     public init(videoRequest:URLRequest) throws {
         let connection = try GlideDuplexSocket(request:videoRequest)
@@ -131,7 +139,9 @@ import ImageIO
     }
 
     private func publishJSON(_ data:Data) {
-        if let video {
+        if let realtime {
+            do {try realtime.submit(data)} catch {end(error)}
+        } else if let video {
             do {try video.submit(data)} catch {end(error)}
         } else if let socket {socket.publishJSON(data)}
         else if let chat {
@@ -145,7 +155,9 @@ import ImageIO
             do {
                 try await socket.run(admit:{ [weak self] bytes in
                     guard let self else {throw CancellationError()}
-                    if let video = self.video {
+                    if let realtime = self.realtime {
+                        try realtime.receive(bytes,admit:self.receive)
+                    } else if let video = self.video {
                         try video.receive(bytes,admit:self.receive)
                     } else {try self.receive(bytes)}
                 },drain:{})

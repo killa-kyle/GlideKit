@@ -94,6 +94,13 @@ import Foundation
         return Request(id:id,scene:scene,advice:advice)
     }
 
+    /// Sample again after preparing observations without delaying the remote request.
+    /// Keep the review open for local recovery when the command arrives.
+    public func latestAdvice(for source:Request) throws -> Advice? {
+        try validate(source)
+        return advice
+    }
+
     /// Take the latest local assessment without waiting for it. A retry
     /// or scene change must never inherit a late response from this request.
     public func finishReview(for source:Request) throws -> Advice? {

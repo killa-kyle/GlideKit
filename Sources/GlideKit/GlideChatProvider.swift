@@ -204,32 +204,30 @@ import Foundation
         enum Output {case delta(Int,String), command([String:Any])}
         private var text = ""
         private var sequence = 0
-        private var stopped = false
         private var ended = false
         mutating func consume(_ line:String) throws -> Output? {
             guard !ended else {throw Failure.invalid}
             if line.isEmpty || line.hasPrefix(":") {return nil}
             guard line.hasPrefix("data:") else {throw Failure.invalid}
             let data = line.dropFirst(5).trimmingCharacters(in:.whitespaces)
-            if data == "[DONE]" {
-                ended = true
-                guard stopped, let object = try JSONSerialization.jsonObject(with:Data(text.utf8)) as? [String:Any],
-                      object["command"] is String else {throw Failure.incomplete}
-                return .command(object)
-            }
+            if data == "[DONE]" {throw Failure.incomplete}
             guard let root = try JSONSerialization.jsonObject(with:Data(data.utf8)) as? [String:Any],
                   root["error"] == nil, let choices = root["choices"] as? [[String:Any]] else {throw Failure.invalid}
             if choices.isEmpty, root["usage"] != nil {return nil}
-            guard !stopped, choices.count == 1, let choice = choices.first, choice["index"] as? Int == 0,
+            guard choices.count == 1, let choice = choices.first, choice["index"] as? Int == 0,
                   let delta = choice["delta"] as? [String:Any], delta["refusal"] as? String == nil,
                   delta["tool_calls"] == nil, delta["function_call"] == nil else {throw Failure.invalid}
-            if let reason = choice["finish_reason"] as? String {
-                guard reason == "stop" else {throw Failure.incomplete}
-                stopped = true
-            }
-            guard let part = delta["content"] as? String, !part.isEmpty else {return nil}
+            let part = delta["content"] as? String ?? ""
             text += part
             guard text.utf8.count <= 65536 else {throw Failure.invalid}
+            // A gateway may repeat stop in a trailing usage chunk.
+            if let reason = choice["finish_reason"] as? String {
+                ended = true
+                guard reason == "stop", let object = try JSONSerialization.jsonObject(with:Data(text.utf8)) as? [String:Any],
+                      object["command"] is String else {throw Failure.incomplete}
+                return .command(object)
+            }
+            guard !part.isEmpty else {return nil}
             defer {sequence += 1}
             return .delta(sequence,part)
         }

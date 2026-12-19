@@ -9,9 +9,11 @@ final class ChatProviderTests:XCTestCase {
         guard case .delta(0,_) = try parser.consume(line) else {return XCTFail()}
         var partial = parser
         XCTAssertThrowsError(try partial.consume("data: [DONE]"))
-        XCTAssertNil(try parser.consume(#"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#))
-        XCTAssertNil(try parser.consume(#"data: {"choices":[],"usage":{"total_tokens":7}}"#))
-        guard case .command(let object) = try parser.consume("data: [DONE]") else {return XCTFail()}
+        let stop = #"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#
+        guard case .command(let object) = try parser.consume(stop) else {return XCTFail()}
+        XCTAssertThrowsError(try parser.consume(stop))
+        var single = GlideChatProvider.Parser()
+        guard case .command = try single.consume(line.replacingOccurrences(of:"null",with:#""stop""#)) else {return XCTFail()}
         XCTAssertEqual(object["command"] as? String,"done")
         XCTAssertThrowsError(try parser.consume("data: [DONE]"))
     }

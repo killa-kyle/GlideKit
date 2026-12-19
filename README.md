@@ -1256,9 +1256,18 @@ The Swift adapter sends a full observation and available delivery receipts.
 A change cancels the current HTTP stream and requests a new completion
 with the original observation and ordered updates for that decision.
 This may incur additional charges. Cancellation cannot guarantee that a
-remote provider stops billing. Deltas are provisional. Only a clean stop
-followed by the end marker publishes a command to host validation.
-This adapter does not offer independent read tools or execution previews.
+remote provider stops billing. Deltas are provisional. A clean stop with a complete JSON
+command publishes it to host validation immediately, before usage trailers.
+
+For Realtime-compatible WebSockets, pass an authenticated request with
+the model in the URL to `GlideDuplexEngine(realtimeRequest:trace:)`.
+The endpoint must support text and image input, session updates, required
+function tools and cancellation. The adapter emits argument deltas and
+admits the completed decision call before the response tail. A revision
+during generation sends fresh evidence and cancels the superseded response
+on the same connection. This is response replacement, not in-place
+steering of an active generation.
+Neither adapter offers independent read tools or execution previews.
 
 For a separate process see `Examples/ChatProvider.swift`. Supply
 `GLIDE_CHAT_URL`, `GLIDE_CHAT_MODEL` and optionally `GLIDE_CHAT_KEY`
