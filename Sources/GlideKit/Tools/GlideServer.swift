@@ -68,6 +68,7 @@ public struct GlidePicture:Codable {
 public struct GlideCommandResult:Codable, Sendable {
     public enum Status:String, Codable, Sendable {case succeeded, failed, interrupted, skipped}
     private let terminal:Status?
+    public let kind:GlideCommandKind?
     /// Legacy receipts only distinguished completed from incomplete attempts.
     public var status:Status {terminal ?? (completed ? .succeeded : .failed)}
     /// A skipped command never started. Its legacy timing fields are zero.
@@ -80,7 +81,7 @@ public struct GlideCommandResult:Codable, Sendable {
     public let executionMS:Int64
 
     enum CodingKeys:String,CodingKey {
-        case terminal = "status"
+        case terminal = "status", kind
         case id = "command_id", completed, inputIssued = "input_issued"
         case captureToReadyMS = "capture_to_ready_ms", readyToStartMS = "ready_to_start_ms", executionMS = "execution_ms"
     }
@@ -90,8 +91,9 @@ public struct GlideCommandResult:Codable, Sendable {
                   captureToReadyMS:captureToReadyMS,readyToStartMS:readyToStartMS,executionMS:executionMS)
     }
 
-    init(id:UUID,status:Status,inputIssued:Bool,captureToReadyMS:Int64?,readyToStartMS:Int64,executionMS:Int64) {
+    init(id:UUID,kind:GlideCommandKind? = nil,status:Status,inputIssued:Bool,captureToReadyMS:Int64?,readyToStartMS:Int64,executionMS:Int64) {
         self.id = id
+        self.kind = kind
         terminal = status
         self.completed = status == .succeeded
         self.inputIssued = inputIssued

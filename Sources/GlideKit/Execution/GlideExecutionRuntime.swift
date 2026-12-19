@@ -95,7 +95,7 @@ import Foundation
         onEvent:@escaping @MainActor (Event)->Void = {_ in},
         dispatch:@escaping @MainActor (Command,GlideCommandBatch.Attempt,GlideInterruption.Ticket) async throws -> Void
     ) async throws -> [GlideCommandResult] {
-        let batch = GlideCommandBatch(count:commands.count)
+        let batch = GlideCommandBatch(commands:commands)
         return try await execute([batch],ticket:ticket,onEvent:onEvent) {ticket in
             try await batch.perform(commands,ticket:ticket,dispatch:{command,attempt in
                 attempt.beginDispatch()

@@ -15,9 +15,19 @@ import Foundation
     public var isClosed:Bool {terminal.count == ids.count}
     public var next:UUID? {isClosed ? nil : ids[terminal.count]}
 
-    public init(count:Int, ready:ContinuousClock.Instant = .now) {
+    private let kinds:[GlideCommandKind?]
+    public convenience init<Command>(commands:[Command], ready:ContinuousClock.Instant = .now) {
+        self.init(kinds:commands.map { ($0 as? GlideIdentifiedCommand)?.commandKind },ready:ready)
+    }
+
+    public convenience init(count:Int, ready:ContinuousClock.Instant = .now) {
+        self.init(kinds:Array(repeating:nil,count:max(0,count)),ready:ready)
+    }
+
+    public init(kinds:[GlideCommandKind?], ready:ContinuousClock.Instant = .now) {
         self.ready = ready
-        ids = (0..<max(0,count)).map {_ in UUID()}
+        self.kinds = kinds
+        ids = kinds.indices.map {_ in UUID()}
     }
 
     private func ms(_ duration:Duration) -> Int64 {
@@ -28,7 +38,7 @@ import Foundation
     public func finish(_ id:UUID, status:GlideCommandResult.Status, issued:Bool,
                        start:ContinuousClock.Instant, elapsed:Duration) throws {
         guard id == next, status != .skipped else {throw Failure.outOfOrder}
-        terminal.append(.init(id:id,status:status,inputIssued:issued,captureToReadyMS:nil,
+        terminal.append(.init(id:id,kind:kinds[terminal.count],status:status,inputIssued:issued,captureToReadyMS:nil,
                               readyToStartMS:ms(ready.duration(to:start)),executionMS:ms(elapsed)))
         if status == .succeeded {completed += 1}
         if let last = terminal.last {emit?(last)}
@@ -109,7 +119,7 @@ import Foundation
     /// previously closed batch, including cancellation before activation.
     public func skipRemaining() {
         while let id = next {
-            terminal.append(.init(id:id,status:.skipped,inputIssued:false,captureToReadyMS:nil,
+            terminal.append(.init(id:id,kind:kinds[terminal.count],status:.skipped,inputIssued:false,captureToReadyMS:nil,
                                   readyToStartMS:0,executionMS:0))
             if let last = terminal.last {emit?(last)}
         }
@@ -130,7 +140,7 @@ import Foundation
     public func results(captured:ContinuousClock.Instant? = nil) -> [GlideCommandResult] {
         guard let captured else {return terminal}
         let latency = ms(captured.duration(to:ready))
-        return terminal.map { .init(id:$0.id,status:$0.status,inputIssued:$0.inputIssued,
+        return terminal.map { .init(id:$0.id,kind:$0.kind,status:$0.status,inputIssued:$0.inputIssued,
                                     captureToReadyMS:latency,readyToStartMS:$0.readyToStartMS,executionMS:$0.executionMS) }
     }
 }

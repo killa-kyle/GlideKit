@@ -182,7 +182,7 @@ import CoreMedia
         guard frame.generation == generation else {throw Failure.staleFrame}
         guard !commands.isEmpty else {throw Failure.empty}
         guard sequence.admit(number) else {throw Failure.invalidSequence}
-        let batch = GlideCommandBatch(count:commands.count)
+        let batch = GlideCommandBatch(commands:commands)
         queue.append(Packet(batch:batch,frame:frame,commands:commands))
         if worker == nil {worker = Task {await drain()}}
         for id in batch.ids {emit(.ready(id))}
