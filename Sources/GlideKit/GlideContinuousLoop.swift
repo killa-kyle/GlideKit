@@ -651,7 +651,7 @@ public actor GlideContinuousLoop {
     }
 
     private static let sequenceRules = """
-    Example afterOpen for a sequence: [{"kind":"press","value":"escape"},{"kind":"keys","value":"7+9"},{"kind":"press","value":"return"}]. Never put the kind inside value. A sequence may start with one press escape and end with one press return. Neither is allowed inside the sequence. Use one keys item for all printable characters in between. Stop after the first result that must be observed. For multiple calculations execute only the first now, then use its readback to continue. An explicit calculation is input even when the goal ultimately asks for a report.
+    Example afterOpen for a sequence: [{"kind":"press","value":"escape"},{"kind":"keys","value":"7+9"},{"kind":"press","value":"return"}]. Never put the kind inside value. A sequence may start with one press escape and end with one press return. Neither is allowed inside the sequence. Use one keys item for all printable characters in between. Stop after the first result that must be observed. For multiple calculations execute only the first now, then use its readback to continue. Use input for calculations the user asks to execute in an app. For read-only analysis of existing values, observe and derive the answer without input.
     """
 
     public static let plannedLaunchInstructions = """

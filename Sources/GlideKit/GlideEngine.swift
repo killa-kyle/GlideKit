@@ -161,7 +161,7 @@ public struct GlideEngineSession {
         let reports = results.dropFirst(receiptCount).joined(separator: "\n")
         let accounting = try delivery(since:receiptCount)
         let delivery = receipts.contains(where:{$0.issued}) ? (accounting.map { "\n" + $0.summary } ?? "") :
-            "\nNo input has been issued in the current instruction sequence. Recheck USER GOAL. Only a read or launch alone can be complete. If the user requested actions, perform them now. A computed answer does not confirm work in an app."
+            "\nNo input has been issued in the current instruction sequence. Recheck USER GOAL. Reading and reporting facts or results derived from them, or launching alone, can be complete without input. If the user requested actions, perform them now. A computed answer does not confirm work in an app."
         return "Task memory revision \(memory.checkpoint.revision)\nCOMMAND RESULTS\n" + reports + delivery + "\nCURRENT OBSERVATION\n" +
             (turn.context.map { $0.prompt + "\n" } ?? "") + turn.observation
     }
