@@ -1220,3 +1220,11 @@ retrying input. Apply normal command admission to the returned value.
 This adapter targets providers with response replacement. A provider that
 accepts repeated evidence within one generation can instead use
 `GlideEvidenceStream.openContinuous` and its own evidence acknowledgments.
+
+Pass a fresh `GlideEvidenceStream<UUID>` to `verify(updates:send:)` to
+keep observing during replacement responses. Signal `changed()` on
+relevant changes. The adapter opens a new permit for each replacement
+and checks that every further upload has its own acknowledged retirement.
+A change during handoff can stage before the next permit arrives.
+The stream is sealed on completion. Check the live target again before
+acting. Never use a refreshed answer to authorize an old input target.

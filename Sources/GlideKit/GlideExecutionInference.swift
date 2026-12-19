@@ -30,34 +30,47 @@ import Foundation
 
     deinit {worker.cancel();writer.finish()}
 
-    public func verify(send:@MainActor (UUID) async throws -> Void) async throws -> Value {
+    /// Each replacement gets one fresh upload permit. A later change may
+    /// retire it in turn. No completion can outrun a pending observation.
+    public func verify(updates:GlideEvidenceStream<UUID>? = nil, send:@MainActor (UUID) async throws -> Void) async throws -> Value {
         guard !consumed else {throw Failure.superseded}
         consumed = true
-        var parent:UUID?, successor:UUID?
+        var current:UUID?
+        var seen = Set<UUID>()
+        var replacements = 0
         var acknowledged = false, retired = false, completed = false
         var admitted = false
-        defer {if !admitted {cancel()}}
+        defer {if !admitted {updates?.cancel(); cancel()}}
         for await event in events {
             try Task.checkCancellation()
             guard !completed else {throw Failure.unconfirmed}
             switch event {
-            case .started(let id) where parent == nil:
-                parent = id
+            case .started(let id) where current == nil:
+                current = id
+                seen.insert(id)
                 try await send(id)
-            case .queued(let id) where id == parent && !acknowledged && successor == nil:
+            case .queued(let id) where id == current && !acknowledged:
                 acknowledged = true
-            case .retired(let id) where id == parent && !retired:
+            case .retired(let id) where id == current && !retired:
                 retired = true
-            case .started(let id) where acknowledged && retired && successor == nil && id != parent:
-                successor = id
-            case .completed(let id) where id == successor:
+            case .started(let id) where acknowledged && retired && seen.insert(id).inserted:
+                replacements += 1
+                guard replacements == 1 || updates != nil else {throw Failure.unconfirmed}
+                current = id
+                acknowledged = false
+                retired = false
+                updates?.open(id)
+            case .completed(let id) where id == current && replacements > 0 && !acknowledged && !retired:
                 completed = true
             default: throw Failure.unconfirmed
             }
         }
         try Task.checkCancellation()
         guard completed else {throw Failure.unconfirmed}
+        try await updates?.finish()
         let value = try await worker.value
+        guard !worker.isCancelled, updates?.pending != true,
+              replacements == 1 + (updates?.sent ?? 0) else {throw Failure.unconfirmed}
         try Task.checkCancellation()
         admitted = true
         return value
