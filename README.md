@@ -1202,3 +1202,21 @@ For Responses providers using `decision(using:...)`, a completed tool item
 can be delivered immediately. Argument fragments are provisional. After
 publishing the command, instrumentation can await `validatedTail()` to check
 connection reuse. Dispatch must never depend on the tail arriving.
+
+### Overlap provider work with input delivery
+
+Use `GlideExecutionInference` when a provider can acknowledge new evidence
+and replace a response in flight. Start it from an authorized execution
+preview. Pass the observer to the provider's ordered lifecycle callback.
+Keep provisional tokens private to the adapter. At the next checkpoint,
+revalidate the window, task revision, sharing grant and command schema,
+then call `verify` with a closure that sends the current frame and execution
+receipts on the original response. Only the replacement's completed value
+can return. A provisional completion, unrelated acknowledgment or missing
+retirement fails verification. Cancel on interruption and discard the
+speculative conversation on failure. Replan from verified state without
+retrying input. Apply normal command admission to the returned value.
+
+This adapter targets providers with response replacement. A provider that
+accepts repeated evidence within one generation can instead use
+`GlideEvidenceStream.openContinuous` and its own evidence acknowledgments.

@@ -304,9 +304,7 @@ import ImageIO
               binding == current, timing.isPreview, timing.pendingAtCapture > 0,
               timing.captured.duration(to:.now) <= .milliseconds(250), authorized() else {return}
         Task { [weak self] in
-            guard let jpeg = await Task.detached(priority:.utility,operation:{
-                Self.encodePreview(sample.image)
-            }).value, let self, !self.closed, self.current == binding, self.previewBinding == binding,
+            guard let jpeg = await sample.encodedJPEG(), let self, !self.closed, self.current == binding, self.previewBinding == binding,
                   self.issued[command] == binding,
                   self.lastPreview[command].map({$0.time < timing.captured && $0.jpeg != jpeg}) ?? true,
                   timing.captured.duration(to:.now) <= .milliseconds(250), authorized(),
