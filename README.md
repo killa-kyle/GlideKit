@@ -672,6 +672,14 @@ requested conclusion. The desktop adapter and LiveInspector share this
 step. For one decimal per reading the model can choose a
 `GlideReadingReduction.Operation` and Swift computes the result from the
 source values. Other providers can call `GlideReadingReduction` directly.
+For a decision that depends on another window, construct
+`GlideReadingReduction.VisibleNumbers(visible:document:locale:)` with
+OCR lines from the approved image and the matching editor contents.
+Only shared numeric tokens become comparison values. Call
+`comparisons(source:)` again for each new source reading. Keep the raw
+editor text local. The returned comparisons are evidence for a provider
+and cannot establish the intended rule or authorize a write.
+
 Use the locale of the readings. The parser cannot verify comparable units,
 identify version semantics or determine which calculation the user intended.
 Unsupported formats fall back to local text generation. Validate the

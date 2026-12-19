@@ -21,3 +21,16 @@ final class ReadingReductionTests:XCTestCase {
         }
     }
 }
+
+extension ReadingReductionTests {
+    func testVisibleComparisonsBoundToBothReadings() throws {
+        let values = try XCTUnwrap(GlideReadingReduction.VisibleNumbers(
+            visible:["Upper 1,200.5","Lower −7","Extra 123"],document:"Lower -7. Upper 1,200.5. Hidden 800.",
+            locale:Locale(identifier:"en_US")))
+        XCTAssertEqual(values.comparisons(source:["‎1,020"]), "1020 > -7, 1020 < 1200.5")
+        XCTAssertEqual(values.comparisons(source:["−7"]), "-7 = -7, -7 < 1200.5")
+        XCTAssertNil(values.comparisons(source:["32%"]))
+        XCTAssertNil(values.comparisons(source:["1","2"]))
+        XCTAssertNil(GlideReadingReduction.VisibleNumbers(visible:["900"],document:"1900"))
+    }
+}
