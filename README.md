@@ -711,6 +711,14 @@ with authorized observations. The classifier receives only recognized
 action categories from the command list. Discard the evaluator after use.
 The direct `recovery(before:after:actions:)` call also works without prewarming.
 
+For image requests, call `bindEvidence(_:for:invalidated:)` once with the
+capture times of all images after refresh and before transport submission.
+Pass the retirement time of the previous decision when replacing stale work.
+If binding returns false, refresh the evidence before sending. Set
+`onEvidence` to measure the oldest image age, time between the earliest
+and latest captures, and elapsed time since retirement at each reported
+phase. These timings retain no pixels or window titles.
+
 Assign `onReview` for elapsed time and status. An evaluation can advise,
 return no advice, fail, be superseded by a new observation or miss the
 decision deadline. A late result is discarded. Permission and terminal

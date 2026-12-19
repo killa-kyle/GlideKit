@@ -8,6 +8,9 @@ import Combine
         case observe, validate, select, input, execute, replan
         case restoreFocus = "Restore original window"
         case frameToRequest = "frame-to-request"
+        case oldestSent = "Oldest image to socket write"
+        case captureSpread = "Time between source images"
+        case replacementSent = "Invalidation to replacement write"
         case observationSent = "Observation to socket write"
         case observationOutput = "Observation to first output"
         case observationReady = "Observation to decision ready"

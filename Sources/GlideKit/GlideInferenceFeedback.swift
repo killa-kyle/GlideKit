@@ -11,6 +11,16 @@ import Foundation
     public typealias Evaluate = @Sendable (_ before:String,_ after:String) async throws -> Advice?
     public enum Phase:Sendable {case sent, firstOutput, ready}
     public enum Failure:Error {case superseded}
+    /// Durations describe the exact evidence submitted for this decision,
+    /// independent of when the host finished assembling its observation.
+    public struct EvidenceTiming:Sendable {
+        public let count:Int
+        public let oldestAge:Duration
+        public let spread:Duration
+        public let sinceInvalidation:Duration?
+    }
+    private var evidence:(count:Int,oldest:ContinuousClock.Instant,newest:ContinuousClock.Instant,invalidated:ContinuousClock.Instant?)?
+    public var onEvidence:(@MainActor (Phase,EvidenceTiming)->Void)?
     private var observed:ContinuousClock.Instant?
     private var scene:UUID?
     private var request:UUID?
@@ -80,6 +90,7 @@ import Foundation
         let id = UUID()
         request = id
         emitted.removeAll()
+        evidence = nil
         return Request(id:id,scene:scene,advice:advice)
     }
 
@@ -96,11 +107,27 @@ import Foundation
         guard source.id == request, source.scene == scene else {throw Failure.superseded}
     }
 
+    /// Bind once after all refreshes, before the transport writes. No raw
+    /// pixels, window titles or application identifiers are retained.
+    @discardableResult public func bindEvidence(_ captures:[ContinuousClock.Instant],for source:Request,
+                                                invalidated:ContinuousClock.Instant? = nil) throws -> Bool {
+        try validate(source)
+        guard evidence == nil, emitted.isEmpty, let oldest = captures.min(), let newest = captures.max(),
+              newest <= .now, invalidated.map({$0 <= oldest}) ?? true else {return false}
+        evidence = (captures.count,oldest,newest,invalidated)
+        return true
+    }
+
     /// Intervals start at observation. A write to a socket proves transport
     /// submission only. A response does not establish what a model understood.
     public func record(_ phase:Phase, for source:Request, at time:ContinuousClock.Instant = .now) throws {
         try validate(source)
         guard let observed, time >= observed, emitted.insert(phase).inserted else {return}
+        if let evidence, time >= evidence.newest {
+            onEvidence?(phase,EvidenceTiming(count:evidence.count,
+                oldestAge:evidence.oldest.duration(to:time),spread:evidence.oldest.duration(to:evidence.newest),
+                sinceInvalidation:evidence.invalidated?.duration(to:time)))
+        }
         measure(phase,observed.duration(to:time))
     }
 }

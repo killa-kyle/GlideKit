@@ -2,6 +2,30 @@ import XCTest
 import GlideKit
 
 final class InferenceFeedbackTests:XCTestCase {
+    @MainActor func testEvidenceBelongsToExactRequest() async throws {
+        let feedback = GlideInferenceFeedback {_,_ in}
+        var samples = [GlideInferenceFeedback.EvidenceTiming]()
+        feedback.onEvidence = {_,value in samples.append(value)}
+        let now = ContinuousClock.now, scene = UUID()
+        feedback.observe(scene:scene,at:now)
+        let first = try feedback.begin(scene:scene)
+        let captures = [now,now.advanced(by:.milliseconds(-70))]
+        XCTAssertFalse(try feedback.bindEvidence(captures,for:first,invalidated:now))
+        XCTAssertTrue(try feedback.bindEvidence(captures,for:first,invalidated:now.advanced(by:.milliseconds(-100))))
+        XCTAssertFalse(try feedback.bindEvidence([now],for:first))
+        try feedback.record(.sent,for:first,at:now.advanced(by:.milliseconds(20)))
+        try feedback.record(.sent,for:first)
+        let next = try feedback.begin(scene:scene)
+        XCTAssertThrowsError(try feedback.bindEvidence([now],for:first))
+        try feedback.record(.ready,for:next)
+        XCTAssertFalse(try feedback.bindEvidence([now],for:next))
+        XCTAssertEqual(samples.count,1)
+        XCTAssertEqual(samples.first?.oldestAge,.milliseconds(90))
+        XCTAssertEqual(samples.first?.spread,.milliseconds(70))
+        XCTAssertEqual(samples.first?.sinceInvalidation,.milliseconds(120))
+        XCTAssertEqual(samples.first?.count,2)
+    }
+
     @MainActor func testOnlyCurrentRequestCanReportOrExecute() async throws {
         var samples = [Duration]()
         let feedback = GlideInferenceFeedback {_,time in samples.append(time)}
