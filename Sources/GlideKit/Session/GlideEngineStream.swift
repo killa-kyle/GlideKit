@@ -97,7 +97,8 @@ import CoreMedia
                      pending:pending.count,pendingAtCapture:count(readyTimes)-count(terminalTimes),isPreview:preview)
     }
 
-    func recordPreview(_ id:UUID,_ timing:Frame) {
+    func recordPreview(_ id:UUID,_ timing:Frame) {recordObservation(id,timing)}
+    fileprivate func recordObservation(_ id:UUID,_ timing:Frame) {
         emit(.observation(id,timing))
     }
 }
@@ -108,6 +109,8 @@ import CoreMedia
     public enum Failure:Error {case closed, invalidSequence, staleFrame, empty}
     public struct FrameID:Hashable,Sendable {
         fileprivate let generation:UUID
+        fileprivate let stamp:GlideExecutionState.Stamp
+        public let isProvisional:Bool
         public let id:UUID
         public let captured:ContinuousClock.Instant
     }
@@ -161,6 +164,15 @@ import CoreMedia
         self.dispatch = dispatch
     }
 
+    /// Recheck immediately before transmitting a prepared observation.
+    /// A preview can inform steering but cannot establish completion.
+    public func admission(of frame:FrameID) -> GlideExecutionState.Admission {
+        guard !closed, ticket.isCurrent, accepts(frame), latest == frame else {return .stale}
+        let live = runtime.state.classify(frame.stamp)
+        if live == .stale {return .stale}
+        return frame.isProvisional || !outstanding.isEmpty ? .provisional : live
+    }
+
     /// Supply the acquisition instant, never the time encoding finished.
     @discardableResult public func publish(_ observation:Observation, captured:ContinuousClock.Instant) throws -> FrameID {
         guard !closed else {throw Failure.closed}
@@ -168,10 +180,14 @@ import CoreMedia
         guard captured <= .now, captureFloor.map({captured >= $0}) ?? true,
               latest.map({captured > $0.captured}) ?? true else {throw Failure.staleFrame}
         let stamp = runtime.state.stamp(target:generation.uuidString,captured:captured)
-        guard runtime.state.admit(stamp) != .stale else {throw Failure.staleFrame}
-        let id = FrameID(generation:generation,id:UUID(),captured:captured)
+        let admission = runtime.state.admit(stamp)
+        guard admission != .stale else {throw Failure.staleFrame}
+        let preview = admission == .provisional || !outstanding.isEmpty
+        let id = FrameID(generation:generation,stamp:stamp,isProvisional:preview,id:UUID(),captured:captured)
         latest = id
-        send(.observation(.init(id:id,observation:observation,timing:timeline.observed(id:id.id,at:captured))))
+        let timing = timeline.timing(at:captured,preview:preview)
+        timeline.recordObservation(id.id,timing)
+        send(.observation(.init(id:id,observation:observation,timing:timing)))
         return id
     }
 

@@ -5,7 +5,7 @@ import Foundation
 @MainActor public final class GlideExecutionState {
     public enum Phase:Sendable { case idle, executing, awaitingCapture }
     public enum Admission:Sendable { case stale, provisional, current }
-    public struct Stamp:Sendable {
+    public struct Stamp:Sendable,Hashable {
         fileprivate let owner:UUID
         public let epoch:UInt64
         public let revision:UInt64

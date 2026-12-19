@@ -138,6 +138,11 @@ import CoreGraphics
         return try current.publish(value,captured:captured)
     }
 
+    public func admission(of frame:Stream.FrameID) -> GlideExecutionState.Admission {
+        guard !closed, !awaitingSpeech else {return .stale}
+        return current.admission(of:frame)
+    }
+
     /// Forward approved pixels while a command is active. Drop previews
     /// that are no longer actionable by the time the consumer catches up.
     @discardableResult public func preview(_ image:CGImage,presented:CMTime,after boundary:CMTime,

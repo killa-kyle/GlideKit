@@ -60,9 +60,18 @@ final class ExecutionStateTests:XCTestCase {
         })
         let frame = try stream.publish(1,captured:.now)
         let buffered = ContinuousClock.now
+        XCTAssertEqual(stream.admission(of:frame),.current)
         try stream.enqueue(["input"],sequence:0,frame:frame)
+        XCTAssertEqual(stream.admission(of:frame),.provisional)
+        let preview = try stream.publish(2,captured:.now)
+        XCTAssertTrue(preview.isProvisional)
+        XCTAssertEqual(stream.admission(of:preview),.provisional)
         await stream.flush()
+        XCTAssertEqual(stream.admission(of:preview),.stale)
         XCTAssertThrowsError(try stream.publish(2,captured:buffered))
-        try stream.publish(3,captured:.now)
+        let final = try stream.publish(3,captured:.now)
+        XCTAssertEqual(stream.admission(of:final),.current)
+        stream.interrupt()
+        XCTAssertEqual(stream.admission(of:final),.stale)
     }
 }

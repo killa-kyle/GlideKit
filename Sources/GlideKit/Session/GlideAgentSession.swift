@@ -256,6 +256,13 @@ public typealias GlideAgentSession<Observation:Sendable> = GlideProviderSession<
         return (frame,sample)
     }
 
+    /// Distinguish steering evidence from a fresh post-action observation.
+    /// Host validation of the actual effect is still required.
+    public func admission(of frame:Frame) -> GlideExecutionState.Admission {
+        guard !closed, deliveredFrame == frame else {return .stale}
+        return channel.admission(of:frame)
+    }
+
     /// Check again after preparation awaits and immediately before starting
     /// inference. A queued replacement is sufficient to retire this snapshot.
     public func requireDelivered(_ frame:Frame) throws {
