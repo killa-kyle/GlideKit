@@ -868,3 +868,19 @@ with `--on-device --require-all`. Its signed `firstReadLead` duration measures
 from receipt of the first read to selector completion. A positive duration
 means the first read completed while selection was still running. Completion
 of the selector provides no evidence about later answer generation.
+
+For a provider that needs every requested source in a single inference,
+use `try await selection.collect(required: names, inspect: read)` instead of
+iterating manually. Each name must appear exactly once. Missing, duplicate
+or out-of-scope selections fail the collection. Independent reads can
+overlap generation and one another. Results are returned in selection order
+only when the stream has ended and all reads have completed. The host must
+check the grant and target at dispatch and revalidate the set before use.
+Use this for reads without side effects, since a later failure cannot undo
+a read that already started.
+
+For speculative routing, keep the selection with the exact draft and
+candidate identities. Check `finishedAt` at submission if the host should
+never wait for a cold selector. Completion alone does not establish that
+the set was valid. Consume and validate it after authorization. Cancel on
+correction and discard it if any original application has been replaced.

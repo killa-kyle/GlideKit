@@ -192,6 +192,7 @@ public enum GlideDeviceInference {
     /// the goal and app names enter selection. Never pass window contents.
     @MainActor public static func inspections(goal:String,allowed:[String],
             firstChunk:@escaping @Sendable () async -> Void = {}) throws -> GlideInspectionSelection {
+        guard SystemLanguageModel.default.isAvailable else {throw Failure.unavailable}
         let names = GlideInspectionRouter.candidates(goal:goal,running:allowed,ignoringCase:true)
         guard (1...12).contains(names.count), names.count == allowed.count,
               names.allSatisfy({$0.count <= 120}) else {throw Failure.invalid}

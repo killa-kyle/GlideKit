@@ -34,7 +34,66 @@ import Foundation
         }
     }
 
+    public enum CollectionFailure:Error {case invalidScope, incomplete, unexpectedSource}
+    private enum Step<Value:Sendable>:Sendable {
+        case selected(String?)
+        case result(String,Value)
+    }
+    private var collecting = false
+
+    /// Start each independent read as soon as its name arrives. Return in
+    /// selection order only after every required result and end of stream.
+    /// No partial result escapes a failed pass. Revalidate before publishing.
+    public func collect<Value:Sendable>(required:[String],
+        inspect:@escaping @MainActor @Sendable (String) async throws -> Value) async throws -> [Value] {
+        guard !collecting, !receiving else {throw Failure.concurrentRead}
+        collecting = true
+        defer {collecting = false}
+        var missing = Set(required)
+        guard !missing.isEmpty, missing.count == required.count, !missing.contains("") else {
+            throw CollectionFailure.invalidScope
+        }
+        do {
+            return try await withThrowingTaskGroup(of:Step<Value>.self) { group in
+                var order = [String]()
+                var results = [String:Value]()
+                group.addTask { .selected(try await self.receive()) }
+                while let step = try await group.next() {
+                    try Task.checkCancellation()
+                    guard !producer.isCancelled else {throw CancellationError()}
+                    switch step {
+                    case .selected(nil):
+                        guard missing.isEmpty else {throw CollectionFailure.incomplete}
+                    case .selected(let name?):
+                        guard missing.remove(name) != nil else {throw CollectionFailure.unexpectedSource}
+                        order.append(name)
+                        group.addTask {
+                            try Task.checkCancellation()
+                            return .result(name,try await inspect(name))
+                        }
+                        group.addTask { .selected(try await self.receive()) }
+                    case .result(let name,let value):
+                        results.updateValue(value,forKey:name)
+                    }
+                }
+                try Task.checkCancellation()
+                return try order.map { name in
+                    guard let value = results[name] else {throw CollectionFailure.incomplete}
+                    return value
+                }
+            }
+        } catch {
+            cancel()
+            throw error
+        }
+    }
+
     public func next() async throws -> String? {
+        guard !collecting else {throw Failure.concurrentRead}
+        return try await receive()
+    }
+
+    private func receive() async throws -> String? {
         guard !receiving else {throw Failure.concurrentRead}
         receiving = true
         defer {receiving = false}
