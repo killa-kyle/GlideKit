@@ -146,14 +146,28 @@ public struct GlideEngineCommand: Decodable {
         makeSchema(initial:false,declareOutcome:true,allowDone:true,declareChecks:true,allowSeries:false)
     }
 
-    public static func observedStart(_ data:Data) throws -> (command:Self, decision:GlideDecision, outcome:Outcome, checks:SourceChecks) {
-        try declaration(data,observed:true)
+    /// If the first observation changed before the goal was declared, an
+    /// approved read may resume from fresh evidence without granting input.
+    public static var refreshedReadSchema:[String:Any] {
+        makeSchema(initial:false,declareOutcome:true,allowDone:true,declareChecks:true,
+                   allowSeries:false,replyOnly:true)
+    }
+
+    public static func observedStart(_ data:Data,replyOnly:Bool = false) throws -> (command:Self, decision:GlideDecision, outcome:Outcome, checks:SourceChecks) {
+        let result = try declaration(data,observed:true)
+        if replyOnly {
+            guard result.outcome == .observe, result.checks.pending.isEmpty,
+                  result.command.command == .done || result.command.command == .blocked
+            else {throw RouteRejection.command}
+        }
+        return result
     }
 
     private static func makeSchema(initial:Bool,declareOutcome:Bool,allowDone:Bool,
-                                   declareChecks:Bool = false,pendingChecks:Bool = false,allowSeries:Bool = true) -> [String:Any] {
+                                   declareChecks:Bool = false,pendingChecks:Bool = false,allowSeries:Bool = true,replyOnly:Bool = false) -> [String:Any] {
         let series = declareChecks && allowSeries
         let kinds = Kind.allCases.filter { kind in
+            if replyOnly {return kind == .done || kind == .blocked}
             if kind == .openKeySeries {return series}
             if pendingChecks && [.draft,.draftAndFinish,.done].contains(kind) {return false}
             if kind == .done {return !initial && allowDone}
@@ -177,11 +191,11 @@ public struct GlideEngineCommand: Decodable {
             "window":["type":"string","description":"Empty unless an exact title is supplied or observed. Never guess."]
         ]
         if declareChecks {
-            fields["checks"] = ["type":"array","items":["type":"string"],"maxItems":12,
+            fields["checks"] = ["type":"array","items":["type":"string"],"maxItems":replyOnly ? 0 : 12,
                 "description":"Use [] when reading existing content, including multiple facts or windows. Only list results that each require a separate input sequence to CHANGE source content before drafting. One unique label per sequence in order, including the first. Exclude the final write."] as [String:Any]
         }
         if declareOutcome {
-            fields["aim"] = ["type":"string","enum":Outcome.allCases.map(\.rawValue),
+            fields["aim"] = ["type":"string","enum":replyOnly ? [Outcome.observe.rawValue] : Outcome.allCases.map(\.rawValue),
                 "description":"Choose for the FINAL requested desktop effect. blankDraft only for writing into a blank document. desktopInput for changing an existing document in place or other interactions. readOnly for reading or launching alone."] as [String:Any]
         }
         return ["type":"object","properties":fields,"required":fields.keys.sorted(),"additionalProperties":false]

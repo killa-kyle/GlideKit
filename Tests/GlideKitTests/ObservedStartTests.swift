@@ -16,6 +16,16 @@ final class ObservedStartTests:XCTestCase {
         XCTAssertThrowsError(try GlideEngineCommand.initialRoute(bytes))
     }
 
+    func testRefreshedReadCannotEscalate() throws {
+        let fields = try XCTUnwrap(GlideEngineCommand.refreshedReadSchema["properties"] as? [String:Any])
+        let kinds = try XCTUnwrap((fields["command"] as? [String:Any])?["enum"] as? [String])
+        XCTAssertEqual(Set(kinds),["done","blocked"])
+        let edit = Data(#"{"aim":"readOnly","checks":[],"command":"act","destination":"Editor","steps":["press command+a"],"summary":"","window":""}"#.utf8)
+        XCTAssertThrowsError(try GlideEngineCommand.observedStart(edit,replyOnly:true))
+        let read = Data(#"{"aim":"readOnly","checks":[],"command":"done","destination":"","steps":[],"summary":"Current result","window":""}"#.utf8)
+        XCTAssertEqual(try GlideEngineCommand.observedStart(read,replyOnly:true).decision.operation,.done)
+    }
+
     func testReadCanFinishButUnverifiedWorkCannot() throws {
         func finish(_ aim:String,_ labels:[String]) throws {
             let data = try JSONSerialization.data(withJSONObject:["aim":aim,"checks":labels,"command":"done",

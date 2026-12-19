@@ -45,22 +45,62 @@ public struct GlideCaret: Equatable {
 
     // Hash uncompressed pixels outside the narrow caret, avoiding JPEG block noise.
     func fingerprint(_ image:CGImage, in window:CGRect) -> Data? {
-        guard image.bitsPerPixel == 32, image.bitsPerComponent == 8,
+        GlideReadbackPixels.digest(image,in:window,excluding:[blink])
+    }
+
+    fileprivate var blink:CGRect {screen.insetBy(dx:-2,dy:-1)}
+}
+
+/// Local equality evidence for replies only. Callers still validate the
+/// window, editor selection, AX content and overlays. Never authorize input
+/// from this relaxed comparison.
+public struct GlideReadbackPixels:Equatable,Sendable {
+    private let controls:[CGRect]
+    private let size:CGSize
+    private let digest:Data
+
+    @MainActor static func capture(_ image:CGImage,in bounds:CGRect,window:AXUIElement,caret:GlideCaret) -> Self? {
+        var controls = [CGRect]()
+        for key in [kAXCloseButtonAttribute,kAXMinimizeButtonAttribute,kAXZoomButtonAttribute] {
+            guard let value = GlideAccessibility.attribute(window,key), CFGetTypeID(value) == AXUIElementGetTypeID(),
+                  let rect = GlideAccessibility.bounds(of:value as! AXUIElement), !rect.isEmpty,
+                  rect.width <= 24, rect.height <= 24, rect.maxY-bounds.minY <= 64,
+                  bounds.contains(rect) else {return nil}
+            controls.append(rect)
+        }
+        // Match the existing 16 image-pixel allowance for titlebar paint.
+        // Keep the caret separate so text between it and the buttons counts.
+        let buttons = controls.reduce(CGRect.null) {$0.union($1)}
+        guard buttons.width <= 96, buttons.height <= 32 else {return nil}
+        let paint = buttons.insetBy(dx:-16 * bounds.width / CGFloat(image.width),
+                                    dy:-16 * bounds.height / CGFloat(image.height)).intersection(bounds)
+        guard let digest = digest(image,in:bounds,excluding:[paint,caret.blink]) else {return nil}
+        return Self(controls:controls,size:CGSize(width:image.width,height:image.height),digest:digest)
+    }
+
+    static func digest(_ image:CGImage,in window:CGRect,excluding rects:[CGRect]) -> Data? {
+        guard image.bitsPerPixel == 32, image.bitsPerComponent == 8, !window.isEmpty,
               let data = image.dataProvider?.data, let pixels = CFDataGetBytePtr(data),
               CFDataGetLength(data) >= image.height * image.bytesPerRow else {return nil}
-        let rect = screen.insetBy(dx:-2,dy:-1)
-        guard window.contains(rect) else {return nil}
-        let box = rect.offsetBy(dx:-window.minX,dy:-window.minY)
-            .applying(CGAffineTransform(scaleX:CGFloat(image.width)/window.width,
-                                        y:CGFloat(image.height)/window.height)).integral
-        guard box.minX >= 0, box.minY >= 0, box.maxX <= CGFloat(image.width), box.maxY <= CGFloat(image.height) else {return nil}
-        var hash = SHA256()
         let stride = image.bytesPerRow
+        let scale = CGAffineTransform(scaleX:CGFloat(image.width)/window.width,y:CGFloat(image.height)/window.height)
+        var spans = [Range<Int>]()
+        for rect in rects {
+            guard window.contains(rect), !rect.isEmpty else {return nil}
+            let box = rect.offsetBy(dx:-window.minX,dy:-window.minY).applying(scale).integral
+            guard box.minX >= 0, box.minY >= 0, box.maxX <= CGFloat(image.width), box.maxY <= CGFloat(image.height) else {return nil}
+            for y in Int(box.minY)..<Int(box.maxY) {
+                let offset = y * stride
+                spans.append((offset + Int(box.minX)*4)..<(offset + Int(box.maxX)*4))
+            }
+        }
+        var hash = SHA256()
         var start = 0
-        for y in Int(box.minY)..<Int(box.maxY) {
-            let end = y * stride + Int(box.minX)*4
-            hash.update(bufferPointer:UnsafeRawBufferPointer(start:pixels+start,count:end-start))
-            start = y * stride + Int(box.maxX)*4
+        for span in spans.sorted(by:{$0.lowerBound < $1.lowerBound}) {
+            if span.lowerBound > start {
+                hash.update(bufferPointer:UnsafeRawBufferPointer(start:pixels+start,count:span.lowerBound-start))
+            }
+            start = max(start,span.upperBound)
         }
         hash.update(bufferPointer:UnsafeRawBufferPointer(start:pixels+start,count:image.height*stride-start))
         return Data(hash.finalize())
