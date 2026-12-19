@@ -93,3 +93,67 @@ extension EvidenceStreamTests {
         catch GlideEvidenceStream<Int>.Failure.unsent {}
     }
 }
+
+extension EvidenceStreamTests {
+    @MainActor func testContinuousInputUsesOneGenerationForRepeatedWrites() async throws {
+        var writes = [Int]()
+        let stream = GlideEvidenceStream<Int>(prepare:{
+            .ready {id in writes.append(id);return .sent}
+        })
+        stream.openContinuous(8)
+        for _ in 0..<3 {
+            stream.changed()
+            try await stream.drain()
+        }
+        try await stream.finish()
+        XCTAssertEqual(writes,[8,8,8])
+    }
+
+    @MainActor func testPreparationOverlapsWaitAndReplacesUnsentCapture() async throws {
+        var captures = 0, writes = [Int]()
+        let stream = GlideEvidenceStream<Int>(prepare:{
+            captures += 1
+            let sample = captures
+            return .ready {_ in writes.append(sample);return .sent}
+        })
+        for _ in 0..<2 {
+            stream.changed()
+            do {try await stream.drain();XCTFail("Unsent capture admitted")}
+            catch GlideEvidenceStream<Int>.Failure.unsent {}
+        }
+        XCTAssertTrue(writes.isEmpty)
+        XCTAssertEqual(stream.preparedWhileWaiting,2)
+        stream.open(9)
+        try await stream.finish()
+        XCTAssertEqual(writes,[2])
+        XCTAssertEqual(stream.discarded,1)
+    }
+
+    @MainActor func testContinuousGenerationCannotBeReplaced() async throws {
+        let stream = GlideEvidenceStream<Int> {_ in .sent}
+        stream.openContinuous(1)
+        stream.open(2)
+        do {try await stream.finish();XCTFail("Replaced a live generation")}
+        catch GlideEvidenceStream<Int>.Failure.invalidPermit {}
+    }
+}
+
+extension EvidenceStreamTests {
+    @MainActor func testOverlappingNotificationsCannotStarveLiveSender() async throws {
+        var calls = 0
+        var stream:GlideEvidenceStream<Int>!
+        stream = GlideEvidenceStream(prepare:{
+            calls += 1
+            if calls > 1 {return .unchanged}
+            stream.changed()
+            return .ready { _ in .sent }
+        })
+        defer {stream.cancel();stream = nil}
+        stream.open(12)
+        stream.changed()
+        try await stream.drain()
+        XCTAssertEqual(stream.sent,1)
+        XCTAssertEqual(stream.unchanged,1)
+        XCTAssertEqual(calls,2)
+    }
+}

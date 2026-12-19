@@ -398,9 +398,22 @@ Steer or stop the session to interrupt admitted work.
 
 Use one `GlideEvidenceStream` per decision and jointly sampled set of
 sources. It has no transport or model dependency. The provider adapter
-opens one unique permit for each allowed update. A continuous provider
-can open the next permit as soon as its send completes. A provider that
-requires a successor opens it when the new response starts.
+calls `openContinuous(generationID)` once if that generation accepts
+repeated uploads. For providers requiring a successor, call
+`open(responseID)` on each response start. Never mix the two modes.
+
+Use `init(prepare:)` to overlap observation with provider waits. The
+closure captures approved evidence immediately on a change and returns
+`.ready { id in ... }` with the send operation. The stream replaces
+unsent evidence on new signals. The send operation must recheck target,
+permission and freshness before writing, including when more signals
+arrive during capture. Return `.resample` if the capture already changed.
+`preparedWhileWaiting` counts captures completed without a transport
+permit, including captures subsequently replaced. A successful write
+alone does not establish that a model consumed it.
+
+For a transport that requires capture after a permit arrives, use the
+single-stage initializer.
 
 ```swift
 @MainActor
