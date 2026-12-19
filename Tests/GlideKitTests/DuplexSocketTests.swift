@@ -63,3 +63,23 @@ extension DuplexSocketTests {
         XCTAssertNil(try fragment(0,#"culator","#)?.destination)
     }
 }
+
+extension DuplexSocketTests {
+    @MainActor func testIndependentReadsRequireEveryFreshReceipt() async throws {
+        var reads = GlideDuplexEngine.Reads()
+        reads.allowed = ["First","Second"]
+        XCTAssertThrowsError(try reads.request("Outside"))
+        XCTAssertThrowsError(try reads.resolve([]))
+        try reads.request("First")
+        try reads.request("Second")
+        XCTAssertThrowsError(try reads.request("First"))
+        let second = try reads.complete("Second")
+        XCTAssertThrowsError(try reads.resolve([second]))
+        XCTAssertThrowsError(try reads.complete("Second"))
+        let first = try reads.complete("First")
+        XCTAssertThrowsError(try reads.resolve([first,first]))
+        XCTAssertThrowsError(try reads.resolve([first,UUID()]))
+        XCTAssertEqual(try reads.resolve([first,second]),["First","Second"])
+        XCTAssertEqual(try reads.resolve([second,first]),["Second","First"])
+    }
+}

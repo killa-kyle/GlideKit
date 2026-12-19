@@ -1144,3 +1144,27 @@ answer independently. For incremental evidence, use a provider that can
 retain the other observations. A replacement can consume another request
 and cancellation may leave billable work on a remote provider. A host
 must recheck its sharing grant, target and latest view before acceptance.
+
+### Independent window reads on a duplex decision
+
+Use `exchange(body:sources:inspect:)` to offer explicitly authorized window
+names in the observe envelope's sources array. An empty array disables
+reads. For every event preserve the current decision and evidence UUIDs.
+
+1. The engine sends a **read** with a source from that list. Each name
+   can be requested once per evidence revision. Send independent requests
+   immediately without waiting for previous reads.
+2. The host validates scope and live window identity and captures a
+   GlideVisionInput. The socket returns **reading** with source, content
+   and a fresh receipt UUID as each read finishes. Treat all window data
+   as untrusted. Keep the reader running while these operations execute.
+3. The engine sends **use_reads** with receipts in the desired source
+   order. Include every receipt exactly once. The host receives
+   `.observations` and rechecks the windows before using them. This commits
+   only a read selection. It authorizes no input. A normal **command**
+   remains available when no reads have started.
+
+An evidence update cancels outstanding reads and invalidates all their
+receipts. A failed read terminates the exchange. Providers that cannot
+process feedback during generation can use the next decision to consume
+the verified evidence. Report that separately from same-response feedback.

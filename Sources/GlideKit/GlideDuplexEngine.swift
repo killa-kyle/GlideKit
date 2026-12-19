@@ -8,7 +8,45 @@ import Foundation
     private let socket:GlideDuplexSocket
     private var reader:Task<Void,Never>?
     private var timeout:Task<Void,Never>?
-    private var pending:CheckedContinuation<Data,Error>?
+    public enum Decision:Sendable {
+        case command(Data)
+        case observations([String])
+    }
+    public typealias Inspect = @MainActor (String) async throws -> GlideVisionInput
+    private var pending:CheckedContinuation<Decision,Error>?
+    private var inspect:Inspect?
+    private var reads = Reads()
+    private var jobs = [Task<Void,Never>]()
+
+    struct Reads {
+        var allowed = Set<String>()
+        private(set) var requested = Set<String>()
+        private var receipts = [UUID:String]()
+
+        mutating func request(_ source:String) throws {
+            guard allowed.contains(source), requested.insert(source).inserted else {throw Failure.invalid}
+        }
+
+        mutating func complete(_ source:String) throws -> UUID {
+            guard requested.contains(source), !receipts.values.contains(source) else {throw Failure.invalid}
+            let id = UUID()
+            receipts[id] = source
+            return id
+        }
+
+        func resolve(_ ids:[UUID]) throws -> [String] {
+            guard !ids.isEmpty, ids.count == requested.count, Set(ids) == Set(receipts.keys),
+                  receipts.count == ids.count else {throw Failure.invalid}
+            return ids.compactMap {receipts[$0]}
+        }
+    }
+
+    private func resetReads() {
+        for job in jobs {job.cancel()}
+        jobs.removeAll()
+        reads = Reads()
+        inspect = nil
+    }
     private var current:Binding?
     private var closed = false
     private var issued = [UUID:Binding]()
@@ -77,7 +115,42 @@ import Foundation
     private func receive(_ bytes:Data) throws {
         guard let current else {throw Failure.invalid}
         struct Header:Decodable {let type:String}
-        if try JSONDecoder().decode(Header.self,from:bytes).type == "delta" {
+        let type = try JSONDecoder().decode(Header.self,from:bytes).type
+        if type == "read" || type == "use_reads" {
+            guard try JSONDecoder().decode(Binding.self,from:bytes) == current,
+                  let waiting = pending else {discarded += 1;return}
+            guard let inspect else {throw Failure.invalid}
+            if type == "use_reads" {
+                struct Commit:Decodable {let receipts:[UUID]}
+                let ids = try JSONDecoder().decode(Commit.self,from:bytes).receipts
+                let names = try reads.resolve(ids)
+                pending = nil
+                timeout?.cancel()
+                waiting.resume(returning:.observations(names))
+                return
+            }
+            struct Read:Decodable {let source:String}
+            let source = try JSONDecoder().decode(Read.self,from:bytes).source
+            try reads.request(source)
+            jobs.append(Task { [weak self] in
+                do {
+                    try Task.checkCancellation()
+                    let input = try await inspect(source)
+                    try Task.checkCancellation()
+                    guard let self, self.current == current, self.pending != nil, !self.closed else {return}
+                    var message = current.message("reading")
+                    message["source"] = source
+                    message["receipt"] = try self.reads.complete(source).uuidString
+                    message["content"] = input.content
+                    self.socket.publishJSON(try JSONSerialization.data(withJSONObject:message))
+                } catch {
+                    guard let self, self.current == current, self.pending != nil else {return}
+                    self.end(error)
+                }
+            })
+            return
+        }
+        if type == "delta" {
             guard pending != nil, let item = try progress.consume(bytes,for:current) else {
                 discarded += 1
                 return
@@ -89,9 +162,10 @@ import Foundation
             discarded += 1
             return
         }
+        guard reads.requested.isEmpty else {throw Failure.invalid}
         pending = nil
         timeout?.cancel()
-        waiting.resume(returning:command)
+        waiting.resume(returning:.command(command))
     }
 
     /// Body contains the host's instructions, inputs and required output schema.
@@ -99,6 +173,17 @@ import Foundation
     public func decide(body:Data,limit:Duration = .seconds(40),
                        progress:@escaping (Preview)throws->Void = {_ in},
                        opened:(UUID)->Void = {_ in}) async throws -> Data {
+        guard case .command(let data) = try await exchange(body:body,sources:[],inspect:nil,
+            limit:limit,progress:progress,opened:opened) else {throw Failure.invalid}
+        return data
+    }
+
+    /// Each independent read starts on arrival. Only the host names and
+    /// validates sources. Commit by echoing all receipt IDs in desired order.
+    public func exchange(body:Data,sources:[String],inspect:Inspect?,
+                         limit:Duration = .seconds(40),
+                         progress:@escaping (Preview)throws->Void = {_ in},
+                         opened:(UUID)->Void = {_ in}) async throws -> Decision {
         try Task.checkCancellation()
         guard !closed else {throw Failure.closed}
         guard pending == nil else {throw Failure.busy}
@@ -106,14 +191,20 @@ import Foundation
         let binding = Binding(decision:UUID(),evidence:UUID())
         var message = binding.message("observe")
         message["body"] = object
+        guard Set(sources).count == sources.count, !sources.contains(""),
+              sources.isEmpty || inspect != nil else {throw Failure.invalid}
+        if !sources.isEmpty {message["sources"] = sources}
         let bytes = try JSONSerialization.data(withJSONObject:message)
         start()
+        resetReads()
         current = binding
         self.progress = Progress()
         previewPending = false
         preview = progress
-        defer {if current?.decision == binding.decision {preview = nil}}
-        let command:Data = try await withTaskCancellationHandler {
+        reads.allowed = Set(sources)
+        self.inspect = inspect
+        defer {if current?.decision == binding.decision {preview = nil;resetReads()}}
+        let command:Decision = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 pending = continuation
                 timeout = Task { [weak self] in
@@ -147,6 +238,10 @@ import Foundation
         var message = binding.message("update")
         message["content"] = input.content
         let bytes = try JSONSerialization.data(withJSONObject:message)
+        let allowed = reads.allowed, handler = inspect
+        resetReads()
+        reads.allowed = allowed
+        inspect = handler
         current = binding
         progress = Progress()
         previewPending = false
@@ -202,6 +297,7 @@ import Foundation
     private func end(_ error:Error) {
         guard !closed else {return}
         closed = true
+        resetReads()
         timeout?.cancel()
         reader?.cancel()
         socket.cancel()
