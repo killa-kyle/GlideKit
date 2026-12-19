@@ -1394,4 +1394,17 @@ and validates the returned versions against the same local app instances.
 Supply `GLIDE_URL`, `GLIDE_MODEL` and, if required, `GLIDE_KEY` in the
 environment. Use a Chat Completions HTTPS endpoint or a Realtime WSS URL
 with the model query included. Only use a trusted endpoint. The host
-sends app names and versions with the request and captures no screenshots.
+sends names, versions and which authorized app is active (or none).
+It captures no screenshots.
+
+Use `GlideDuplexEngine.decideTracking` for an inexpensive local snapshot
+that can change while the model works. Sample only authorized state. Throw
+on revoked access or target loss. Include all facts needed for a replacement
+in the update. A nonzero settling interval filters temporary departures
+from the submitted state. The host samples again before returning a command.
+For read-only decisions, `retryChangedRead: true` permits a new request if
+a persistent change beats the provider update. This shares the original
+deadline and may incur additional charges. Otherwise that race throws
+`GlideInferenceWatch.Failure.superseded`. Validate the target again before
+any input. The returned update and retry counts are separate from the
+provider's generation replacement count.

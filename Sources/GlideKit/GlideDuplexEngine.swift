@@ -485,3 +485,59 @@ import ImageIO
     public func cancel() {end(CancellationError())}
     deinit {reader?.cancel();timeout?.cancel()}
 }
+
+extension GlideDuplexEngine {
+    /// Track approved local state through one decision. Supply a cheap synchronous
+    /// sample with stable target identity. Throw on lost scope or target. The
+    /// replacement must be self-contained because transient samples can coalesce.
+    /// Opt in to retryChangedRead only for read-only requests. A late change can
+    /// cause another billable decision within the original deadline. Progress is
+    /// provisional. Revalidate again at dispatch, especially after any suspension.
+    public func decideTracking<State:Equatable>(
+        interval:Duration = .milliseconds(50), settle:Duration = .zero,
+        limit:Duration = .seconds(40), retryChangedRead:Bool = false,
+        sample:@escaping @MainActor () throws -> State,
+        body:@escaping @MainActor (State) throws -> Data,
+        replacement:@escaping @MainActor (State) throws -> GlideVisionInput,
+        progress:@escaping (Preview)throws->Void = {_ in}
+    ) async throws -> (command:Data,state:State,updates:Int,retries:Int) {
+        try Task.checkCancellation()
+        let deadline = ContinuousClock.now.advanced(by:limit)
+        var updates = 0
+        var retries = 0
+        while true {
+            try Task.checkCancellation()
+            let remaining = ContinuousClock.now.duration(to:deadline)
+            guard remaining > .zero else {throw Failure.timeout}
+            var filter = GlideSnapshotFilter(try sample(),settle:settle)
+            var decision:UUID?
+            let watch = GlideInferenceWatch()
+            let command = try await watch.run(quietAfter:interval,refresh:{ [self] in
+                guard let decision, pending != nil, current?.decision == decision else {return}
+                let next = try sample()
+                guard filter.changed(next,at:.now) else {return}
+                try update(replacement(next),on:decision)
+                updates += 1
+            }) { [self] in
+                try await decide(body:body(filter.submitted),limit:remaining,progress:progress,opened:{decision = $0})
+            }
+            try Task.checkCancellation()
+            let original = filter.submitted
+            let terminal = try sample()
+            if terminal != filter.submitted {
+                // Completion can race the monitor. A fleeting mismatch may resolve
+                // locally. Never admit a proposal against a different snapshot.
+                if settle > .zero, !filter.changed(terminal,at:.now) {
+                    try await Task.sleep(until:min(deadline,.now.advanced(by:settle)),clock:.continuous)
+                }
+                if try sample() != original {
+                    guard retryChangedRead else {throw GlideInferenceWatch.Failure.superseded}
+                    retries += 1
+                    continue
+                }
+            }
+            guard ContinuousClock.now < deadline else {throw Failure.timeout}
+            return (command,original,updates,retries)
+        }
+    }
+}
