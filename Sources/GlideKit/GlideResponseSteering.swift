@@ -17,6 +17,7 @@ public struct GlideResponseSteering:Sendable {
     private var id:String?
     private var token:UUID?
     private var pending = false
+    private var withheld:(id:String,name:String)?
     private var accepted:String?
     private var submitted:Data?
     private var ended = false
@@ -63,6 +64,32 @@ public struct GlideResponseSteering:Sendable {
         return String(decoding:data,as:UTF8.self)
     }
 
+    // A retired proposal was never returned to the host. Only acknowledge
+    // that exact call if the provider requires its result before continuing.
+    mutating func declineWithheld(_ event:[String:Any],tool:String,body:Data) throws -> String {
+        guard !inspecting, pending, ended, let id, let accepted, submitted != nil,
+              let withheld, withheld.name == tool,
+              event["type"] as? String == "response.steer.pending",
+              let steer = event["steer"] as? [String:Any],
+              steer["previous_response_id"] as? String == id, steer["id"] as? String == accepted,
+              event["reason"] as? String == "waiting_for_required_input",
+              let items = event["required_input"] as? [[String:Any]], items.count == 1,
+              items[0]["type"] as? String == "function_call_output",
+              items[0]["name"] as? String == tool, items[0]["call_id"] as? String == withheld.id
+        else {throw Failure.requiresTool}
+        let reply = ["type":"function_call_output","call_id":withheld.id,
+                     "output":"Superseded before execution. No input issued. Recompute with the updated observation."]
+        self.withheld = nil
+        self.submitted = nil
+        return try GlideContinuousLoop.create(body,previous:id,input:JSONSerialization.data(withJSONObject:[reply]))
+    }
+
+    mutating func finishDecision() throws {
+        guard !inspecting, !pending, !ended, let token else {throw Failure.stale}
+        notify(.completed(token))
+        self.token = nil
+    }
+
     // Only this explicit failure tells us the queued update was not applied
     // and requests a client continuation. Never replay data echoed by the peer.
     mutating func explicitSuccessor(_ event:[String:Any],body:Data) throws -> String? {
@@ -92,6 +119,7 @@ public struct GlideResponseSteering:Sendable {
             id = remote
             token = next
             submitted = nil
+            withheld = nil
             pending = false
             accepted = nil
             ended = false
@@ -125,6 +153,14 @@ public struct GlideResponseSteering:Sendable {
                 let details = response?["incomplete_details"] as? [String:Any]
                 guard type == "response.completed" || details?["reason"] as? String == "steered"
                 else {throw Failure.rejected}
+                if type == "response.completed", response?["status"] as? String == "completed",
+                   let output = response?["output"] as? [[String:Any]] {
+                    let calls = output.filter {$0["type"] as? String == "function_call"}
+                    if calls.count == 1, let call = calls.first, call["status"] as? String == "completed",
+                       let key = call["call_id"] as? String, !key.isEmpty, let name = call["name"] as? String {
+                        withheld = (key,name)
+                    }
+                }
                 notify(.retired(token))
                 return false
             }

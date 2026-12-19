@@ -110,3 +110,39 @@ final class ResponseSteeringTests:XCTestCase {
         XCTAssertEqual(record.completed,[record.started[1]])
     }
 }
+
+extension ResponseSteeringTests {
+    func testRetiredDecisionRequiresMatchedNonexecutionReceiptOnlyOnce() throws {
+        let record = Recorder()
+        var state = GlideResponseSteering {record.event($0)}
+        _ = try state.admit("response.created",["response":["id":"parent"]])
+        _ = try state.submit(GlideVisionInput(prompt:"fresh evidence"),on:record.started[0])
+        XCTAssertThrowsError(try state.finishDecision())
+        let ack = ["id":"update","previous_response_id":"parent"]
+        _ = try state.admit("response.steer.accepted",["steer":ack])
+        let call = ["type":"function_call","call_id":"old","name":"decide","status":"completed"]
+        XCTAssertFalse(try state.admit("response.output_item.done",["item":call]))
+        let response:[String:Any] = ["id":"parent","status":"completed","output":[call]]
+        XCTAssertFalse(try state.admit("response.completed",["response":response]))
+        let body = Data(#"{"model":"example","input":["old evidence"]}"#.utf8)
+        func event(_ id:String) -> [String:Any] {
+            ["type":"response.steer.pending","reason":"waiting_for_required_input","steer":ack,
+             "required_input":[["type":"function_call_output","call_id":id,"name":"decide"]]]
+        }
+        XCTAssertThrowsError(try state.declineWithheld(event("other"),tool:"decide",body:body))
+        XCTAssertThrowsError(try state.declineWithheld(event("old"),tool:"different",body:body))
+        let result = try state.declineWithheld(event("old"),tool:"decide",body:body)
+        let request = try XCTUnwrap(JSONSerialization.jsonObject(with:Data(result.utf8)) as? [String:Any])
+        let input = try XCTUnwrap(request["input"] as? [[String:String]])
+        XCTAssertEqual(request["previous_response_id"] as? String,"parent")
+        XCTAssertEqual(input.count,1)
+        XCTAssertEqual(input.first?["call_id"],"old")
+        XCTAssertTrue(input.first?["output"]?.contains("No input issued") == true)
+        XCTAssertFalse(result.contains("old evidence") || result.contains("fresh evidence"))
+        XCTAssertThrowsError(try state.declineWithheld(event("old"),tool:"decide",body:body))
+        _ = try state.admit("response.created",["response":["id":"next"]])
+        try state.finishDecision()
+        XCTAssertEqual(record.completed,[record.started[1]])
+        XCTAssertThrowsError(try state.submit(GlideVisionInput(prompt:"late"),on:record.started[1]))
+    }
+}

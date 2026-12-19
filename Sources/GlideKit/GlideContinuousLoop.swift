@@ -233,10 +233,11 @@ public actor GlideContinuousLoop {
                          body:Data,incrementalInput:Data,timeout:Duration = .seconds(40),
                          progressTimeout:ProgressTimeout? = nil,
                          sent:(@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil,
+                         steeringObserver:GlideResponseSteering.Observer? = nil,
                          progress:(String) async throws -> Void) async throws -> GlideFunctionStream.Call {
         guard case .call(let call) = try await receive(session:session,request:request,body:tool.body(body),
             incrementalInput:incrementalInput,timeout:timeout,progressTimeout:progressTimeout,
-            sent:sent,functions:nil,onCall:nil,tool:tool,progress:progress) else {throw Failure.invalidEvent}
+            sent:sent,steeringObserver:steeringObserver,functions:nil,onCall:nil,tool:tool,progress:progress) else {throw Failure.invalidEvent}
         return call
     }
 
@@ -286,7 +287,7 @@ public actor GlideContinuousLoop {
                          inspect:GlideInspectionStream.Inspect? = nil,
                          tool:GlideDecisionTool?,
                          progress: (String) async throws -> Void) async throws -> Delivery {
-        guard steeringObserver == nil || (onCall == nil && tool == nil),
+        guard steeringObserver == nil || onCall == nil,
               (functions == nil) == (onCall == nil && inspect == nil),
               inspect == nil || (onCall == nil && tool == nil) else {throw Failure.invalidEvent}
         var reads = [(GlideFunctionStream.Call,Task<GlideInspectionStream.Receipt,Error>)]()
@@ -372,13 +373,27 @@ public actor GlideContinuousLoop {
                         explicitSuccessors += 1
                         continue
                     }
-                    if try steering?.admit(type,event) == false {continue}
+                    if type == "response.steer.pending", let tool, steering != nil {
+                        guard let receipt = try steering?.declineWithheld(event,tool:tool.name,body:body)
+                        else {throw Failure.invalidEvent}
+                        try Task.checkCancellation()
+                        guard ContinuousClock.now < next else {throw Failure.timedOut}
+                        try await task.send(.string(receipt))
+                        explicitSuccessors += 1
+                        continue
+                    }
+                    let admitted = try steering?.admit(type,event)
+                    if type == "response.created", let tool, steering != nil {
+                        // A successor owns a separate response ID and item sequence.
+                        functions = GlideFunctionStream(allowing:[tool.name])
+                    } else if admitted == false {continue}
                     if functions != nil, type != "error", type != "response.failed",
                        type != "response.incomplete", type != "response.refusal.done" {
                         if let call = try functions?.receive(data) {
                             deadline?.receivedText(at:.now)
                             if let revised = deadline?.next, revised < next {arm(timing.id)}
                             if tool != nil, let stream = functions {
+                                try steering?.finishDecision()
                                 previous = nil
                                 draining = Task {await self.drain(task,stream:stream,call:call)}
                                 return .call(call)

@@ -788,6 +788,16 @@ successor automatically. Keep receiving on the same exchange. Only the
 last completed payload can become a decision. Earlier deltas are provisional
 and must never dispatch input. Revalidate the latest evidence at admission.
 
+For an independently executable decision, pass `steeringObserver` to
+`GlideContinuousLoop.decision`. A `.completed` event in this mode marks
+the complete function item. The loop drains the response tail separately.
+When an update supersedes the decision, the loop withholds that item.
+If the provider explicitly requests its output, the loop verifies the
+retired response, update ID, tool name and call ID before replying once
+that no input was issued. This continuation counts in `explicitSuccessors`.
+The host still validates the returned item against the latest scene before
+dispatch. Use actual delivery receipts for any command that reached the host.
+
 For read-only tools, pass a steeringObserver to `inspections`. Once a
 tool starts, its handler can send one update with the response token
 before returning its receipt. Keep the tool results separate from that
