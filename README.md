@@ -1111,3 +1111,9 @@ decision is pending and `report(_:)` for each ready and result event.
 The default timeout is 40 seconds per decision. Cancel on task retirement.
 The transport accepts one independently complete command per decision.
 A provider that needs successor responses must manage them internally.
+
+After all admitted actions have reported their results, call
+`try await engine.finish()` to flush terminal records before tearing down
+the task. It waits for local sends for up to one second. A failed flush
+does not imply execution failed. Never repeat input to recover a receipt.
+For immediate interruption, use `cancel()` instead.

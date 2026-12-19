@@ -147,6 +147,18 @@ import Foundation
         pending = nil
     }
 
+    /// Flush terminal records to the transport. Success indicates local send
+    /// completion only. A failed flush must never cause command replay.
+    public func finish() async throws {
+        guard !closed, pending == nil, issued.isEmpty else {throw Failure.busy}
+        let deadline = Task { [weak self] in
+            do {try await Task.sleep(for:.seconds(1))} catch {return}
+            self?.end(Failure.timeout)
+        }
+        defer {deadline.cancel();cancel()}
+        try await socket.finishSending()
+    }
+
     public func cancel() {end(CancellationError())}
     deinit {reader?.cancel();timeout?.cancel()}
 }

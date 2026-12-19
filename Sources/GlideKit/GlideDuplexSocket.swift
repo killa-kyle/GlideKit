@@ -17,6 +17,7 @@ import Foundation
     private let task:URLSessionWebSocketTask
     private let events:AsyncStream<String>
     private let output:AsyncStream<String>.Continuation
+    private var sending:Task<Void,Error>?
     private var started = false
     private var closed = false
     private var failure:Error?
@@ -49,6 +50,16 @@ import Foundation
     func publishJSON(_ data:Data) {
         guard !closed else {return}
         output.yield(String(decoding:data,as:UTF8.self))
+    }
+
+    // No additional observations or commands are allowed after a terminal
+    // result. Flush already queued receipts without waiting for a peer reply.
+    func finishSending() async throws {
+        guard !closed, let sending else {throw Failure.closed}
+        closed = true
+        output.finish()
+        try await sending.value
+        if let failure {throw failure}
     }
 
     public func cancel() {
@@ -88,7 +99,8 @@ import Foundation
                 throw error
             }
         }
-        defer {writer.cancel();cancel();client.invalidateAndCancel()}
+        sending = writer
+        defer {sending = nil;writer.cancel();cancel();client.invalidateAndCancel()}
         try await withTaskCancellationHandler {
             do {
                 while true {
