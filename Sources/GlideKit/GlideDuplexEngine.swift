@@ -53,6 +53,8 @@ import ImageIO
     private var current:Binding?
     /// Per-decision, provider-reported continuity. Nil generation means unreported.
     public private(set) var continuity:GlideGenerationBinding?
+    /// Nil for legacy, read-only inspection, failed and pending decisions.
+    public private(set) var commandTiming:GlideGenerationBinding.CommandTiming?
     private var legacyOutput = false
     private var closed = false
     private var issued = [UUID:Binding]()
@@ -214,6 +216,7 @@ import ImageIO
                 discarded += 1
                 return
             }
+            if let id = header.generation {try continuity?.fragment(header.evidence,on:id)}
             try preview?(item)
             return
         }
@@ -225,6 +228,9 @@ import ImageIO
         struct Options:Decodable {let execution_preview:Bool?}
         if try JSONDecoder().decode(Options.self,from:bytes).execution_preview == true {
             previewBinding = current
+        }
+        if let id = header.generation {
+            commandTiming = try continuity?.commandTiming(header.evidence,on:id)
         }
         pending = nil
         timeout?.cancel()
@@ -262,6 +268,7 @@ import ImageIO
         previewBinding = nil
         resetReads()
         current = binding
+        commandTiming = nil
         continuity = GlideGenerationBinding(initial:binding.evidence)
         legacyOutput = false
         self.progress = Progress()

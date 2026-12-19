@@ -1316,6 +1316,23 @@ cannot execute. Legacy providers may omit generation events and IDs for
 an entire decision. Their continuity is unknown. These are provider
 declarations, so validate their meaning against the provider lifecycle.
 
+For a completed decision, read `engine.commandTiming` before starting
+another exchange. It describes the accepted command only. Times are
+monotonic offsets from the first observation submitted for this decision.
+
+| Path | What the client observed |
+| --- | --- |
+| `initial` | The evidence never changed. |
+| `beforeOutput` | All revisions preceded the first admitted fragment, or no fragment arrived. |
+| `continued` | A fragment arrived before the latest update and the same generation delivered the final command. |
+| `replaced` | A different generation finished after an update during output. |
+
+Compare `firstFragment`, `latestSubmission`, `latestAcknowledgment` and
+`command` to locate waits. Submission includes client-side queueing. An
+acknowledgment reports provider processing, not task success. A legacy
+provider without generation IDs has no command timing. Inspect the actual
+command outcome separately.
+
 ### Experimental MiniCPM-o video inference
 
 Use a user-controlled [MiniCPM-o video server](https://github.com/OpenBMB/MiniCPM-o-Demo/blob/47709a9210dfd71afa76c058e017fc8c4db5c8d2/docs/en/video-duplex-protocol.md).
