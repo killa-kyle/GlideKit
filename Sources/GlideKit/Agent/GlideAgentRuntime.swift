@@ -30,6 +30,8 @@ public actor GlideAgentRuntime {
     /// connection has already processed (including its own last assistant turn).
     private var providerSyncedCount = 0
     private var activeTask: Task<Void, Never>?
+    private var needsReconnect = false
+    private var intent: UInt64 = 0
     private var runGeneration: UInt64 = 0
 
     public init(
@@ -51,11 +53,21 @@ public actor GlideAgentRuntime {
     /// tool receipts) and steers immediately with the new message.
     public func submit(_ text: String, context: String? = nil, images: [GlideImageAttachment] = []) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, !Task.isCancelled else { return }
+        intent &+= 1
+        let request = intent
 
         let steering = isRunning
         if steering {
             await interruptCurrent(reason: "User updated request")
+        }
+
+        guard request == intent, !Task.isCancelled else { return }
+        if needsReconnect {
+            await provider.resetConnection()
+            guard request == intent, !Task.isCancelled else { return }
+            needsReconnect = false
+            providerSyncedCount = 0
         }
 
         var composed = steering ? "[User interrupted with update]: " + trimmed : trimmed
@@ -79,24 +91,34 @@ public actor GlideAgentRuntime {
     /// Immediately stop execution, cancel in-flight model generation, invalidate
     /// the native input ticket, and preserve committed tool receipts.
     public func stop(reason: String = "Stopped by user") async {
+        intent &+= 1
+        let request = intent
         await interruptCurrent(reason: reason)
+        guard request == intent else { return }
+        needsReconnect = true
         await provider.stop()
     }
 
     /// Clear conversation history and reset provider connection for a fresh task.
     public func resetConversation() async {
+        intent &+= 1
+        let request = intent
         await interruptCurrent(reason: "Conversation cleared")
+        guard request == intent else { return }
+        needsReconnect = false
         transcript.removeAll()
         providerSyncedCount = 0
         await provider.resetConnection()
     }
 
     private func interruptCurrent(reason: String) async {
+        let request = intent
         let wasActive = isRunning || activeTask != nil
         interruption.interrupt()
         if let task = activeTask {
             task.cancel()
             await task.value
+            guard request == intent else { return }
             activeTask = nil
         }
         isRunning = false

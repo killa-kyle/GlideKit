@@ -69,6 +69,7 @@ public actor GlideResponsesProvider: GlideAgentProvider {
     }
 
     public func resetConnection() async {
+        stopped = false
         closeSocket()
     }
 
@@ -285,7 +286,7 @@ public actor GlideResponsesProvider: GlideAgentProvider {
                                 }
                             }
                         }
-                        if textBuffer.isEmpty && !finalText.isEmpty {
+                        if !finalText.isEmpty {
                             textBuffer = finalText
                         }
                     }

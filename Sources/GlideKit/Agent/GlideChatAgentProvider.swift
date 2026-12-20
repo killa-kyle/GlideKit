@@ -43,7 +43,7 @@ public actor GlideChatAgentProvider: GlideAgentProvider {
         }
     }
 
-    public func resetConnection() async {}
+    public func resetConnection() async { stopped = false }
     public func stop() async { stopped = true }
 
     public func runTurn(

@@ -14,6 +14,7 @@ final class AgentRuntimeTests: XCTestCase {
         private(set) var recordedIncrementals: [[GlideTranscriptItem]] = []
         private(set) var recordedTranscripts: [[GlideTranscriptItem]] = []
         private(set) var resetCount = 0
+        private var stopped = false
 
         init(turns: [ScriptedTurn]) {
             self.turns = turns
@@ -28,6 +29,7 @@ final class AgentRuntimeTests: XCTestCase {
             onTextDelta: @escaping @Sendable (String) async -> Void,
             onFirstToken: @escaping @Sendable () async -> Void
         ) async throws -> GlideProviderTurn {
+            guard !stopped else { throw GlideAgentError.cancelled }
             recordedTranscripts.append(transcript)
             recordedIncrementals.append(incremental)
             guard !turns.isEmpty else {
@@ -51,8 +53,8 @@ final class AgentRuntimeTests: XCTestCase {
             return GlideProviderTurn(text: next.text, toolCalls: emitted)
         }
 
-        func resetConnection() async { resetCount += 1 }
-        func stop() async {}
+        func resetConnection() async { stopped = false; resetCount += 1 }
+        func stop() async { stopped = true }
     }
 
     private actor MockExecutor: GlideToolExecutor {
@@ -70,6 +72,57 @@ final class AgentRuntimeTests: XCTestCase {
             executedIDs.append(call.id)
             return await handler(call, ticket)
         }
+    }
+
+    func testStopWaitsForExplicitSubmitAndReconnectsWithFullHistory() async {
+        let provider = MockProvider(turns: [
+            .init(emitCalls: [], delayAfterCallsMS: 0, text: "Saved."),
+            .init(emitCalls: [], delayAfterCallsMS: 0, text: "No more changes.")
+        ])
+        let executor = MockExecutor { call, _ in
+            XCTFail("A stopped edit must not be replayed")
+            return GlideToolResult(callID: call.id, output: "unexpected")
+        }
+        let runtime = GlideAgentRuntime(provider: provider, executor: executor,
+            options: .init(instructions: "Do not repeat an edit."))
+        await runtime.submit("Save")
+        await runtime.stop()
+        await runtime.submit("  ")
+        let before = await provider.recordedIncrementals
+        XCTAssertEqual(before.count, 1)
+        await runtime.submit("Check only")
+        let after = await provider.recordedIncrementals
+        XCTAssertEqual(after.map(\.count), [1, 3])
+        let transcript = await runtime.transcript
+        XCTAssertEqual(transcript.count, 4)
+    }
+
+    func testStopDuringStreamingDoesNotReplayActionOnResume() async {
+        let provider = MockProvider(turns: [
+            .init(emitCalls: [{ GlideToolCall(id: "once", name: "edit", arguments: Data()) }],
+                  delayAfterCallsMS: 5000, text: "Stale"),
+            .init(emitCalls: [], delayAfterCallsMS: 0, text: "Resumed")
+        ])
+        let started = XCTestExpectation(description: "Edit started")
+        started.assertForOverFulfill = true
+        let executor = MockExecutor { call, _ in
+            started.fulfill()
+            return GlideToolResult(callID: call.id, output: "Edited")
+        }
+        let runtime = GlideAgentRuntime(provider: provider, executor: executor,
+            options: .init(instructions: "Test"))
+        let run = Task { await runtime.submit("Edit once") }
+        await fulfillment(of: [started], timeout: 2)
+        await runtime.stop()
+        await run.value
+        await runtime.submit("Check only")
+        let history = await provider.recordedTranscripts
+        let sent = await provider.recordedIncrementals
+        XCTAssertEqual(history.count, 2)
+        XCTAssertEqual(sent.last?.count, history.last?.count)
+        let transcript = await runtime.transcript
+        guard case .assistant(let reply, _) = transcript.last else { return XCTFail("Missing response") }
+        XCTAssertEqual(reply, "Resumed")
     }
 
     func testStreamingToolExecutionAndFollowUpContinuity() async throws {
