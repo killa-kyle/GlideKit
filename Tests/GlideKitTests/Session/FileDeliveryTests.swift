@@ -34,3 +34,17 @@ final class FileDeliveryTests: XCTestCase {
         XCTAssertThrowsError(try GlideFileDelivery(createdFile: link))
     }
 }
+
+extension FileDeliveryTests {
+    func testEachOutputHasItsOwnDestination() {
+        let folder = URL(fileURLWithPath: "/work/Final v2", isDirectory: true)
+        let output = folder.appendingPathComponent("diagram.png")
+        let goal = "Save draft.txt. Put the copy in /work/Final v2 as diagram.png."
+        XCTAssertTrue(GlideFileDelivery.namesDestination(output, in: goal))
+        XCTAssertFalse(GlideFileDelivery.namesDestination(folder.appendingPathComponent("draft.txt"), in: goal))
+        XCTAssertTrue(GlideFileDelivery.namesDestination(output, in: "Save diagram.png inside /work/Final v2."))
+        XCTAssertTrue(GlideFileDelivery.namesDestination(output, in: "Export to /work/Final v2/diagram.png"))
+        XCTAssertFalse(GlideFileDelivery.namesDestination(output, in: "Export to /work/Final v2/diagram.png.bak"))
+        XCTAssertFalse(GlideFileDelivery.namesDestination(output, in: "Export otherdiagram.png to /work/Final v2"))
+    }
+}

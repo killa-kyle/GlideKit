@@ -72,3 +72,24 @@ public struct GlideFileDelivery: Sendable {
         try GlideFileDelivery(createdFile: target).identity == identity
     }
 }
+
+public extension GlideFileDelivery {
+    /// A turn can name many sources and outputs. Independent substring matches
+    /// must not assign one document's location to another document.
+    static func namesDestination(_ output: URL, in goal: String) -> Bool {
+        guard output.isFileURL, output.path == output.standardizedFileURL.path,
+              output.deletingLastPathComponent().path != "/", !output.lastPathComponent.hasPrefix(".")
+        else { return false }
+        let folder = NSRegularExpression.escapedPattern(for: output.deletingLastPathComponent().path)
+        let name = NSRegularExpression.escapedPattern(for: output.lastPathComponent)
+        let space = #"[\s"'“”‘’\x60]+"#
+        let prefix = #"(?<![\w./-])"#
+        let end = #"(?![\w/-]|\.[\w])"#
+        let forms = [
+            folder + "/" + name,
+            name + space + "(?i:in|into|inside|under|to|at)" + space + folder + "/?",
+            folder + "/?" + space + "(?i:as|named|called)" + space + name
+        ]
+        return forms.contains { goal.range(of: prefix + $0 + end, options: .regularExpression) != nil }
+    }
+}
