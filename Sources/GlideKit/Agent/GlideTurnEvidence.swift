@@ -53,3 +53,35 @@ public struct GlideTextReadback: Sendable {
         matchesStorage = saved.map { normalized($0) == text }
     }
 }
+
+/// Advisory evidence only. A goal can name exclusions and destinations as
+/// well as sources. A mention never authorizes a read or requires an edit.
+public struct GlideSourceCoverage: Sendable {
+    private var goal: String
+    private var listed = Set<String>()
+    private var observed = Set<String>()
+
+    public init(goal: String) { self.goal = goal }
+
+    public mutating func recordListing(folder: URL, labels: [String]) {
+        guard folder.isFileURL else { return }
+        for label in labels {
+            let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard (2...128).contains(name.count), name != "..", !name.contains("/"),
+                  name.rangeOfCharacter(from: .controlCharacters) == nil,
+                  goal.contains(name) else { continue }
+            let pattern = #"(?<![\w.-])"# + NSRegularExpression.escapedPattern(for: name) + #"(?![\w-]|\.[\w])"#
+            guard goal.range(of: pattern, options: .regularExpression) != nil else { continue }
+            listed.insert(folder.appendingPathComponent(name, isDirectory: false).standardizedFileURL.path)
+        }
+    }
+
+    public mutating func recordObservation(document: URL) {
+        guard document.isFileURL else { return }
+        observed.insert(document.standardizedFileURL.path)
+    }
+
+    public var listedOnly: [String] {
+        listed.subtracting(observed).map { URL(fileURLWithPath: $0).lastPathComponent }.sorted()
+    }
+}

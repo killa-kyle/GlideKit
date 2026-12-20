@@ -109,3 +109,16 @@ extension CompletionCheckTests {
         }
     }
 }
+
+extension CompletionCheckTests {
+    func testListingCannotStandInForObservingTheNamedDocument() {
+        var coverage = GlideSourceCoverage(goal: "Compare Release Notes.md with LICENSE.")
+        let folder = URL(fileURLWithPath: "/source", isDirectory: true)
+        coverage.recordListing(folder: folder, labels: ["Release Notes.md", "LICENSE", "Notes", "LIC", "../LICENSE"])
+        coverage.recordObservation(document: URL(fileURLWithPath: "/other/LICENSE"))
+        XCTAssertEqual(coverage.listedOnly, ["LICENSE", "Release Notes.md"])
+        coverage.recordObservation(document: folder.appendingPathComponent("LICENSE"))
+        coverage.recordListing(folder: folder, labels: ["LICENSE"])
+        XCTAssertEqual(coverage.listedOnly, ["Release Notes.md"])
+    }
+}
