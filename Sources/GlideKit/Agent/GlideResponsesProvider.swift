@@ -327,6 +327,14 @@ public actor GlideResponsesProvider: GlideAgentProvider {
         }
 
         let wireInput = encodeItems(items)
+        // Only enforce a tool call when the runtime has already restricted the
+        // catalog to the read-only probes requested by the last batch.
+        var requested = Set<String>()
+        for item in items.reversed() {
+            guard case .toolResult(let result) = item else { break }
+            requested.formUnion(result.nextObservations)
+        }
+        let probe = !tools.isEmpty && tools.allSatisfy { $0.isReadOnly && requested.contains($0.name) }
 
         var event: [String: Any] = [
             "type": "response.create",
@@ -334,7 +342,7 @@ public actor GlideResponsesProvider: GlideAgentProvider {
             "store": false,
             "instructions": instructions,
             "tools": wireTools,
-            "tool_choice": "auto",
+            "tool_choice": probe ? "required" : "auto",
             "parallel_tool_calls": true,
             "input": wireInput
         ]

@@ -256,3 +256,29 @@ extension CompletionCheckTests {
         XCTAssertFalse(gate.deferQuestion(authorized: true, alternatives: []))
     }
 }
+
+extension CompletionCheckTests {
+    func testDeferredQuestionAllowsOnlyOneReadOnlyProbeTurn() async throws {
+        let gate = GlideInterruption()
+        let pipe = TurnToolPipeline(executor: FailingInput(interrupted: false),
+            readOnlyNames: ["read"], observationsOnly: true, ticket: gate.ticket(), onEvent: { _ in })
+        for name in ["write", "read", "ask"] {
+            await pipe.enqueue(.init(id: name, name: name, arguments: Data()))
+        }
+        let results = await pipe.finish()
+        XCTAssertEqual(results["read"]?.output, "ran")
+        XCTAssertNotEqual(results["write"]?.output, "ran")
+        XCTAssertNotEqual(results["ask"]?.output, "ran")
+        let read = try GlideToolDefinition(name: "read", description: "", parameters: [:], isReadOnly: true)
+        let write = try GlideToolDefinition(name: "write", description: "", parameters: [:])
+        let ask = GlideTranscriptItem.toolResult(.init(callID: "1", output: "", nextObservations: ["read"]))
+        func choice(_ tools: [GlideToolDefinition], _ items: [GlideTranscriptItem]) throws -> String? {
+            let json = try GlideResponsesProvider.buildCreateEvent(model: "test", reasoningEffort: nil,
+                instructions: "", tools: tools, items: items, previousResponseID: nil)
+            return (try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])?["tool_choice"] as? String
+        }
+        XCTAssertEqual(try choice([read], [ask]), "required")
+        XCTAssertEqual(try choice([read, write], [ask]), "auto")
+        XCTAssertEqual(try choice([read], [ask, .user(text: "another turn", images: [])]), "auto")
+    }
+}

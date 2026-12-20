@@ -139,7 +139,8 @@ public actor GlideAgentRuntime {
         await verifier?.beginTurn(goal: goal, steering: steering)
         var totalToolCalls = 0
         var verification = GlideCompletionCheck()
-        let tools = executor.tools
+        let catalog = executor.tools
+        var requested = Set<String>()
 
         for step in 1...options.maxStepsPerTurn {
             if Task.isCancelled { return }
@@ -153,10 +154,16 @@ public actor GlideAgentRuntime {
 
             // Stream-execute tool calls as they arrive: concurrent for adjacent read-only
             // tools, strictly serial for mutating tools.
+            // A deferred question gets one observation turn. Restore all tools
+            // afterwards, even if the provider ignored the restricted schema.
+            let probes = catalog.filter { $0.isReadOnly && requested.contains($0.name) }
+            let tools = probes.isEmpty ? catalog : probes
+            requested.removeAll()
             let readOnlyNames = Set(tools.filter(\.isReadOnly).map(\.name))
             let pipeline = TurnToolPipeline(
                 executor: executor,
                 readOnlyNames: readOnlyNames,
+                observationsOnly: !probes.isEmpty,
                 ticket: ticket,
                 onEvent: onEvent
             )
@@ -202,6 +209,7 @@ public actor GlideAgentRuntime {
                             isError: true,
                             interrupted: true
                         )
+                        requested.formUnion(result.nextObservations)
                         verification.record(result)
                         transcript.append(.toolResult(result))
                     }
@@ -305,15 +313,18 @@ actor TurnToolPipeline {
     private var worker: Task<Void, Never>?
     private var halted = false
     private var writesBlocked = false
+    private let observationsOnly: Bool
 
     init(
         executor: any GlideToolExecutor,
         readOnlyNames: Set<String>,
+        observationsOnly: Bool = false,
         ticket: GlideInterruption.Ticket,
         onEvent: @escaping @Sendable (GlideAgentEvent) -> Void
     ) {
         self.executor = executor
         self.readOnlyNames = readOnlyNames
+        self.observationsOnly = observationsOnly
         self.ticket = ticket
         self.onEvent = onEvent
 
@@ -355,7 +366,7 @@ actor TurnToolPipeline {
         // An ordinary input failure invalidates dependent mutations, but
         // independent observations still give the next decision fresh evidence.
         let readOnly = readOnlyNames.contains(call.name)
-        if halted || interruptedNow || (writesBlocked && !readOnly) {
+        if halted || interruptedNow || ((writesBlocked || observationsOnly) && !readOnly) {
             if interruptedNow { halted = true }
             results[call.id] = GlideToolResult(
                 callID: call.id,
