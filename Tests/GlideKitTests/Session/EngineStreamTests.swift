@@ -581,6 +581,38 @@ extension EngineStreamTests {
         }
     }
 
+    @MainActor func testRegroundedDragRequiresNewSameTargetEvidence() async throws {
+        let gate = GlideInterruption()
+        let ticket = gate.ticket()
+        var session = GlideEngineSession(goal:"Select text")
+        let first = try session.submit(observation:"Original window")
+        let action = GlideDecision(operation:.act,app:"Editor",actions:["drag 5,10 to 50,10"])
+        try session.admit(action,for:first)
+        let batch = GlideCommandBatch(kinds:[.drag])
+        do {
+            try await batch.perform([GlideCommandKind.drag],ticket:ticket) { _,attempt in
+                attempt.beginDispatch()
+                attempt.markIssued()
+                throw GlideCommandBatch.DragContextChanged()
+            }
+            XCTFail("Expected interrupted drag")
+        } catch is GlideCommandBatch.DragContextChanged {}
+        for result in batch.results() {try session.recordDelivery(result,for:first)}
+        _ = try session.reportInterruptedDrag(for:first,orderedIDs:batch.ids,ticket:ticket)
+        let next = try session.submit(observation:"Moved window, partial selection")
+        var clock = GlideObservationClock()
+        let id = UUID(), before = clock.observe(target:id)
+        XCTAssertThrowsError(try session.admit(action,for:next))
+        for invalid in [before,clock.observe(target:UUID()),clock.observe(target:id,overlay:.sheet)] {
+            XCTAssertThrowsError(try session.admitRegroundedDrag(action,for:next,before:before,after:invalid,ticket:ticket))
+        }
+        let after = clock.observe(target:id)
+        try session.admitRegroundedDrag(action,for:next,before:before,after:after,ticket:ticket)
+        try session.report("Selected",for:next,issued:true)
+        let end = try session.submit(observation:"Selection confirmed")
+        XCTAssertThrowsError(try session.admitRegroundedDrag(action,for:end,before:after,after:clock.observe(target:id),ticket:ticket))
+    }
+
     @MainActor func testPartialDeliveryRequiresOrderedUnambiguousTerminalReceipts() async throws {
         for (status,issued,allowed) in [(GlideCommandResult.Status.failed,false,true),
                                         (.failed,true,false),(.interrupted,false,false),(.succeeded,true,false)] {

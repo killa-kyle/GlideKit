@@ -98,6 +98,8 @@ public struct GlideEngineSession {
     private var pending: Turn?
     private var admitted: GlideDecision?
     private var previousInput: [String]?
+    private var releasedDragTurn: UUID?
+    private var reusedDrag = false
     private var finished = false
 
     private struct Continuation {
@@ -195,6 +197,27 @@ public struct GlideEngineSession {
     /// Replan only from a pending inference with settled input delivery.
     public func canRecoverInference(for turn:Turn) -> Bool {
         awaiting(turn) && !receipts.contains { $0.issued && $0.decision.operation == .act && $0.completed == nil }
+    }
+
+    /// A fresh plan can have the same window-relative endpoints after a
+    /// translation. The host must verify the incomplete effect and both
+    /// endpoints against the new view. Never resume an old command queue.
+    public mutating func admitRegroundedDrag(_ decision:GlideDecision, for turn:Turn,
+        before:GlideObservation, after:GlideObservation, ticket:GlideInterruption.Ticket) throws {
+        try ticket.check()
+        guard !reusedDrag, let previous = receipts.last, previous.turnID == releasedDragTurn,
+              previous.issued, previous.completed == 0, previous.decision.operation == .act,
+              decision.operation == .act, decision.actions.count == 1,
+              decision.actions[0].hasPrefix("drag "),
+              [decision.app,decision.window] + decision.actions == previousInput,
+              before.session == after.session, before.target == after.target,
+              before.sequence < after.sequence, before.id != after.id,
+              before.overlay == nil, after.overlay == nil else {throw Failure.repeated}
+        let prior = previousInput
+        previousInput = nil
+        defer {previousInput = prior}
+        try admit(decision,for:turn)
+        reusedDrag = true
     }
 
     public mutating func admit(_ decision: GlideDecision, for turn: Turn) throws {
@@ -298,8 +321,9 @@ public struct GlideEngineSession {
               orderedIDs.count == action.actions.count,
               let count = GlideCommandBatch.interruptedDragPrefix(delivered,orderedIDs:orderedIDs)
         else {throw Failure.invalid}
-        try record("Drag interrupted by a context change. Button released; remaining commands discarded. Inspect the new state, including the actual object position, and choose fresh actions. Do not repeat the old gesture or its completed prefix.",
+        try record("Drag interrupted by a context change. Button released; remaining commands discarded. Inspect the new state, including the actual object position, and choose fresh actions. Never replay completed actions. A newly observed target can have the same window-relative coordinates after a move.",
                    for:turn,issued:true,completed:count)
+        releasedDragTurn = turn.id
         return count
     }
 
