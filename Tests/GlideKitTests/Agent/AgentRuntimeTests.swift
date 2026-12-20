@@ -1,0 +1,243 @@
+import XCTest
+import os
+@testable import GlideKit
+
+final class AgentRuntimeTests: XCTestCase {
+    private actor MockProvider: GlideAgentProvider {
+        struct ScriptedTurn: Sendable {
+            let emitCalls: [@Sendable () async -> GlideToolCall]
+            let delayAfterCallsMS: UInt64
+            let text: String
+        }
+
+        private var turns: [ScriptedTurn]
+        private(set) var recordedIncrementals: [[GlideTranscriptItem]] = []
+        private(set) var recordedTranscripts: [[GlideTranscriptItem]] = []
+        private(set) var resetCount = 0
+
+        init(turns: [ScriptedTurn]) {
+            self.turns = turns
+        }
+
+        func runTurn(
+            instructions: String,
+            tools: [GlideToolDefinition],
+            transcript: [GlideTranscriptItem],
+            incremental: [GlideTranscriptItem],
+            onToolCall: @escaping @Sendable (GlideToolCall) async -> Void,
+            onTextDelta: @escaping @Sendable (String) async -> Void,
+            onFirstToken: @escaping @Sendable () async -> Void
+        ) async throws -> GlideProviderTurn {
+            recordedTranscripts.append(transcript)
+            recordedIncrementals.append(incremental)
+            guard !turns.isEmpty else {
+                return GlideProviderTurn(text: "Done.", toolCalls: [])
+            }
+            let next = turns.removeFirst()
+            await onFirstToken()
+            var emitted: [GlideToolCall] = []
+            for makeCall in next.emitCalls {
+                try Task.checkCancellation()
+                let call = await makeCall()
+                emitted.append(call)
+                await onToolCall(call)
+            }
+            if next.delayAfterCallsMS > 0 {
+                try await Task.sleep(for: .milliseconds(next.delayAfterCallsMS))
+            }
+            if !next.text.isEmpty {
+                await onTextDelta(next.text)
+            }
+            return GlideProviderTurn(text: next.text, toolCalls: emitted)
+        }
+
+        func resetConnection() async { resetCount += 1 }
+        func stop() async {}
+    }
+
+    private actor MockExecutor: GlideToolExecutor {
+        let tools: [GlideToolDefinition]
+        private let handler: @Sendable (GlideToolCall, GlideInterruption.Ticket) async -> GlideToolResult
+        private(set) var executedIDs: [String] = []
+        private(set) var executedBeforeTurnEnd: [String] = []
+
+        init(handler: @escaping @Sendable (GlideToolCall, GlideInterruption.Ticket) async -> GlideToolResult) {
+            self.tools = [try! GlideToolDefinition(name: "act", description: "Act", parameters: ["type": "object", "properties": [:]])]
+            self.handler = handler
+        }
+
+        func execute(_ call: GlideToolCall, ticket: GlideInterruption.Ticket) async -> GlideToolResult {
+            executedIDs.append(call.id)
+            return await handler(call, ticket)
+        }
+    }
+
+    func testStreamingToolExecutionAndFollowUpContinuity() async throws {
+        let provider = MockProvider(turns: [
+            .init(
+                emitCalls: [{ GlideToolCall(id: "c1", name: "act", arguments: Data("{}".utf8)) }],
+                delayAfterCallsMS: 80,
+                text: ""
+            ),
+            .init(emitCalls: [], delayAfterCallsMS: 0, text: "Handoff written."),
+            .init(emitCalls: [], delayAfterCallsMS: 0, text: "Shortened version done.")
+        ])
+
+        let startedDuringStream = OSAllocatedUnfairLock(initialState: false)
+        let executor = MockExecutor { call, _ in
+            startedDuringStream.withLock { $0 = true }
+            return GlideToolResult(callID: call.id, output: "ok")
+        }
+
+        let replies = OSAllocatedUnfairLock(initialState: [String]())
+        let runtime = GlideAgentRuntime(
+            provider: provider,
+            executor: executor,
+            options: .init(instructions: "Be helpful.")
+        ) { event in
+            if case .finished(let reply, _, _) = event {
+                replies.withLock { $0.append(reply) }
+            }
+        }
+
+        await runtime.submit("Write the handoff")
+        XCTAssertTrue(startedDuringStream.withLock { $0 })
+        XCTAssertEqual(replies.withLock { $0 }, ["Handoff written."])
+
+        // Follow-up continues same persistent conversation with incremental input only.
+        await runtime.submit("Now make it shorter")
+        XCTAssertEqual(replies.withLock { $0 }, ["Handoff written.", "Shortened version done."])
+
+        let incrementals = await provider.recordedIncrementals
+        XCTAssertEqual(incrementals.count, 3)
+        // Turn 2 incremental should contain ONLY the toolResult for c1.
+        XCTAssertEqual(incrementals[1].count, 1)
+        if case .toolResult(let r) = incrementals[1][0] {
+            XCTAssertEqual(r.callID, "c1")
+        } else {
+            XCTFail("Expected toolResult incremental on turn 2")
+        }
+        // Turn 3 incremental should contain ONLY the new user message.
+        XCTAssertEqual(incrementals[2].count, 1)
+        if case .user(let text, _) = incrementals[2][0] {
+            XCTAssertEqual(text, "Now make it shorter")
+        } else {
+            XCTFail("Expected user incremental on turn 3")
+        }
+    }
+
+    func testBatchStopsOnFirstErrorAndAnswersAllCallIDs() async throws {
+        let provider = MockProvider(turns: [
+            .init(
+                emitCalls: [
+                    { GlideToolCall(id: "c1", name: "act", arguments: Data("{}".utf8)) },
+                    { GlideToolCall(id: "c2", name: "act", arguments: Data("{}".utf8)) },
+                    { GlideToolCall(id: "c3", name: "act", arguments: Data("{}".utf8)) }
+                ],
+                delayAfterCallsMS: 10,
+                text: ""
+            ),
+            .init(emitCalls: [], delayAfterCallsMS: 0, text: "Recovered.")
+        ])
+
+        let executor = MockExecutor { call, _ in
+            if call.id == "c1" {
+                return GlideToolResult(callID: call.id, output: "Window occluded", isError: true)
+            }
+            return GlideToolResult(callID: call.id, output: "should not run")
+        }
+
+        let runtime = GlideAgentRuntime(
+            provider: provider,
+            executor: executor,
+            options: .init(instructions: "Recover cleanly.")
+        )
+
+        await runtime.submit("Scroll and type")
+        let executed = await executor.executedIDs
+        XCTAssertEqual(executed, ["c1"])
+
+        let transcript = await runtime.transcript
+        let toolResults = transcript.compactMap { item -> GlideToolResult? in
+            if case .toolResult(let r) = item { return r }
+            return nil
+        }
+        XCTAssertEqual(toolResults.map(\.callID), ["c1", "c2", "c3"])
+        XCTAssertTrue(toolResults[0].isError)
+        XCTAssertTrue(toolResults[1].isError)
+        XCTAssertTrue(toolResults[2].isError)
+    }
+
+    func testMidTaskSteeringPreservesCommittedToolReceipts() async throws {
+        let provider = MockProvider(turns: [
+            .init(
+                emitCalls: [{ GlideToolCall(id: "c1", name: "act", arguments: Data("{}".utf8)) }],
+                delayAfterCallsMS: 2000,
+                text: ""
+            ),
+            .init(emitCalls: [], delayAfterCallsMS: 0, text: "Applied correction.")
+        ])
+
+        let c1Ran = XCTestExpectation(description: "c1 committed")
+        let executor = MockExecutor { call, _ in
+            c1Ran.fulfill()
+            return GlideToolResult(callID: call.id, output: "Committed edit 1")
+        }
+
+        let finalReply = OSAllocatedUnfairLock(initialState: "")
+        let runtime = GlideAgentRuntime(
+            provider: provider,
+            executor: executor,
+            options: .init(instructions: "Test")
+        ) { event in
+            if case .finished(let reply, _, _) = event {
+                finalReply.withLock { $0 = reply }
+            }
+        }
+
+        let firstRun = Task { await runtime.submit("Initial task") }
+        await fulfillment(of: [c1Ran], timeout: 2.0)
+        // Give the worker a moment to store c1's receipt before steering.
+        try await Task.sleep(for: .milliseconds(30))
+
+        await runtime.submit("Actually, change the deadline to 9 AM")
+        await firstRun.value
+
+        XCTAssertEqual(finalReply.withLock { $0 }, "Applied correction.")
+        let resets = await provider.resetCount
+        XCTAssertGreaterThanOrEqual(resets, 1)
+
+        // The committed tool result for c1 must be preserved in the transcript before the steered user message.
+        let transcript = await runtime.transcript
+        let hasCommittedReceipt = transcript.contains {
+            if case .toolResult(let r) = $0 { return r.callID == "c1" && r.output == "Committed edit 1" }
+            return false
+        }
+        XCTAssertTrue(hasCommittedReceipt)
+    }
+
+    func testImagePruningKeepsOnlyLatestScreenshots() throws {
+        let validJPEG = Data([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9])
+        let img1 = try GlideImageAttachment(label: "img1", jpeg: validJPEG)
+        let img2 = try GlideImageAttachment(label: "img2", jpeg: validJPEG)
+        let img3 = try GlideImageAttachment(label: "img3", jpeg: validJPEG)
+        let img4 = try GlideImageAttachment(label: "img4", jpeg: validJPEG)
+
+        let items: [GlideTranscriptItem] = [
+            .user(text: "Start", images: [img1]),
+            .toolResult(.init(callID: "1", output: "r1", images: [img2])),
+            .toolResult(.init(callID: "2", output: "r2", images: [img3])),
+            .toolResult(.init(callID: "3", output: "r3", images: [img4]))
+        ]
+
+        let pruned = GlideTranscriptItem.pruningImages(items, keepingLatest: 2)
+        let remainingLabels = pruned.flatMap { item -> [String] in
+            switch item {
+            case .user(_, let imgs): return imgs.map(\.label)
+            case .toolResult(let r): return r.images.map(\.label)
+            case .assistant: return []
+            }
+        }
+        XCTAssertEqual(remainingLabels, ["img3", "img4"])
+    }
+}

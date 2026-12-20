@@ -1,0 +1,376 @@
+import Foundation
+
+/// Persistent, streaming, provider-independent agent runtime.
+///
+/// Owns one continuous conversation across user turns, follow-ups, interruptions,
+/// and reconnects. Executes completed tool calls serially as they stream from the
+/// provider, stops a batch cleanly on error or interruption, and guarantees every
+/// recorded tool call has a matching result before the next inference turn.
+public actor GlideAgentRuntime {
+    public struct Options: Sendable {
+        public let maxStepsPerTurn: Int
+        public let instructions: String
+
+        public init(instructions: String, maxStepsPerTurn: Int = 25) {
+            self.instructions = instructions
+            self.maxStepsPerTurn = maxStepsPerTurn
+        }
+    }
+
+    private let provider: any GlideAgentProvider
+    private let executor: any GlideToolExecutor
+    private let interruption: GlideInterruption
+    private let options: Options
+    private let onEvent: @Sendable (GlideAgentEvent) -> Void
+
+    public private(set) var transcript: [GlideTranscriptItem] = []
+    public private(set) var isRunning = false
+
+    /// Number of items in `transcript` that the provider's active persistent
+    /// connection has already processed (including its own last assistant turn).
+    private var providerSyncedCount = 0
+    private var activeTask: Task<Void, Never>?
+    private var runGeneration: UInt64 = 0
+
+    public init(
+        provider: any GlideAgentProvider,
+        executor: any GlideToolExecutor,
+        interruption: GlideInterruption = GlideInterruption(),
+        options: Options,
+        onEvent: @escaping @Sendable (GlideAgentEvent) -> Void = { _ in }
+    ) {
+        self.provider = provider
+        self.executor = executor
+        self.interruption = interruption
+        self.options = options
+        self.onEvent = onEvent
+    }
+
+    /// Start or continue the conversation with a new user message.
+    /// If a run is already active, interrupts it cleanly (preserving committed
+    /// tool receipts) and steers immediately with the new message.
+    public func submit(_ text: String, context: String? = nil, images: [GlideImageAttachment] = []) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let steering = isRunning
+        if steering {
+            await interruptCurrent(reason: "User updated request")
+        }
+
+        var composed = steering ? "[User interrupted with update]: " + trimmed : trimmed
+        if let context, !context.isEmpty {
+            composed += "\n\n" + context
+        }
+        transcript.append(.user(text: composed, images: images))
+
+        runGeneration &+= 1
+        let gen = runGeneration
+        isRunning = true
+        onEvent(.started(goal: trimmed))
+
+        let task = Task {
+            await self.runLoop(generation: gen)
+        }
+        activeTask = task
+        await task.value
+    }
+
+    /// Immediately stop execution, cancel in-flight model generation, invalidate
+    /// the native input ticket, and preserve committed tool receipts.
+    public func stop(reason: String = "Stopped by user") async {
+        await interruptCurrent(reason: reason)
+        await provider.stop()
+    }
+
+    /// Clear conversation history and reset provider connection for a fresh task.
+    public func resetConversation() async {
+        await interruptCurrent(reason: "Conversation cleared")
+        transcript.removeAll()
+        providerSyncedCount = 0
+        await provider.resetConnection()
+    }
+
+    private func interruptCurrent(reason: String) async {
+        let wasActive = isRunning || activeTask != nil
+        interruption.interrupt()
+        if let task = activeTask {
+            task.cancel()
+            await task.value
+            activeTask = nil
+        }
+        isRunning = false
+        if wasActive {
+            onEvent(.interrupted(reason: reason))
+        }
+    }
+
+    private func runLoop(generation: UInt64) async {
+        defer {
+            if runGeneration == generation {
+                isRunning = false
+                activeTask = nil
+            }
+        }
+
+        var totalToolCalls = 0
+        let tools = executor.tools
+
+        for step in 1...options.maxStepsPerTurn {
+            if Task.isCancelled { return }
+            let ticket = interruption.ticket()
+            let requestStart = ContinuousClock.now
+            onEvent(.modelRequest(step: step))
+
+            let incremental = providerSyncedCount <= transcript.count
+                ? Array(transcript[providerSyncedCount...])
+                : transcript
+
+            // Stream-execute tool calls as they arrive: concurrent for adjacent read-only
+            // tools, strictly serial for mutating tools.
+            let readOnlyNames = Set(tools.filter(\.isReadOnly).map(\.name))
+            let pipeline = TurnToolPipeline(
+                executor: executor,
+                readOnlyNames: readOnlyNames,
+                ticket: ticket,
+                onEvent: onEvent
+            )
+
+            do {
+                let turn = try await provider.runTurn(
+                    instructions: options.instructions,
+                    tools: tools,
+                    transcript: transcript,
+                    incremental: incremental,
+                    onToolCall: { call in
+                        await pipeline.enqueue(call)
+                    },
+                    onTextDelta: { [onEvent] delta in
+                        onEvent(.assistantDelta(delta))
+                    },
+                    onFirstToken: { [onEvent] in
+                        onEvent(.firstToken(requestStart.duration(to: .now)))
+                    }
+                )
+
+                // Drain any tool calls that were still running when the stream completed.
+                // Make sure every call in `turn.toolCalls` is enqueued and resolved.
+                for call in turn.toolCalls {
+                    await pipeline.enqueueIfMissing(call)
+                }
+                let resultsByID = await pipeline.finish()
+
+                if let usage = turn.usage {
+                    onEvent(.usage(usage))
+                }
+
+                // Append the assistant turn and every tool result in exact call order.
+                transcript.append(.assistant(text: turn.text, toolCalls: turn.toolCalls))
+                providerSyncedCount = transcript.count
+
+                if !turn.toolCalls.isEmpty {
+                    totalToolCalls += turn.toolCalls.count
+                    for call in turn.toolCalls {
+                        let result = resultsByID[call.id] ?? GlideToolResult(
+                            callID: call.id,
+                            output: "Skipped before execution.",
+                            isError: true,
+                            interrupted: true
+                        )
+                        transcript.append(.toolResult(result))
+                    }
+                }
+
+                // If interrupted during tool execution, stop cleanly without another model request.
+                if Task.isCancelled || (try? ticket.check()) == nil {
+                    await provider.resetConnection()
+                    providerSyncedCount = 0
+                    return
+                }
+
+                // No tool calls means the model produced its final answer or question.
+                if turn.toolCalls.isEmpty {
+                    let reply = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    onEvent(.finished(
+                        reply: reply.isEmpty ? "Done." : reply,
+                        steps: step,
+                        toolCalls: totalToolCalls
+                    ))
+                    return
+                }
+            } catch is CancellationError {
+                await reconcilePartialTurn(pipeline: pipeline)
+                return
+            } catch let error as GlideAgentError {
+                await reconcilePartialTurn(pipeline: pipeline)
+                if case .cancelled = error { return }
+                onEvent(.failed(error.localizedDescription))
+                return
+            } catch {
+                await reconcilePartialTurn(pipeline: pipeline)
+                onEvent(.failed(error.localizedDescription))
+                return
+            }
+        }
+
+        onEvent(.failed(GlideAgentError.stepLimitReached(options.maxStepsPerTurn).localizedDescription))
+    }
+
+    /// Preserve any tool calls that already executed before a cancellation or transport error
+    /// so the model never replays a committed edit after reconnect or steering.
+    private func reconcilePartialTurn(pipeline: TurnToolPipeline) async {
+        let completed = await pipeline.cancelAndDrainCompleted()
+        if !completed.isEmpty {
+            transcript.append(.assistant(text: "", toolCalls: completed.map(\.0)))
+            for (_, result) in completed {
+                transcript.append(.toolResult(result))
+            }
+        }
+        await provider.resetConnection()
+        providerSyncedCount = 0
+    }
+}
+
+/// Executes tool calls for one streaming model response.
+/// Adjacent read-only calls run concurrently for low latency; mutating calls
+/// drain prior reads and execute strictly serially, halting the batch on error.
+private actor TurnToolPipeline {
+    private let executor: any GlideToolExecutor
+    private let readOnlyNames: Set<String>
+    private let ticket: GlideInterruption.Ticket
+    private let onEvent: @Sendable (GlideAgentEvent) -> Void
+
+    private var seen = Set<String>()
+    private var ordered: [GlideToolCall] = []
+    private var results: [String: GlideToolResult] = [:]
+    private var executedPairs: [(GlideToolCall, GlideToolResult)] = []
+    private var inFlightReads: [Task<Void, Never>] = []
+    private var continuation: AsyncStream<GlideToolCall>.Continuation?
+    private var pendingStream: AsyncStream<GlideToolCall>?
+    private var worker: Task<Void, Never>?
+    private var halted = false
+
+    init(
+        executor: any GlideToolExecutor,
+        readOnlyNames: Set<String>,
+        ticket: GlideInterruption.Ticket,
+        onEvent: @escaping @Sendable (GlideAgentEvent) -> Void
+    ) {
+        self.executor = executor
+        self.readOnlyNames = readOnlyNames
+        self.ticket = ticket
+        self.onEvent = onEvent
+
+        let (stream, cont) = AsyncStream<GlideToolCall>.makeStream()
+        self.continuation = cont
+        self.pendingStream = stream
+    }
+
+    private func ensureWorker() {
+        guard worker == nil, let stream = pendingStream else { return }
+        pendingStream = nil
+        worker = Task {
+            for await call in stream {
+                await self.dispatch(call)
+            }
+            await self.drainReads()
+        }
+    }
+
+    func enqueue(_ call: GlideToolCall) {
+        ensureWorker()
+        guard seen.insert(call.id).inserted else { return }
+        ordered.append(call)
+        continuation?.yield(call)
+    }
+
+    func enqueueIfMissing(_ call: GlideToolCall) {
+        enqueue(call)
+    }
+
+    private func drainReads() async {
+        let tasks = inFlightReads
+        inFlightReads.removeAll()
+        for t in tasks { await t.value }
+    }
+
+    private func dispatch(_ call: GlideToolCall) async {
+        let interruptedNow = Task.isCancelled || (try? ticket.check()) == nil
+        if halted || interruptedNow {
+            halted = true
+            results[call.id] = GlideToolResult(
+                callID: call.id,
+                output: interruptedNow
+                    ? "Interrupted before execution."
+                    : "Skipped because an earlier action in this batch failed.",
+                isError: true,
+                interrupted: interruptedNow
+            )
+            return
+        }
+
+        if readOnlyNames.contains(call.name) {
+            let exec = executor
+            let tkt = ticket
+            let emit = onEvent
+            let task = Task {
+                let start = ContinuousClock.now
+                emit(.toolStarted(call))
+                let res = await exec.execute(call, ticket: tkt)
+                let elapsed = start.duration(to: .now)
+                emit(.toolFinished(call, res, elapsed))
+                self.recordResult(call, res, haltOnError: false)
+            }
+            inFlightReads.append(task)
+            return
+        }
+
+        // Mutating call: wait for any concurrent reads to finish first, then run serially.
+        await drainReads()
+        if halted || Task.isCancelled || (try? ticket.check()) == nil {
+            halted = true
+            results[call.id] = GlideToolResult(
+                callID: call.id,
+                output: "Interrupted before execution.",
+                isError: true,
+                interrupted: true
+            )
+            return
+        }
+
+        let start = ContinuousClock.now
+        onEvent(.toolStarted(call))
+        let result = await executor.execute(call, ticket: ticket)
+        let elapsed = start.duration(to: .now)
+        onEvent(.toolFinished(call, result, elapsed))
+        recordResult(call, result, haltOnError: true)
+    }
+
+    private func recordResult(_ call: GlideToolCall, _ result: GlideToolResult, haltOnError: Bool) {
+        results[call.id] = result
+        executedPairs.append((call, result))
+        if haltOnError && (result.isError || result.interrupted) {
+            halted = true
+        }
+    }
+
+    func finish() async -> [String: GlideToolResult] {
+        continuation?.finish()
+        continuation = nil
+        await worker?.value
+        worker = nil
+        await drainReads()
+        return results
+    }
+
+    func cancelAndDrainCompleted() async -> [(GlideToolCall, GlideToolResult)] {
+        halted = true
+        continuation?.finish()
+        continuation = nil
+        for t in inFlightReads { t.cancel() }
+        await worker?.value
+        worker = nil
+        await drainReads()
+        return executedPairs
+    }
+}
