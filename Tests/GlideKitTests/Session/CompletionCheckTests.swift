@@ -33,3 +33,27 @@ extension CompletionCheckTests {
         XCTAssertFalse(evidence.isProtected(original))
     }
 }
+
+extension CompletionCheckTests {
+    func testReadbackMeasuresActualContent() {
+        let result = GlideTextReadback(editor: "a\r\n\nb\n", inserted: "a\n\nb\n", saved: "a\nb")
+        XCTAssertEqual(result.lineCount, 3)
+        XCTAssertTrue(result.matchesInsertion)
+        XCTAssertEqual(result.matchesStorage, false)
+        XCTAssertEqual(GlideTextReadback(editor: "", inserted: "").lineCount, 0)
+        XCTAssertNil(GlideTextReadback(editor: "é", inserted: "é").matchesStorage)
+    }
+
+    func testRepairNeedsVerifiedProgress() {
+        var check = GlideCompletionCheck()
+        for id in ["a", "b"] {
+            check.record(.init(callID: id, output: "", effect: .pending(target: id, reason: "pending")))
+        }
+        XCTAssertTrue(check.allowRepair())
+        check.record(.init(callID: "3", output: "", interrupted: true, effect: .verified(target: "a")))
+        XCTAssertFalse(check.allowRepair())
+        check.record(.init(callID: "4", output: "", effect: .verified(target: "a")))
+        XCTAssertTrue(check.allowRepair())
+        XCTAssertFalse(check.allowRepair())
+    }
+}

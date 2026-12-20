@@ -223,14 +223,13 @@ public actor GlideAgentRuntime {
                         // Remove a rejected assertion from replay and reset the provider's
                         // cursor too. Keep executed calls and their receipts intact.
                         transcript.removeLast()
-                        await provider.resetConnection()
-                        providerSyncedCount = 0
-                        guard !Task.isCancelled, (try? ticket.check()) != nil else { return }
-                        guard !verification.rechecked, step < options.maxStepsPerTurn else {
+                        guard step < options.maxStepsPerTurn, verification.allowRepair() else {
                             onEvent(.failed(reason))
                             return
                         }
-                        verification.rechecked = true
+                        await provider.resetConnection()
+                        providerSyncedCount = 0
+                        guard !Task.isCancelled, (try? ticket.check()) != nil else { return }
                         transcript.append(.user(text: "[Execution feedback] " + reason +
                             " Inspect the current result before continuing. Correct only missing work within the original request. Never repeat a completed action.", images: []))
                         continue
@@ -422,7 +421,18 @@ private actor TurnToolPipeline {
 /// Local to a single user turn. Stops and new instructions start a new check.
 struct GlideCompletionCheck {
     private var outstanding: [String: String] = [:]
-    var rechecked = false
+    private var repairs = 0
+    private var previousTargets = Set<String>()
+
+    // Allow a second correction only after a verified effect resolves a
+    // previous blocker. Rewording a failure or reissuing a call is not progress.
+    mutating func allowRepair() -> Bool {
+        let targets = Set(outstanding.keys)
+        guard repairs < 2, repairs == 0 || !previousTargets.subtracting(targets).isEmpty else { return false }
+        repairs += 1
+        previousTargets = targets
+        return true
+    }
 
     mutating func record(_ result: GlideToolResult) {
         for effect in result.effects {

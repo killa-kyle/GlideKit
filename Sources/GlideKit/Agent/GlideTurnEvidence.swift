@@ -32,3 +32,24 @@ public struct GlideTurnEvidence: Sendable {
         if !steering { originals.removeAll() }
     }
 }
+
+/// Mechanical observations only. Neither a successful save nor a text match
+/// establishes that the content satisfies the user's instructions.
+public struct GlideTextReadback: Sendable {
+    public let lineCount: Int
+    public let characterCount: Int
+    public let matchesInsertion: Bool
+    public let matchesStorage: Bool?
+
+    public init(editor: String, inserted: String, saved: String? = nil) {
+        func normalized(_ value: String) -> String {
+            value.replacingOccurrences(of: "\r\n", with: "\n")
+        }
+        let text = normalized(editor)
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        lineCount = lines.count - (lines.last?.isEmpty == true ? 1 : 0)
+        characterCount = text.count
+        matchesInsertion = text == normalized(inserted)
+        matchesStorage = saved.map { normalized($0) == text }
+    }
+}
