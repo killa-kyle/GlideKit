@@ -190,13 +190,22 @@ public struct GlideWindowCapture: Sendable {
     public static func isCurrent(_ window: SCWindow, target:AXUIElement? = nil) -> Bool {
         let exact = target.flatMap { GlideAccessibility.windowID(for:$0) }
         if let exact, exact != window.windowID {return false}
-        guard window.windowLayer == 0, window.isOnScreen,
+        guard window.isOnScreen,
               let pid = window.owningApplication?.processID,
               let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0)
                 as? [[String:Any]] else { return false }
+        // Floating panels require an explicit, live AX window on both
+        // sides of the capture. Never infer their identity by geometry.
+        if window.windowLayer != 0 {
+            var owner: pid_t = 0
+            guard (1...20).contains(window.windowLayer), let target,
+                  exact == window.windowID, AXUIElementGetPid(target, &owner) == .success,
+                  owner == pid, GlideAccessibility.attribute(target, kAXRoleAttribute) as? String == kAXWindowRole,
+                  GlideAccessibility.bounds(of: target) == window.frame else { return false }
+        }
         let matches = rows.filter { row in
             guard row[kCGWindowOwnerPID as String] as? pid_t == pid,
-                  row[kCGWindowLayer as String] as? Int == 0,
+                  row[kCGWindowLayer as String] as? Int == Int(window.windowLayer),
                   let rect = row[kCGWindowBounds as String] as? NSDictionary else { return false }
             if let exact, row[kCGWindowNumber as String] as? CGWindowID != exact {return false}
             return CGRect(dictionaryRepresentation: rect) == window.frame
