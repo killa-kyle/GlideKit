@@ -22,6 +22,37 @@ public struct GlideWorkflow: Sendable {
     public private(set) var revisions: [Revision] = []
     public private(set) var effects: [Effect] = []
     public private(set) var workingCopy: UUID?
+    /// Host-resolved access to artifacts in a workflow. A target is an
+    /// opaque identity, never a window title or provider-supplied index.
+    public enum Access: Sendable, Equatable { case readOnly, writable }
+    public enum Operation: Sendable { case inspect, navigate, mutate }
+    public private(set) var access: [UUID:Access] = [:]
+
+    /// Narrowing takes effect immediately. An older plan cannot expand a
+    /// restriction. Replace the workflow to change an existing protected role.
+    @discardableResult
+    public mutating func bindAccess(_ mode:Access, target:UUID, for revision:Revision) -> Bool {
+        guard revisions.last == revision else {return false}
+        if mode == .writable {
+            guard access[target] != .readOnly, workingCopy == nil || workingCopy == target else {return false}
+        }
+        access[target] = mode
+        return true
+    }
+
+    /// The caller must re-resolve the live target and grant on every dispatch.
+    /// Access alone never confers permission to capture or post input.
+    public func permits(_ operation:Operation, for revision:Revision, target:UUID,
+                        liveTarget:UUID?, focused:Bool, authorized:Bool) -> Bool {
+        guard authorized, revision == revisions.last, liveTarget == target,
+              let mode = access[target] else {return false}
+        switch operation {
+        case .inspect: return true
+        case .navigate: return focused
+        case .mutate: return focused && mode == .writable && (workingCopy == nil || workingCopy == target)
+        }
+    }
+
     public init() {}
 
     @discardableResult

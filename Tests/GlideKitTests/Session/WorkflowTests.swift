@@ -22,4 +22,26 @@ final class WorkflowTests: XCTestCase {
         XCTAssertEqual(flow.admission(next,target:copy,fingerprint:value,present:false),.proceed)
         XCTAssertNil(GlideWorkflow().workingCopy)
     }
+
+    func testScopedTransferSurvivesSteeringButNotFocusDriftOrRevocation() {
+        var flow = GlideWorkflow()
+        let source = UUID(), output = UUID(), unrelated = UUID()
+        let first = flow.begin("Compare and prepare a draft")
+        XCTAssertTrue(flow.bindAccess(.readOnly,target:source,for:first))
+        XCTAssertTrue(flow.bindAccess(.writable,target:output,for:first))
+        let next = flow.begin("Use the corrected figures",correction:true)
+        XCTAssertFalse(flow.bindAccess(.writable,target:source,for:next))
+        XCTAssertFalse(flow.bindAccess(.writable,target:unrelated,for:first))
+        XCTAssertTrue(flow.permits(.inspect,for:next,target:source,liveTarget:source,focused:false,authorized:true))
+        XCTAssertTrue(flow.permits(.navigate,for:next,target:source,liveTarget:source,focused:true,authorized:true))
+        XCTAssertFalse(flow.permits(.mutate,for:next,target:source,liveTarget:source,focused:true,authorized:true))
+        XCTAssertFalse(flow.permits(.mutate,for:first,target:output,liveTarget:output,focused:true,authorized:true))
+        XCTAssertFalse(flow.permits(.mutate,for:next,target:output,liveTarget:source,focused:true,authorized:true))
+        XCTAssertFalse(flow.permits(.mutate,for:next,target:output,liveTarget:output,focused:false,authorized:true))
+        XCTAssertFalse(flow.permits(.mutate,for:next,target:unrelated,liveTarget:unrelated,focused:true,authorized:true))
+        XCTAssertFalse(flow.permits(.mutate,for:next,target:output,liveTarget:output,focused:true,authorized:false))
+        XCTAssertTrue(flow.permits(.mutate,for:next,target:output,liveTarget:output,focused:true,authorized:true))
+        XCTAssertTrue(flow.bindAccess(.readOnly,target:output,for:next))
+        XCTAssertFalse(flow.permits(.mutate,for:next,target:output,liveTarget:output,focused:true,authorized:true))
+    }
 }
