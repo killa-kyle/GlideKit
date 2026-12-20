@@ -101,6 +101,24 @@ public struct GlideSourceCoverage: Sendable {
         conflicts = conflicts.filter { !title.localizedCaseInsensitiveContains($0) }
     }
 
+    /// Preserve a missed explicit source even when resolution failed before
+    /// there was a window to compare. Ignore speculative app/window probes.
+    @discardableResult
+    public mutating func failedLookup(_ title: String?) -> Bool {
+        guard let name = title?.trimmingCharacters(in: .whitespacesAndNewlines),
+              namedInGoal(name) else { return false }
+        conflicts.insert(name)
+        return true
+    }
+
+    private func namedInGoal(_ name: String) -> Bool {
+        guard (2...128).contains(name.count), name != "..", !name.contains("/"),
+              name.rangeOfCharacter(from: .controlCharacters) == nil,
+              goal.contains(name) else { return false }
+        let pattern = #"(?<![\w.-])"# + NSRegularExpression.escapedPattern(for: name) + #"(?![\w-]|\.[\w])"#
+        return goal.range(of: pattern, options: .regularExpression) != nil
+    }
+
     public var unresolvedTitles: [String] { conflicts.sorted() }
 
     public init(goal: String) { self.goal = goal }
@@ -109,17 +127,14 @@ public struct GlideSourceCoverage: Sendable {
         guard folder.isFileURL else { return }
         for label in labels {
             let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard (2...128).contains(name.count), name != "..", !name.contains("/"),
-                  name.rangeOfCharacter(from: .controlCharacters) == nil,
-                  goal.contains(name) else { continue }
-            let pattern = #"(?<![\w.-])"# + NSRegularExpression.escapedPattern(for: name) + #"(?![\w-]|\.[\w])"#
-            guard goal.range(of: pattern, options: .regularExpression) != nil else { continue }
+            guard namedInGoal(name) else { continue }
             listed.insert(folder.appendingPathComponent(name, isDirectory: false).standardizedFileURL.path)
         }
     }
 
     public mutating func recordObservation(document: URL) {
         guard document.isFileURL else { return }
+        conflicts.remove(document.lastPathComponent)
         observed.insert(document.standardizedFileURL.path)
     }
 

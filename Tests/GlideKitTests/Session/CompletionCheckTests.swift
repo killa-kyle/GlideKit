@@ -153,3 +153,17 @@ extension CompletionCheckTests {
         XCTAssertTrue(coverage.unobservedHandoffs.isEmpty)
     }
 }
+
+extension CompletionCheckTests {
+    func testFailedLookupSurvivesUnrelatedToolsUntilDocumentRead() {
+        var evidence = GlideSourceCoverage(goal: "Compare North sheet and South sheet.")
+        XCTAssertFalse(evidence.failedLookup(nil))
+        XCTAssertFalse(evidence.failedLookup("Nort"))
+        XCTAssertFalse(evidence.failedLookup("Speculative editor"))
+        XCTAssertTrue(evidence.failedLookup("South sheet"))
+        evidence.observedTitle("North sheet")
+        XCTAssertEqual(evidence.unresolvedTitles, ["South sheet"])
+        evidence.recordObservation(document: URL(fileURLWithPath: "/reports/South sheet"))
+        XCTAssertTrue(evidence.unresolvedTitles.isEmpty)
+    }
+}
