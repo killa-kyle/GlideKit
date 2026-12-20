@@ -43,6 +43,15 @@ public struct GlideCaret: Equatable {
         CFEqual(a.field,b.field) && a.location == b.location && a.screen == b.screen
     }
 
+    /// Classifies an image difference. The caller must separately verify
+    /// focus, text, selection, window identity and a disjoint gesture path.
+    public func isBlinkRegion(_ difference:CGRect,in bounds:CGRect,jpegSize:CGSize) -> Bool {
+        guard jpegSize.width > 0, jpegSize.height > 0, bounds.contains(screen),
+              !difference.isEmpty, bounds.contains(difference) else {return false}
+        return blink.insetBy(dx:-16*bounds.width/jpegSize.width,
+                             dy:-16*bounds.height/jpegSize.height).contains(difference)
+    }
+
     // Hash uncompressed pixels outside the narrow caret, avoiding JPEG block noise.
     func fingerprint(_ image:CGImage, in window:CGRect) -> Data? {
         GlideReadbackPixels.digest(image,in:window,excluding:[blink])
