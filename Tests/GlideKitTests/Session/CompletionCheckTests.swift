@@ -135,3 +135,21 @@ extension CompletionCheckTests {
         XCTAssertTrue(evidence.unresolvedTitles.isEmpty)
     }
 }
+
+extension CompletionCheckTests {
+    func testOpenHandoffRequiresMatchingDocumentAndSurvivesOtherReads() {
+        let folder = URL(fileURLWithPath: "/reports", isDirectory: true)
+        let report = folder.appendingPathComponent("Review.md")
+        let other = URL(fileURLWithPath: "/archive/Review.md")
+        var coverage = GlideSourceCoverage(goal: "Read Review.md and draft a summary.")
+        XCTAssertFalse(coverage.beginHandoff(folder: folder, document: other))
+        XCTAssertFalse(coverage.beginHandoff(folder: folder, document: folder.appendingPathComponent("view.md")))
+        XCTAssertTrue(coverage.unobservedHandoffs.isEmpty)
+        XCTAssertTrue(coverage.beginHandoff(folder: folder, document: report))
+        coverage.recordObservation(document: other)
+        coverage.observedTitle("Review.md")
+        XCTAssertEqual(coverage.unobservedHandoffs, ["Review.md"])
+        coverage.recordObservation(document: report)
+        XCTAssertTrue(coverage.unobservedHandoffs.isEmpty)
+    }
+}

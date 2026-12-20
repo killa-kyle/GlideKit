@@ -59,6 +59,24 @@ public struct GlideTextReadback: Sendable {
 public struct GlideSourceCoverage: Sendable {
     private var goal: String
     private var listed = Set<String>()
+    private var opened = Set<String>()
+
+    /// Called only after a host-authorized Open. A folder listing or a title
+    /// match alone cannot satisfy a document handoff.
+    public mutating func beginHandoff(folder: URL, document: URL) -> Bool {
+        guard folder.isFileURL, document.isFileURL, !document.hasDirectoryPath,
+              document.standardizedFileURL.deletingLastPathComponent().path == folder.standardizedFileURL.path
+        else { return false }
+        recordListing(folder: folder, labels: [document.lastPathComponent])
+        let identity = document.standardizedFileURL.path
+        guard listed.contains(identity) else { return false }
+        opened.insert(identity)
+        return true
+    }
+
+    public var unobservedHandoffs: [String] {
+        opened.subtracting(observed).map { URL(fileURLWithPath: $0).lastPathComponent }.sorted()
+    }
     private var observed = Set<String>()
     private var previousTitle: [UInt32: String] = [:]
     private var conflicts = Set<String>()
