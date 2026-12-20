@@ -82,7 +82,7 @@ public actor GlideAgentRuntime {
         onEvent(.started(goal: trimmed))
 
         let task = Task {
-            await self.runLoop(generation: gen)
+            await self.runLoop(generation: gen, goal: trimmed, steering: steering)
         }
         activeTask = task
         await task.value
@@ -127,7 +127,7 @@ public actor GlideAgentRuntime {
         }
     }
 
-    private func runLoop(generation: UInt64) async {
+    private func runLoop(generation: UInt64, goal: String, steering: Bool) async {
         defer {
             if runGeneration == generation {
                 isRunning = false
@@ -135,6 +135,8 @@ public actor GlideAgentRuntime {
             }
         }
 
+        let verifier = executor as? any GlideTurnVerifier
+        await verifier?.beginTurn(goal: goal, steering: steering)
         var totalToolCalls = 0
         var verification = GlideCompletionCheck()
         let tools = executor.tools
@@ -215,7 +217,9 @@ public actor GlideAgentRuntime {
                 // No tool calls means the model produced its final answer or question.
                 if turn.toolCalls.isEmpty {
                     let reply = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if let reason = verification.concern(reply: reply) {
+                    let concern = await verifier?.completionConcern()
+                    guard !Task.isCancelled, (try? ticket.check()) != nil else { return }
+                    if let reason = verification.concern(reply: reply) ?? concern {
                         // Remove a rejected assertion from replay and reset the provider's
                         // cursor too. Keep executed calls and their receipts intact.
                         transcript.removeLast()

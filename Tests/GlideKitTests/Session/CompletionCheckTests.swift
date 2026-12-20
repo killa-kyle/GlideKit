@@ -13,3 +13,23 @@ final class CompletionCheckTests: XCTestCase {
         XCTAssertNotNil(check.concern(reply: ""))
     }
 }
+
+extension CompletionCheckTests {
+    func testDiscoveryIsNotReadingAndSteeringKeepsOriginalSafe() {
+        var evidence = GlideTurnEvidence()
+        let original = URL(fileURLWithPath: "/docs/report")
+        evidence.protect(original)
+        evidence.observe(5)
+        evidence.require([5, 7, 7])
+        XCTAssertEqual(evidence.missing, [7])
+        evidence.observe(7)
+        XCTAssertTrue(evidence.missing.isEmpty)
+        evidence.restart(steering: true)
+        evidence.require([5])
+        XCTAssertEqual(evidence.missing, [5])
+        XCTAssertTrue(evidence.isProtected(URL(fileURLWithPath: "/docs/x/../report")))
+        XCTAssertFalse(evidence.isProtected(URL(fileURLWithPath: "/other/report")))
+        evidence.restart(steering: false)
+        XCTAssertFalse(evidence.isProtected(original))
+    }
+}
