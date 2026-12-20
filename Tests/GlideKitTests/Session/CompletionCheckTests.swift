@@ -167,3 +167,37 @@ extension CompletionCheckTests {
         XCTAssertTrue(evidence.unresolvedTitles.isEmpty)
     }
 }
+
+private struct ReplanningObserver: GlideToolExecutor {
+    let tools: [GlideToolDefinition] = []
+    func execute(_ call: GlideToolCall, ticket: GlideInterruption.Ticket) async -> GlideToolResult {
+        if call.name == "refresh" {
+            try? await Task.sleep(for: .milliseconds(20))
+            return .init(callID: call.id, output: "changed", requiresReplan: true)
+        }
+        return .init(callID: call.id, output: "ran")
+    }
+}
+
+extension CompletionCheckTests {
+    func testConcurrentObservationCanRetireQueuedWritesWithoutLosingIndependentReads() async {
+        let gate = GlideInterruption()
+        let pipeline = TurnToolPipeline(executor: ReplanningObserver(),
+            readOnlyNames: ["read", "refresh"], ticket: gate.ticket(), onEvent: { _ in })
+        for (id, name) in ["write", "refresh", "write", "read", "write"].enumerated() {
+            await pipeline.enqueue(.init(id: String(id), name: name, arguments: Data()))
+        }
+        let receipts = await pipeline.finish()
+        XCTAssertEqual(receipts.count, 5)
+        XCTAssertEqual(receipts["0"]?.output, "ran")
+        XCTAssertEqual(receipts["1"]?.requiresReplan, true)
+        XCTAssertEqual(receipts["2"]?.isError, true)
+        XCTAssertEqual(receipts["3"]?.output, "ran")
+        XCTAssertEqual(receipts["4"]?.isError, true)
+        let next = TurnToolPipeline(executor: ReplanningObserver(),
+            readOnlyNames: [], ticket: gate.ticket(), onEvent: { _ in })
+        await next.enqueue(.init(id: "5", name: "write", arguments: Data()))
+        let replacement = await next.finish()
+        XCTAssertEqual(replacement["5"]?.output, "ran")
+    }
+}

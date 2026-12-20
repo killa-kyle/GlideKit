@@ -349,7 +349,7 @@ actor TurnToolPipeline {
                 callID: call.id,
                 output: halted
                     ? "Interrupted before execution."
-                    : "Skipped because an earlier action in this batch failed.",
+                    : "Skipped. Reassess earlier results before issuing more input.",
                 isError: true,
                 interrupted: halted
             )
@@ -372,8 +372,14 @@ actor TurnToolPipeline {
             return
         }
 
-        // Mutating call: wait for any concurrent reads to finish first, then run serially.
+        // A concurrent observation may have invalidated this write while
+        // it was waiting. Check again after all read receipts arrive.
         await drainReads()
+        if writesBlocked && !halted && !Task.isCancelled && (try? ticket.check()) != nil {
+            results[call.id] = GlideToolResult(callID: call.id,
+                output: "Skipped. Reassess the fresh observation before issuing more input.", isError: true)
+            return
+        }
         if halted || Task.isCancelled || (try? ticket.check()) == nil {
             halted = true
             results[call.id] = GlideToolResult(
@@ -397,7 +403,7 @@ actor TurnToolPipeline {
         results[call.id] = result
         executedPairs.append((call, result))
         if result.interrupted { halted = true }
-        if haltOnError && result.isError { writesBlocked = true }
+        if result.requiresReplan || (haltOnError && result.isError) { writesBlocked = true }
     }
 
     func finish() async -> [String: GlideToolResult] {

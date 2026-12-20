@@ -85,11 +85,15 @@ public struct GlideToolResult: Sendable, Equatable {
     public let isError: Bool
     public let interrupted: Bool
     public let effects: [GlideEffectReceipt]
+    /// Fresh evidence invalidated the current plan. Preserve independent
+    /// observations, but withhold writes until the next provider turn.
+    public let requiresReplan: Bool
     public let recovery: GlideInputRecovery?
 
     public init(callID: String, output: String, images: [GlideImageAttachment] = [],
                 isError: Bool = false, interrupted: Bool = false, effect: GlideEffectReceipt? = nil, effects: [GlideEffectReceipt] = [],
-                recovery: GlideInputRecovery? = nil) {
+                recovery: GlideInputRecovery? = nil, requiresReplan: Bool = false) {
+        self.requiresReplan = requiresReplan
         self.recovery = recovery
         self.callID = callID
         self.output = output
