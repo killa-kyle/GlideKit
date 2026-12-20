@@ -26,8 +26,31 @@ public struct GlideEngineCommand: Decodable {
 
     // Sort the goal declaration before command in the strict response schema.
     private enum CodingKeys:String,CodingKey {
-        case outcome = "aim", alsoInspect, checks, command, destination, steps, summary, window
+        case outcome = "aim", finishWhen, alsoInspect, checks, command, destination, steps, summary, window
     }
+    /// An optional terminal predicate. A declaration is never proof of an effect.
+    public enum FinishWhen:String,CaseIterable,Decodable,Sendable {
+        case keepWorking, allTextSelectedUnchanged
+
+        public static func adding(to schema:[String:Any]) -> [String:Any] {
+            guard var properties = schema["properties"] as? [String:Any],
+                  var required = schema["required"] as? [String] else {return schema}
+            properties["finishWhen"] = ["type":"string","enum":allCases.map(\.rawValue)] as [String:Any]
+            if !required.contains("finishWhen") {required.append("finishWhen")}
+            var result = schema
+            result["properties"] = properties
+            result["required"] = required
+            return result
+        }
+
+        public func permitsSelection(_ decision:GlideDecision, outcome:Outcome?,
+                                     pendingChecks:Bool) -> Bool {
+            self == .allTextSelectedUnchanged && outcome == .input && !pendingChecks &&
+                decision.operation == .act && decision.actions.count == 1 &&
+                decision.actions[0].hasPrefix("drag ")
+        }
+    }
+    public let finishWhen:FinishWhen?
     public let checks: [String]?
     private let alsoInspect:String?
 
@@ -77,6 +100,7 @@ public struct GlideEngineCommand: Decodable {
     public init(from decoder:Decoder) throws {
         let fields = try decoder.container(keyedBy:CodingKeys.self)
         command = try fields.decode(Kind.self,forKey:.command)
+        finishWhen = try fields.decodeIfPresent(FinishWhen.self,forKey:.finishWhen)
         outcome = try fields.decodeIfPresent(Outcome.self,forKey:.outcome)
         alsoInspect = try fields.decodeIfPresent(String.self,forKey:.alsoInspect)
         checks = try fields.decodeIfPresent([String].self,forKey:.checks)

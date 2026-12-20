@@ -2,6 +2,28 @@ import XCTest
 @testable import GlideKit
 
 final class EngineStreamTests:XCTestCase {
+    func testSelectionFinishIsExplicitAndLimitedToOneInput() throws {
+        typealias Finish = GlideEngineCommand.FinishWhen
+        let base = GlideEngineCommand.schema(initial:false)
+        let extended = Finish.adding(to:base)
+        XCTAssertFalse((base["required"] as? [String])?.contains("finishWhen") == true)
+        XCTAssertTrue((extended["required"] as? [String])?.contains("finishWhen") == true)
+        let drag = GlideDecision(operation:.act,app:"Editor",actions:["drag 3,10 to 50,10"])
+        let goal = Finish.allTextSelectedUnchanged
+        XCTAssertTrue(goal.permitsSelection(drag,outcome:.input,pendingChecks:false))
+        XCTAssertFalse(Finish.keepWorking.permitsSelection(drag,outcome:.input,pendingChecks:false))
+        XCTAssertFalse(goal.permitsSelection(drag,outcome:.draft,pendingChecks:false))
+        XCTAssertFalse(goal.permitsSelection(drag,outcome:.input,pendingChecks:true))
+        for actions in [["press command+a"],["drag 3,10 to 50,10","press return"],[]] {
+            XCTAssertFalse(goal.permitsSelection(.init(operation:.act,app:"Editor",actions:actions),outcome:.input,pendingChecks:false))
+        }
+        let plain = #"{"command":"act","steps":["drag 3,10 to 50,10"],"summary":"","window":"","destination":"Editor"}"#
+        let decoder = JSONDecoder()
+        XCTAssertNil(try decoder.decode(GlideEngineCommand.self,from:Data(plain.utf8)).finishWhen)
+        let json = plain.dropLast() + #","finishWhen":"allTextSelectedUnchanged"}"#
+        XCTAssertEqual(try decoder.decode(GlideEngineCommand.self,from:Data(json.utf8)).finishWhen,goal)
+    }
+
     @MainActor func testInspectionDuringGenerationCannotOutliveSteering() async throws {
         var phases = [UUID:[GlideDeliveryTimeline.Inspection]]()
         var retired = Set<UUID>()
