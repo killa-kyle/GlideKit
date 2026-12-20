@@ -136,6 +136,7 @@ public actor GlideAgentRuntime {
         }
 
         var totalToolCalls = 0
+        var verification = GlideCompletionCheck()
         let tools = executor.tools
 
         for step in 1...options.maxStepsPerTurn {
@@ -199,6 +200,7 @@ public actor GlideAgentRuntime {
                             isError: true,
                             interrupted: true
                         )
+                        verification.record(result)
                         transcript.append(.toolResult(result))
                     }
                 }
@@ -213,8 +215,24 @@ public actor GlideAgentRuntime {
                 // No tool calls means the model produced its final answer or question.
                 if turn.toolCalls.isEmpty {
                     let reply = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let reason = verification.concern(reply: reply) {
+                        // Remove a rejected assertion from replay and reset the provider's
+                        // cursor too. Keep executed calls and their receipts intact.
+                        transcript.removeLast()
+                        await provider.resetConnection()
+                        providerSyncedCount = 0
+                        guard !Task.isCancelled, (try? ticket.check()) != nil else { return }
+                        guard !verification.rechecked, step < options.maxStepsPerTurn else {
+                            onEvent(.failed(reason))
+                            return
+                        }
+                        verification.rechecked = true
+                        transcript.append(.user(text: "[Execution feedback] " + reason +
+                            " Inspect the current result before continuing. Correct only missing work within the original request. Never repeat a completed action.", images: []))
+                        continue
+                    }
                     onEvent(.finished(
-                        reply: reply.isEmpty ? "Done." : reply,
+                        reply: reply,
                         steps: step,
                         toolCalls: totalToolCalls
                     ))
@@ -394,5 +412,26 @@ private actor TurnToolPipeline {
         worker = nil
         await drainReads()
         return executedPairs
+    }
+}
+
+/// Local to a single user turn. Stops and new instructions start a new check.
+struct GlideCompletionCheck {
+    private var outstanding: [String: String] = [:]
+    var rechecked = false
+
+    mutating func record(_ result: GlideToolResult) {
+        switch result.effect {
+        case let .pending(target, reason):
+            outstanding[target] = reason
+        case let .verified(target) where !result.isError && !result.interrupted:
+            outstanding.removeValue(forKey: target)
+        default: break
+        }
+    }
+
+    func concern(reply: String) -> String? {
+        if let reason = outstanding.values.sorted().first { return reason }
+        return reply.isEmpty ? "Glide received no confirmation. Check the result before retrying." : nil
     }
 }

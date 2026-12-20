@@ -63,20 +63,29 @@ public struct GlideImageAttachment: Sendable, Equatable {
 }
 
 /// Structured result of executing one tool call on the host.
+public enum GlideEffectReceipt: Sendable, Equatable {
+    /// The executor scopes an effect to a stable target. An unrelated successful
+    /// operation cannot discharge an outstanding verification.
+    case pending(target: String, reason: String)
+    case verified(target: String)
+}
+
 public struct GlideToolResult: Sendable, Equatable {
     public let callID: String
     public let output: String
     public let images: [GlideImageAttachment]
     public let isError: Bool
     public let interrupted: Bool
+    public let effect: GlideEffectReceipt?
 
     public init(callID: String, output: String, images: [GlideImageAttachment] = [],
-                isError: Bool = false, interrupted: Bool = false) {
+                isError: Bool = false, interrupted: Bool = false, effect: GlideEffectReceipt? = nil) {
         self.callID = callID
         self.output = output
         self.images = images
         self.isError = isError
         self.interrupted = interrupted
+        self.effect = effect
     }
 }
 
@@ -107,14 +116,14 @@ public enum GlideTranscriptItem: Sendable, Equatable {
                 if remaining <= 0 {
                     result[index] = .toolResult(GlideToolResult(
                         callID: r.callID, output: r.output, images: [],
-                        isError: r.isError, interrupted: r.interrupted))
+                        isError: r.isError, interrupted: r.interrupted, effect: r.effect))
                 } else if r.images.count <= remaining {
                     remaining -= r.images.count
                 } else {
                     result[index] = .toolResult(GlideToolResult(
                         callID: r.callID, output: r.output,
                         images: Array(r.images.suffix(remaining)),
-                        isError: r.isError, interrupted: r.interrupted))
+                        isError: r.isError, interrupted: r.interrupted, effect: r.effect))
                     remaining = 0
                 }
             default:
