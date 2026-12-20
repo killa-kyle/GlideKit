@@ -512,6 +512,51 @@ extension EngineStreamTests {
 }
 
 extension EngineStreamTests {
+    @MainActor func testInterruptedDragDiscardsTailAndPlansFromFreshObservation() async throws {
+        for stop in [false,true] {
+            let interruption = GlideInterruption()
+            let ticket = interruption.ticket()
+            var session = GlideEngineSession(goal:"Move the object to the right")
+            let turn = try session.submit(observation:"Object at 55")
+            let decision = GlideDecision(operation:.act,app:"Reader",
+                                         actions:["drag (55, 132) to (415, 132)","click Done","press return"])
+            try session.admit(decision,for:turn)
+            let batch = GlideCommandBatch(kinds:[.drag,.click,.press])
+            var dispatched = [GlideCommandKind]()
+            do {
+                try await batch.perform([GlideCommandKind.drag,.click,.press],ticket:ticket) { command,attempt in
+                    dispatched.append(command)
+                    attempt.beginDispatch()
+                    attempt.markIssued()
+                    if stop {
+                        interruption.interrupt()
+                        try ticket.check()
+                    }
+                    throw GlideCommandBatch.DragContextChanged()
+                }
+                XCTFail("Expected interruption")
+            } catch {
+                XCTAssertTrue(stop ? error is CancellationError : error is GlideCommandBatch.DragContextChanged)
+            }
+            XCTAssertEqual(dispatched,[.drag])
+            XCTAssertEqual(batch.results().map(\.status),[.interrupted,.skipped,.skipped])
+            XCTAssertEqual(batch.results().map(\.inputIssued),[true,false,false])
+            for result in batch.results() {try session.recordDelivery(result,for:turn)}
+            if stop {
+                XCTAssertThrowsError(try session.reportInterruptedDrag(for:turn,orderedIDs:batch.ids,ticket:ticket))
+                continue
+            }
+            XCTAssertEqual(try session.reportInterruptedDrag(for:turn,orderedIDs:batch.ids,ticket:ticket),0)
+            XCTAssertEqual(session.remainingActionCount,0)
+            let next = try session.submit(observation:"Object now at 93")
+            XCTAssertTrue(next.prompt.contains("Object now at 93"))
+            XCTAssertTrue(next.prompt.contains("Button released; remaining commands discarded"))
+            XCTAssertThrowsError(try session.admit(decision,for:next))
+            try session.admit(.init(operation:.act,app:"Reader",
+                                    actions:["drag (93, 132) to (415, 132)"]),for:next)
+        }
+    }
+
     @MainActor func testPartialDeliveryRequiresOrderedUnambiguousTerminalReceipts() async throws {
         for (status,issued,allowed) in [(GlideCommandResult.Status.failed,false,true),
                                         (.failed,true,false),(.interrupted,false,false),(.succeeded,true,false)] {

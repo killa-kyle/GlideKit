@@ -2,6 +2,30 @@ import XCTest
 import GlideKit
 
 final class PlanningTests: XCTestCase {
+    func testInferenceRecoveryPreservesCommittedInput() throws {
+        let write = GlideDecision(operation:.act,app:"Editor",actions:["type hello"])
+        var session = GlideEngineSession(goal:"Write hello")
+        let first = try session.submit(observation:"empty editor")
+        XCTAssertTrue(session.canRecoverInference(for:first))
+        try session.admit(write,for:first)
+        XCTAssertFalse(session.canRecoverInference(for:first))
+        try session.report("Verified editor contains hello",for:first,completedActions:1)
+        let next = try session.submit(observation:"hello")
+        XCTAssertTrue(session.canRecoverInference(for:next))
+        try session.admit(.init(operation:.inspect,app:"Current"),for:next)
+        try session.report("Partial decision discarded. No new input issued.",for:next)
+        let fresh = try session.submit(observation:"hello")
+        XCTAssertTrue(fresh.prompt.contains("type hello"))
+        XCTAssertThrowsError(try session.admit(write,for:fresh))
+
+        var uncertain = GlideEngineSession(goal:"Write hello")
+        let pending = try uncertain.submit(observation:"empty editor")
+        try uncertain.admit(write,for:pending)
+        try uncertain.report("Delivery uncertain",for:pending,issued:true)
+        let after = try uncertain.submit(observation:"unknown")
+        XCTAssertFalse(uncertain.canRecoverInference(for:after))
+    }
+
     func testKeyboardFocusIsReportedOnlyWhenObserved() {
         func prompt(_ focus:Bool?) -> String {
             GlideDesktopPrompt.window(app:"Editor",facts:"",controls:[],editableFocus:focus)

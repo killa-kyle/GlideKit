@@ -192,6 +192,11 @@ public struct GlideEngineSession {
         !finished && pending == turn && admitted == nil && continuation == nil
     }
 
+    /// Replan only from a pending inference with settled input delivery.
+    public func canRecoverInference(for turn:Turn) -> Bool {
+        awaiting(turn) && !receipts.contains { $0.issued && $0.decision.operation == .act && $0.completed == nil }
+    }
+
     public mutating func admit(_ decision: GlideDecision, for turn: Turn) throws {
         guard !finished, pending == turn, admitted == nil else { throw Failure.stale }
         guard decision.app.count <= 120, decision.window.count <= 300,
@@ -281,6 +286,24 @@ public struct GlideEngineSession {
         let message = "Partial delivery. Verify the completed prefix against the new observation. " +
             "Do not repeat it. Next command failed without input. Remaining commands discarded. " + reason
         try record(message,for:turn,issued:issuedCount > 0,completed:count)
+        return count
+    }
+
+    /// A released drag may have changed the target even though its command did
+    /// not finish. The host must supply a fresh observation before planning again.
+    public mutating func reportInterruptedDrag(for turn:Turn, orderedIDs:[UUID],
+                                               ticket:GlideInterruption.Ticket) throws -> Int {
+        try ticket.check()
+        guard pending == turn, let action = admitted, action.operation == .act,
+              orderedIDs.count == action.actions.count, delivered.map(\.id) == orderedIDs,
+              Set(orderedIDs).count == orderedIDs.count else {throw Failure.invalid}
+        let count = delivered.prefix {$0.status == .succeeded}.count
+        guard count < delivered.count, delivered[count].status == .interrupted,
+              delivered[count].kind == .drag || delivered[count].kind == .move,
+              delivered.dropFirst(count+1).allSatisfy({$0.status == .skipped && !$0.inputIssued})
+        else {throw Failure.invalid}
+        try record("Drag interrupted by a context change. Button released; remaining commands discarded. Inspect the new state, including the actual object position, and choose fresh actions. Do not repeat the old gesture or its completed prefix.",
+                   for:turn,issued:true,completed:count)
         return count
     }
 

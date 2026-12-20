@@ -5,6 +5,11 @@ import Foundation
 /// closes the batch, so later commands cannot start on a stale destination.
 @MainActor public final class GlideCommandBatch {
     public enum Failure: Error {case outOfOrder}
+    /// A held pointer gesture was released after its receiver changed.
+    public struct DragContextChanged: LocalizedError {
+        public init() {}
+        public var errorDescription: String? {"The drag context changed during movement. The button was released."}
+    }
     var claimed = false
     private(set) var verifiedPartial = false
     var emit:((GlideCommandResult)->Void)?
@@ -104,7 +109,7 @@ import Foundation
             }
             catch {
                 let cancelled = error is CancellationError || Task.isCancelled
-                try record(cancelled ? .interrupted : .failed)
+                try record(cancelled || error is DragContextChanged ? .interrupted : .failed)
                 verifiedPartial = !cancelled && attempt.verifiedPartial
                 throw error
             }
