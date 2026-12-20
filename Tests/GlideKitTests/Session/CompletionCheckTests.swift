@@ -242,3 +242,17 @@ extension CompletionCheckTests {
         XCTAssertFalse(GlideWindowCapture.panelMatches(nil, frame))
     }
 }
+
+extension CompletionCheckTests {
+    func testEscalationRequiresLiveAlternativesAndProgress() {
+        var gate = GlideRecoveryProgress<String>()
+        let work: Set<String> = ["panel", "source"]
+        XCTAssertFalse(gate.deferQuestion(authorized: false, alternatives: work))
+        XCTAssertFalse(gate.deferQuestion(authorized: true, alternatives: []))
+        XCTAssertTrue(gate.deferQuestion(authorized: true, alternatives: work))
+        XCTAssertFalse(gate.deferQuestion(authorized: true, alternatives: work))
+        XCTAssertTrue(gate.deferQuestion(authorized: true, alternatives: ["source"]))
+        XCTAssertFalse(gate.deferQuestion(authorized: true, alternatives: ["source"]))
+        XCTAssertFalse(gate.deferQuestion(authorized: true, alternatives: []))
+    }
+}

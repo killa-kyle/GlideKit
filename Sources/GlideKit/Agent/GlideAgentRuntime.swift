@@ -446,21 +446,14 @@ struct GlideCompletionCheck {
     private enum Obligation: Hashable {
         case effect(String), barrier(String), host(String)
     }
-    private var previousTargets: Set<Obligation>?
-    private var credited = Set<Obligation>()
+    private var progress = GlideRecoveryProgress<Obligation>()
 
     /// One initial correction. Subsequent corrections require a distinct,
     /// resolved outcome. Reopening the same blocker cannot buy another retry.
     mutating func allowRepair(pending: Set<String> = []) -> Bool {
         let targets = Set(outstanding.keys.map(Obligation.effect)
             + barriers.keys.map(Obligation.barrier) + pending.map(Obligation.host))
-        if let previousTargets {
-            let resolved = previousTargets.subtracting(targets).subtracting(credited)
-            guard !resolved.isEmpty else { return false }
-            credited.formUnion(resolved)
-        }
-        previousTargets = targets
-        return true
+        return progress.advance(pending: targets)
     }
 
     mutating func record(_ result: GlideToolResult) {
@@ -490,5 +483,29 @@ struct GlideCompletionCheck {
         if let reason = barriers.values.sorted().first { return reason }
         if let reason = outstanding.values.sorted().first { return reason }
         return reply.isEmpty ? "Glide received no confirmation. Check the result before retrying." : nil
+    }
+}
+
+/// One chance to correct, then only on distinct progress. Keep a separate
+/// instance per decision point and reset it when the user changes goals.
+public struct GlideRecoveryProgress<ID: Hashable & Sendable>: Sendable {
+    private var previous: Set<ID>?
+    private var credited = Set<ID>()
+    public init() {}
+
+    public mutating func advance(pending: Set<ID>) -> Bool {
+        if let previous {
+            let resolved = previous.subtracting(pending).subtracting(credited)
+            guard !resolved.isEmpty else { return false }
+            credited.formUnion(resolved)
+        }
+        previous = pending
+        return true
+    }
+
+    /// Reconsider autonomous alternatives only while the host is authorized.
+    /// Never perform a tool call or grant permission on the user's behalf.
+    public mutating func deferQuestion(authorized: Bool, alternatives: Set<ID>) -> Bool {
+        authorized && !alternatives.isEmpty && advance(pending: alternatives)
     }
 }
