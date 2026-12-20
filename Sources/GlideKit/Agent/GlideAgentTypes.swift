@@ -76,16 +76,16 @@ public struct GlideToolResult: Sendable, Equatable {
     public let images: [GlideImageAttachment]
     public let isError: Bool
     public let interrupted: Bool
-    public let effect: GlideEffectReceipt?
+    public let effects: [GlideEffectReceipt]
 
     public init(callID: String, output: String, images: [GlideImageAttachment] = [],
-                isError: Bool = false, interrupted: Bool = false, effect: GlideEffectReceipt? = nil) {
+                isError: Bool = false, interrupted: Bool = false, effect: GlideEffectReceipt? = nil, effects: [GlideEffectReceipt] = []) {
         self.callID = callID
         self.output = output
         self.images = images
         self.isError = isError
         self.interrupted = interrupted
-        self.effect = effect
+        self.effects = effects + (effect.map { [$0] } ?? [])
     }
 }
 
@@ -116,14 +116,14 @@ public enum GlideTranscriptItem: Sendable, Equatable {
                 if remaining <= 0 {
                     result[index] = .toolResult(GlideToolResult(
                         callID: r.callID, output: r.output, images: [],
-                        isError: r.isError, interrupted: r.interrupted, effect: r.effect))
+                        isError: r.isError, interrupted: r.interrupted, effects: r.effects))
                 } else if r.images.count <= remaining {
                     remaining -= r.images.count
                 } else {
                     result[index] = .toolResult(GlideToolResult(
                         callID: r.callID, output: r.output,
                         images: Array(r.images.suffix(remaining)),
-                        isError: r.isError, interrupted: r.interrupted, effect: r.effect))
+                        isError: r.isError, interrupted: r.interrupted, effects: r.effects))
                     remaining = 0
                 }
             default:

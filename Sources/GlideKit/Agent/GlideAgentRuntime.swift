@@ -421,12 +421,14 @@ struct GlideCompletionCheck {
     var rechecked = false
 
     mutating func record(_ result: GlideToolResult) {
-        switch result.effect {
-        case let .pending(target, reason):
-            outstanding[target] = reason
-        case let .verified(target) where !result.isError && !result.interrupted:
-            outstanding.removeValue(forKey: target)
-        default: break
+        for effect in result.effects {
+            switch effect {
+            case let .pending(target, reason):
+                outstanding[target] = reason
+            case let .verified(target) where !result.isError && !result.interrupted:
+                outstanding.removeValue(forKey: target)
+            default: break
+            }
         }
     }
 
