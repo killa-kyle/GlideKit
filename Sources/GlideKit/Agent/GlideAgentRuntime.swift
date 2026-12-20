@@ -217,21 +217,27 @@ public actor GlideAgentRuntime {
                 // No tool calls means the model produced its final answer or question.
                 if turn.toolCalls.isEmpty {
                     let reply = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let concern = await verifier?.completionConcern()
+                    let assessment = await verifier?.assessment() ?? .complete
                     guard !Task.isCancelled, (try? ticket.check()) != nil else { return }
-                    if let reason = verification.concern(reply: reply) ?? concern {
-                        // Remove a rejected assertion from replay and reset the provider's
-                        // cursor too. Keep executed calls and their receipts intact.
-                        transcript.removeLast()
-                        guard step < options.maxStepsPerTurn, verification.allowRepair() else {
-                            onEvent(.failed(reason))
+                    let hostReason: String?
+                    let pending: Set<String>
+                    switch assessment {
+                    case .complete: hostReason = nil; pending = []
+                    case .needsUser(let question):
+                        onEvent(.needsUser(question))
+                        return
+                    case .incomplete(let reason, let ids):
+                        hostReason = reason; pending = ids
+                    }
+                    if let reason = verification.concern(reply: reply) ?? hostReason {
+                        guard step < options.maxStepsPerTurn, verification.allowRepair(pending: pending) else {
+                            onEvent(.incomplete(reason))
                             return
                         }
-                        await provider.resetConnection()
-                        providerSyncedCount = 0
-                        guard !Task.isCancelled, (try? ticket.check()) != nil else { return }
-                        transcript.append(.user(text: "[Execution feedback] " + reason +
-                            " Inspect the current result before continuing. Correct only missing work within the original request. Never repeat a completed action.", images: []))
+                        // The provider already saw the candidate reply. Keep the cursor and
+                        // replay log aligned, including on a later connection fallback.
+                        transcript.append(.user(text: "[Execution feedback] Your last answer was premature. " + reason +
+                            " Use the latest observations. Take a different route to complete only outstanding work. Do not repeat completed actions.", images: []))
                         continue
                     }
                     onEvent(.finished(
@@ -366,7 +372,7 @@ actor TurnToolPipeline {
                 let res = await exec.execute(call, ticket: tkt)
                 let elapsed = start.duration(to: .now)
                 emit(.toolFinished(call, res, elapsed))
-                self.recordResult(call, res, haltOnError: false)
+                self.recordResult(call, res)
             }
             inFlightReads.append(task)
             return
@@ -396,14 +402,14 @@ actor TurnToolPipeline {
         let result = await executor.execute(call, ticket: ticket)
         let elapsed = start.duration(to: .now)
         onEvent(.toolFinished(call, result, elapsed))
-        recordResult(call, result, haltOnError: true)
+        recordResult(call, result)
     }
 
-    private func recordResult(_ call: GlideToolCall, _ result: GlideToolResult, haltOnError: Bool) {
+    private func recordResult(_ call: GlideToolCall, _ result: GlideToolResult) {
         results[call.id] = result
         executedPairs.append((call, result))
         if result.interrupted { halted = true }
-        if result.requiresReplan || (haltOnError && result.isError) { writesBlocked = true }
+        if result.requiresReplan || result.isError { writesBlocked = true }
     }
 
     func finish() async -> [String: GlideToolResult] {
@@ -431,21 +437,22 @@ actor TurnToolPipeline {
 struct GlideCompletionCheck {
     private var outstanding: [String: String] = [:]
     private var barriers: [String: String] = [:]
-    private var uncovered = Set<String>()
     private enum Obligation: Hashable {
-        case effect(String), barrier(String), pendingInput(String)
+        case effect(String), barrier(String), host(String)
     }
-    private var repairs = 0
-    private var previousTargets = Set<Obligation>()
+    private var previousTargets: Set<Obligation>?
+    private var credited = Set<Obligation>()
 
-    // Allow a second correction only after a verified effect resolves a
-    // previous blocker. Rewording a failure or reissuing a call is not progress.
-    mutating func allowRepair() -> Bool {
-        let targets = Set(outstanding.keys.map(Obligation.effect) + barriers.keys.map {
-            uncovered.contains($0) ? Obligation.pendingInput($0) : .barrier($0)
-        })
-        guard repairs < 2, repairs == 0 || !previousTargets.subtracting(targets).isEmpty else { return false }
-        repairs += 1
+    /// One initial correction. Subsequent corrections require a distinct,
+    /// resolved outcome. Reopening the same blocker cannot buy another retry.
+    mutating func allowRepair(pending: Set<String> = []) -> Bool {
+        let targets = Set(outstanding.keys.map(Obligation.effect)
+            + barriers.keys.map(Obligation.barrier) + pending.map(Obligation.host))
+        if let previousTargets {
+            let resolved = previousTargets.subtracting(targets).subtracting(credited)
+            guard !resolved.isEmpty else { return false }
+            credited.formUnion(resolved)
+        }
         previousTargets = targets
         return true
     }
@@ -453,14 +460,11 @@ struct GlideCompletionCheck {
     mutating func record(_ result: GlideToolResult) {
         switch result.recovery {
         case let .blocked(scope, reason) where !result.interrupted:
-            uncovered.remove(scope)
             barriers[scope] = reason
         case let .uncovered(scope, reason) where !result.interrupted && !result.isError:
             guard barriers[scope] != nil else { break }
-            uncovered.insert(scope)
             barriers[scope] = reason
         case let .resumed(scope) where !result.interrupted && !result.isError:
-            uncovered.remove(scope)
             barriers.removeValue(forKey: scope)
         default: break
         }

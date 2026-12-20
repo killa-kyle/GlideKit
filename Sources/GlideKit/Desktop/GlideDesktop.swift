@@ -187,6 +187,14 @@ public struct GlideWindowCapture: Sendable {
         } == true) && isCurrent(source,target:target)
     }
 
+    // AX rounds panel edges independently of ScreenCaptureKit. This tolerance
+    // never identifies a window or authorizes input at an old coordinate.
+    static func panelMatches(_ bounds: CGRect?, _ frame: CGRect) -> Bool {
+        guard let bounds, !bounds.isEmpty, !frame.isEmpty else { return false }
+        return abs(bounds.minX - frame.minX) <= 2 && abs(bounds.minY - frame.minY) <= 2
+            && abs(bounds.maxX - frame.maxX) <= 2 && abs(bounds.maxY - frame.maxY) <= 2
+    }
+
     public static func isCurrent(_ window: SCWindow, target:AXUIElement? = nil) -> Bool {
         let exact = target.flatMap { GlideAccessibility.windowID(for:$0) }
         if let exact, exact != window.windowID {return false}
@@ -201,14 +209,15 @@ public struct GlideWindowCapture: Sendable {
             guard (1...20).contains(window.windowLayer), let target,
                   exact == window.windowID, AXUIElementGetPid(target, &owner) == .success,
                   owner == pid, GlideAccessibility.attribute(target, kAXRoleAttribute) as? String == kAXWindowRole,
-                  GlideAccessibility.bounds(of: target) == window.frame else { return false }
+                  panelMatches(GlideAccessibility.bounds(of: target), window.frame) else { return false }
         }
         let matches = rows.filter { row in
             guard row[kCGWindowOwnerPID as String] as? pid_t == pid,
                   row[kCGWindowLayer as String] as? Int == Int(window.windowLayer),
                   let rect = row[kCGWindowBounds as String] as? NSDictionary else { return false }
             if let exact, row[kCGWindowNumber as String] as? CGWindowID != exact {return false}
-            return CGRect(dictionaryRepresentation: rect) == window.frame
+            let bounds = CGRect(dictionaryRepresentation: rect)
+            return window.windowLayer == 0 ? bounds == window.frame : panelMatches(bounds, window.frame)
         }
         return matches.count == 1 && matches.first?[kCGWindowNumber as String] as? CGWindowID == window.windowID
     }

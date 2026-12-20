@@ -203,6 +203,8 @@ public enum GlideAgentEvent: Sendable {
     case toolFinished(GlideToolCall, GlideToolResult, Duration)
     case usage(GlideResponseUsage)
     case interrupted(reason: String)
+    case needsUser(String)
+    case incomplete(String)
     case finished(reply: String, steps: Int, toolCalls: Int)
     case failed(String)
 }

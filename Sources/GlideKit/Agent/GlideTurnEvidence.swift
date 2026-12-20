@@ -5,6 +5,22 @@ import Foundation
 public protocol GlideTurnVerifier: GlideToolExecutor {
     func beginTurn(goal: String, steering: Bool) async
     func completionConcern() async -> String?
+    func assessment() async -> GlideTurnAssessment
+}
+
+/// Stable IDs describe outstanding outcomes, independent of the tool used.
+/// Only use needsUser for a decision, access issue or explicit refusal.
+public enum GlideTurnAssessment: Sendable, Equatable {
+    case complete
+    case needsUser(String)
+    case incomplete(reason: String, pending: Set<String>)
+}
+
+public extension GlideTurnVerifier {
+    func assessment() async -> GlideTurnAssessment {
+        guard let reason = await completionConcern() else { return .complete }
+        return .incomplete(reason: reason, pending: ["host"])
+    }
 }
 
 /// Keep observed sources separate from the list of windows merely discovered.

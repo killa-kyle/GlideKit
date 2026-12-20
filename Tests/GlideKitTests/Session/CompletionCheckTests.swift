@@ -203,7 +203,7 @@ extension CompletionCheckTests {
 }
 
 extension CompletionCheckTests {
-    func testUncoveredTargetAllowsRepairButDoesNotCompleteSkippedInput() {
+    func testUncoveredTargetCannotEarnRepairButDoesNotCompleteSkippedInput() {
         var check = GlideCompletionCheck()
         check.record(.init(callID: "1", output: "", isError: true, recovery: .blocked(scope: "original", reason: "covered")))
         XCTAssertTrue(check.allowRepair())
@@ -213,10 +213,32 @@ extension CompletionCheckTests {
         XCTAssertFalse(check.allowRepair())
         check.record(.init(callID: "4", output: "", recovery: .uncovered(scope: "original", reason: "pending")))
         XCTAssertEqual(check.concern(reply: "Done"), "pending")
-        XCTAssertTrue(check.allowRepair())
+        XCTAssertFalse(check.allowRepair())
         check.record(.init(callID: "5", output: "", recovery: .resumed(scope: "other")))
         XCTAssertEqual(check.concern(reply: "Done"), "pending")
         check.record(.init(callID: "6", output: "", recovery: .resumed(scope: "original")))
         XCTAssertNil(check.concern(reply: "Done"))
+    }
+}
+
+extension CompletionCheckTests {
+    func testIndependentHostOutcomesCanAdvanceBeyondTwoCorrections() {
+        var check = GlideCompletionCheck()
+        XCTAssertTrue(check.allowRepair(pending: ["source", "copy", "destination"]))
+        XCTAssertFalse(check.allowRepair(pending: ["source", "copy", "destination"]))
+        XCTAssertTrue(check.allowRepair(pending: ["copy", "destination"]))
+        XCTAssertTrue(check.allowRepair(pending: ["destination"]))
+        XCTAssertFalse(check.allowRepair(pending: ["source", "destination"]))
+        XCTAssertFalse(check.allowRepair(pending: ["destination"]))
+    }
+}
+
+extension CompletionCheckTests {
+    func testPanelEdgeRoundingDoesNotAllowMovementOrResize() {
+        let frame = CGRect(x: -800, y: 12, width: 480, height: 320)
+        XCTAssertTrue(GlideWindowCapture.panelMatches(frame.offsetBy(dx: 1, dy: -2), frame))
+        XCTAssertFalse(GlideWindowCapture.panelMatches(frame.offsetBy(dx: 3, dy: 0), frame))
+        XCTAssertFalse(GlideWindowCapture.panelMatches(frame.insetBy(dx: 0, dy: 4), frame))
+        XCTAssertFalse(GlideWindowCapture.panelMatches(nil, frame))
     }
 }
