@@ -424,13 +424,17 @@ actor TurnToolPipeline {
 /// Local to a single user turn. Stops and new instructions start a new check.
 struct GlideCompletionCheck {
     private var outstanding: [String: String] = [:]
+    private var barriers: [String: String] = [:]
+    private enum Obligation: Hashable {
+        case effect(String), barrier(String)
+    }
     private var repairs = 0
-    private var previousTargets = Set<String>()
+    private var previousTargets = Set<Obligation>()
 
     // Allow a second correction only after a verified effect resolves a
     // previous blocker. Rewording a failure or reissuing a call is not progress.
     mutating func allowRepair() -> Bool {
-        let targets = Set(outstanding.keys)
+        let targets = Set(outstanding.keys.map(Obligation.effect) + barriers.keys.map(Obligation.barrier))
         guard repairs < 2, repairs == 0 || !previousTargets.subtracting(targets).isEmpty else { return false }
         repairs += 1
         previousTargets = targets
@@ -438,6 +442,13 @@ struct GlideCompletionCheck {
     }
 
     mutating func record(_ result: GlideToolResult) {
+        switch result.recovery {
+        case let .blocked(scope, reason) where !result.interrupted:
+            barriers[scope] = reason
+        case let .resumed(scope) where !result.interrupted && !result.isError:
+            barriers.removeValue(forKey: scope)
+        default: break
+        }
         for effect in result.effects {
             switch effect {
             case let .pending(target, reason):
@@ -450,6 +461,8 @@ struct GlideCompletionCheck {
     }
 
     func concern(reply: String) -> String? {
+        // Surface the immediate obstacle before asking to verify downstream effects.
+        if let reason = barriers.values.sorted().first { return reason }
         if let reason = outstanding.values.sorted().first { return reason }
         return reply.isEmpty ? "Glide received no confirmation. Check the result before retrying." : nil
     }

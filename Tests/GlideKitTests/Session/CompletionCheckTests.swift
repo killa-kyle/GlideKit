@@ -44,6 +44,29 @@ extension CompletionCheckTests {
         XCTAssertNil(GlideTextReadback(editor: "é", inserted: "é").matchesStorage)
     }
 
+    func testBlockedInputSurvivesUnrelatedWorkAndCannotVerifySave() {
+        var check = GlideCompletionCheck()
+        check.record(.init(callID: "1", output: "", isError: true,
+            effect: .pending(target: "w", reason: "check file"),
+            recovery: .blocked(scope: "w", reason: "covered")))
+        XCTAssertTrue(check.allowRepair())
+        for result in [
+            GlideToolResult(callID: "2", output: "observed"),
+            .init(callID: "3", output: "", recovery: .resumed(scope: "other")),
+            .init(callID: "4", output: "", interrupted: true, recovery: .resumed(scope: "w")),
+            .init(callID: "5", output: "", isError: true, recovery: .resumed(scope: "w"))
+        ] {
+            check.record(result)
+            XCTAssertEqual(check.concern(reply: "done"), "covered")
+            XCTAssertFalse(check.allowRepair())
+        }
+        check.record(.init(callID: "6", output: "", recovery: .resumed(scope: "w")))
+        XCTAssertEqual(check.concern(reply: "done"), "check file")
+        XCTAssertTrue(check.allowRepair())
+        check.record(.init(callID: "7", output: "", effect: .verified(target: "w")))
+        XCTAssertNil(check.concern(reply: "done"))
+    }
+
     func testRepairNeedsVerifiedProgress() {
         var check = GlideCompletionCheck()
         for id in ["a", "b"] {

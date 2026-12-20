@@ -70,6 +70,14 @@ public enum GlideEffectReceipt: Sendable, Equatable {
     case verified(target: String)
 }
 
+/// A recoverable barrier to input, independent of document verification.
+/// Scope must identify the resource, not the transient call or frame.
+public enum GlideInputRecovery: Sendable, Equatable {
+    case blocked(scope: String, reason: String)
+    /// Emit only after the executor confirms progress past this barrier.
+    case resumed(scope: String)
+}
+
 public struct GlideToolResult: Sendable, Equatable {
     public let callID: String
     public let output: String
@@ -77,9 +85,12 @@ public struct GlideToolResult: Sendable, Equatable {
     public let isError: Bool
     public let interrupted: Bool
     public let effects: [GlideEffectReceipt]
+    public let recovery: GlideInputRecovery?
 
     public init(callID: String, output: String, images: [GlideImageAttachment] = [],
-                isError: Bool = false, interrupted: Bool = false, effect: GlideEffectReceipt? = nil, effects: [GlideEffectReceipt] = []) {
+                isError: Bool = false, interrupted: Bool = false, effect: GlideEffectReceipt? = nil, effects: [GlideEffectReceipt] = [],
+                recovery: GlideInputRecovery? = nil) {
+        self.recovery = recovery
         self.callID = callID
         self.output = output
         self.images = images
@@ -116,14 +127,14 @@ public enum GlideTranscriptItem: Sendable, Equatable {
                 if remaining <= 0 {
                     result[index] = .toolResult(GlideToolResult(
                         callID: r.callID, output: r.output, images: [],
-                        isError: r.isError, interrupted: r.interrupted, effects: r.effects))
+                        isError: r.isError, interrupted: r.interrupted, effects: r.effects, recovery: r.recovery))
                 } else if r.images.count <= remaining {
                     remaining -= r.images.count
                 } else {
                     result[index] = .toolResult(GlideToolResult(
                         callID: r.callID, output: r.output,
                         images: Array(r.images.suffix(remaining)),
-                        isError: r.isError, interrupted: r.interrupted, effects: r.effects))
+                        isError: r.isError, interrupted: r.interrupted, effects: r.effects, recovery: r.recovery))
                     remaining = 0
                 }
             default:
