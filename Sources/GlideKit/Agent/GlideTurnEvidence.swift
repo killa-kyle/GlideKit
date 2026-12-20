@@ -160,3 +160,20 @@ public struct GlideSourceCoverage: Sendable {
         listed.subtracting(observed).map { URL(fileURLWithPath: $0).lastPathComponent }.sorted()
     }
 }
+
+public extension GlideTurnEvidence {
+    /// Match every item in a proposed file handoff. Never accept a subset,
+    /// a duplicate basename or an original protected by a copy request.
+    func matchesDelivery(items: [URL], folder: URL, destinations: Set<URL>) -> Bool {
+        guard folder.isFileURL, !items.isEmpty, !destinations.isEmpty else { return false }
+        var proposed = Set<URL>()
+        for item in items {
+            guard item.isFileURL, !isProtected(item),
+                  item.deletingLastPathComponent().standardizedFileURL.path != folder.standardizedFileURL.path
+            else { return false }
+            let target = folder.appendingPathComponent(item.lastPathComponent, isDirectory: false).standardizedFileURL
+            guard proposed.insert(target).inserted else { return false }
+        }
+        return proposed == Set(destinations.map { $0.standardizedFileURL })
+    }
+}

@@ -282,3 +282,20 @@ extension CompletionCheckTests {
         XCTAssertEqual(try choice([read], [ask, .user(text: "another turn", images: [])]), "auto")
     }
 }
+
+extension CompletionCheckTests {
+    func testDeliveryRejectsUnexpectedSelectionAndWrongDestination() {
+        let folder = URL(fileURLWithPath: "/delivery", isDirectory: true)
+        let wanted = URL(fileURLWithPath: "/source/package.zip")
+        let extra = URL(fileURLWithPath: "/source/document.md")
+        let outputs: Set<URL> = [folder.appendingPathComponent("package.zip")]
+        var evidence = GlideTurnEvidence()
+        XCTAssertTrue(evidence.matchesDelivery(items: [wanted], folder: folder, destinations: outputs))
+        XCTAssertFalse(evidence.matchesDelivery(items: [wanted, extra], folder: folder, destinations: outputs))
+        XCTAssertFalse(evidence.matchesDelivery(items: [wanted, wanted], folder: folder, destinations: outputs))
+        XCTAssertFalse(evidence.matchesDelivery(items: [extra], folder: folder, destinations: outputs))
+        XCTAssertFalse(evidence.matchesDelivery(items: [wanted], folder: folder.appendingPathComponent("other"), destinations: outputs))
+        evidence.protect(wanted)
+        XCTAssertFalse(evidence.matchesDelivery(items: [wanted], folder: folder, destinations: outputs))
+    }
+}
