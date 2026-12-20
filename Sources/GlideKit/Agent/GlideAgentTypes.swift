@@ -74,6 +74,8 @@ public enum GlideEffectReceipt: Sendable, Equatable {
 /// Scope must identify the resource, not the transient call or frame.
 public enum GlideInputRecovery: Sendable, Equatable {
     case blocked(scope: String, reason: String)
+    /// The target is accessible again, but skipped input is still outstanding.
+    case uncovered(scope: String, reason: String)
     /// Emit only after the executor confirms progress past this barrier.
     case resumed(scope: String)
 }

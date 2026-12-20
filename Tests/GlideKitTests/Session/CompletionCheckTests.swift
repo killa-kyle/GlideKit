@@ -201,3 +201,22 @@ extension CompletionCheckTests {
         XCTAssertEqual(replacement["5"]?.output, "ran")
     }
 }
+
+extension CompletionCheckTests {
+    func testUncoveredTargetAllowsRepairButDoesNotCompleteSkippedInput() {
+        var check = GlideCompletionCheck()
+        check.record(.init(callID: "1", output: "", isError: true, recovery: .blocked(scope: "original", reason: "covered")))
+        XCTAssertTrue(check.allowRepair())
+        check.record(.init(callID: "2", output: "", recovery: .uncovered(scope: "other", reason: "irrelevant")))
+        check.record(.init(callID: "3", output: "", interrupted: true, recovery: .uncovered(scope: "original", reason: "stopped")))
+        XCTAssertEqual(check.concern(reply: "Done"), "covered")
+        XCTAssertFalse(check.allowRepair())
+        check.record(.init(callID: "4", output: "", recovery: .uncovered(scope: "original", reason: "pending")))
+        XCTAssertEqual(check.concern(reply: "Done"), "pending")
+        XCTAssertTrue(check.allowRepair())
+        check.record(.init(callID: "5", output: "", recovery: .resumed(scope: "other")))
+        XCTAssertEqual(check.concern(reply: "Done"), "pending")
+        check.record(.init(callID: "6", output: "", recovery: .resumed(scope: "original")))
+        XCTAssertNil(check.concern(reply: "Done"))
+    }
+}

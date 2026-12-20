@@ -431,8 +431,9 @@ actor TurnToolPipeline {
 struct GlideCompletionCheck {
     private var outstanding: [String: String] = [:]
     private var barriers: [String: String] = [:]
+    private var uncovered = Set<String>()
     private enum Obligation: Hashable {
-        case effect(String), barrier(String)
+        case effect(String), barrier(String), pendingInput(String)
     }
     private var repairs = 0
     private var previousTargets = Set<Obligation>()
@@ -440,7 +441,9 @@ struct GlideCompletionCheck {
     // Allow a second correction only after a verified effect resolves a
     // previous blocker. Rewording a failure or reissuing a call is not progress.
     mutating func allowRepair() -> Bool {
-        let targets = Set(outstanding.keys.map(Obligation.effect) + barriers.keys.map(Obligation.barrier))
+        let targets = Set(outstanding.keys.map(Obligation.effect) + barriers.keys.map {
+            uncovered.contains($0) ? Obligation.pendingInput($0) : .barrier($0)
+        })
         guard repairs < 2, repairs == 0 || !previousTargets.subtracting(targets).isEmpty else { return false }
         repairs += 1
         previousTargets = targets
@@ -450,8 +453,14 @@ struct GlideCompletionCheck {
     mutating func record(_ result: GlideToolResult) {
         switch result.recovery {
         case let .blocked(scope, reason) where !result.interrupted:
+            uncovered.remove(scope)
+            barriers[scope] = reason
+        case let .uncovered(scope, reason) where !result.interrupted && !result.isError:
+            guard barriers[scope] != nil else { break }
+            uncovered.insert(scope)
             barriers[scope] = reason
         case let .resumed(scope) where !result.interrupted && !result.isError:
+            uncovered.remove(scope)
             barriers.removeValue(forKey: scope)
         default: break
         }
