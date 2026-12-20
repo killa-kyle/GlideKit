@@ -295,12 +295,8 @@ public struct GlideEngineSession {
                                                ticket:GlideInterruption.Ticket) throws -> Int {
         try ticket.check()
         guard pending == turn, let action = admitted, action.operation == .act,
-              orderedIDs.count == action.actions.count, delivered.map(\.id) == orderedIDs,
-              Set(orderedIDs).count == orderedIDs.count else {throw Failure.invalid}
-        let count = delivered.prefix {$0.status == .succeeded}.count
-        guard count < delivered.count, delivered[count].status == .interrupted,
-              delivered[count].kind == .drag || delivered[count].kind == .move,
-              delivered.dropFirst(count+1).allSatisfy({$0.status == .skipped && !$0.inputIssued})
+              orderedIDs.count == action.actions.count,
+              let count = GlideCommandBatch.interruptedDragPrefix(delivered,orderedIDs:orderedIDs)
         else {throw Failure.invalid}
         try record("Drag interrupted by a context change. Button released; remaining commands discarded. Inspect the new state, including the actual object position, and choose fresh actions. Do not repeat the old gesture or its completed prefix.",
                    for:turn,issued:true,completed:count)

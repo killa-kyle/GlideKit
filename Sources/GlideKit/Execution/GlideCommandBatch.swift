@@ -50,6 +50,18 @@ import Foundation
         if status != .succeeded {skipRemaining()}
     }
 
+    // Only the typed release error permits recovery. Require the complete
+    // native ledger before keeping the parent channel open for a fresh frame.
+    nonisolated static func interruptedDragPrefix(_ results:[GlideCommandResult],orderedIDs:[UUID]) -> Int? {
+        guard results.map(\.id) == orderedIDs, Set(orderedIDs).count == orderedIDs.count else {return nil}
+        let count = results.prefix {$0.status == .succeeded}.count
+        guard count < results.count, results[count].status == .interrupted,
+              results[count].inputIssued, results[count].kind == .drag || results[count].kind == .move,
+              results.dropFirst(count+1).allSatisfy({$0.status == .skipped && !$0.inputIssued})
+        else {return nil}
+        return count
+    }
+
     /// Track delivery even if a later part of this command throws.
     @MainActor public final class Attempt {
         public let id:UUID
@@ -72,6 +84,10 @@ import Foundation
         }
         // Parent delivery stays truthful even if a later child could not post.
         // Only the complete ordered native ledger can disambiguate that failure.
+        fileprivate var releasedDrag:Bool {
+            issued && !directInput &&
+                GlideCommandBatch.interruptedDragPrefix(nativeResults,orderedIDs:nativeIDs) != nil
+        }
         fileprivate var verifiedPartial:Bool {
             guard issued, !directInput,
                   let prefix = GlideCommandBatch.recoveryPrefix(nativeResults,orderedIDs:nativeIDs)
@@ -110,7 +126,8 @@ import Foundation
             catch {
                 let cancelled = error is CancellationError || Task.isCancelled
                 try record(cancelled || error is DragContextChanged ? .interrupted : .failed)
-                verifiedPartial = !cancelled && attempt.verifiedPartial
+                verifiedPartial = !cancelled && (attempt.verifiedPartial ||
+                    (error is DragContextChanged && attempt.releasedDrag))
                 throw error
             }
             try record(.succeeded)

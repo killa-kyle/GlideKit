@@ -512,6 +512,30 @@ extension EngineStreamTests {
 }
 
 extension EngineStreamTests {
+    @MainActor func testReleasedNativeDragKeepsOnlyFreshProviderFrames() async throws {
+        let link = try GlideProviderSession<Int,Void>(instruction:"select") {_ in}
+        defer {link.stop()}
+        let frame = try link.observe(1,captured:.now)
+        let runtime = GlideExecutionRuntime()
+        let batch = GlideCommandBatch(kinds:[.drag,.click])
+        do {
+            try await link.execute(on:frame) {parent,ticket in
+                try await runtime.execute([batch],ticket:ticket,onEvent:link.nativeReporter(for:parent)) { _ in
+                    try await batch.perform([0,1],ticket:ticket) { index,attempt in
+                        XCTAssertEqual(index,0)
+                        attempt.markIssued()
+                        throw GlideCommandBatch.DragContextChanged()
+                    }
+                }
+            }
+            XCTFail("Interrupted drag must throw")
+        } catch is GlideCommandBatch.DragContextChanged {}
+        XCTAssertThrowsError(try link.begin(on:frame))
+        let fresh = try link.observe(2,captured:.now)
+        let result = try await link.execute(on:fresh) {_,_ in}
+        XCTAssertEqual(result.status,.succeeded)
+    }
+
     @MainActor func testInterruptedDragDiscardsTailAndPlansFromFreshObservation() async throws {
         for stop in [false,true] {
             let interruption = GlideInterruption()
