@@ -57,3 +57,32 @@ extension CompletionCheckTests {
         XCTAssertFalse(check.allowRepair())
     }
 }
+
+private struct FailingInput: GlideToolExecutor {
+    let tools: [GlideToolDefinition] = []
+    let interrupted: Bool
+    func execute(_ call: GlideToolCall, ticket: GlideInterruption.Ticket) async -> GlideToolResult {
+        .init(callID: call.id, output: "ran", isError: call.name == "write",
+              interrupted: interrupted && call.name == "write")
+    }
+}
+
+extension CompletionCheckTests {
+    func testReadbackSurvivesFailedWriteButNotStop() async {
+        for interrupted in [false, true] {
+            let gate = GlideInterruption()
+            let pipeline = TurnToolPipeline(executor: FailingInput(interrupted: interrupted),
+                readOnlyNames: ["read"], ticket: gate.ticket(), onEvent: { _ in })
+            for (id, name) in ["write", "write", "read", "write"].enumerated() {
+                await pipeline.enqueue(.init(id: String(id), name: name, arguments: Data()))
+            }
+            let results = await pipeline.finish()
+            XCTAssertEqual(results.count, 4)
+            XCTAssertEqual(results["0"]?.output, "ran")
+            XCTAssertNotEqual(results["1"]?.output, "ran")
+            XCTAssertEqual(results["2"]?.interrupted, interrupted)
+            XCTAssertEqual(results["2"]?.output == "ran", !interrupted)
+            XCTAssertNotEqual(results["3"]?.output, "ran")
+        }
+    }
+}

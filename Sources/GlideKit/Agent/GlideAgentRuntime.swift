@@ -277,7 +277,7 @@ public actor GlideAgentRuntime {
 /// Executes tool calls for one streaming model response.
 /// Adjacent read-only calls run concurrently for low latency; mutating calls
 /// drain prior reads and execute strictly serially, halting the batch on error.
-private actor TurnToolPipeline {
+actor TurnToolPipeline {
     private let executor: any GlideToolExecutor
     private let readOnlyNames: Set<String>
     private let ticket: GlideInterruption.Ticket
@@ -292,6 +292,7 @@ private actor TurnToolPipeline {
     private var pendingStream: AsyncStream<GlideToolCall>?
     private var worker: Task<Void, Never>?
     private var halted = false
+    private var writesBlocked = false
 
     init(
         executor: any GlideToolExecutor,
@@ -339,20 +340,23 @@ private actor TurnToolPipeline {
 
     private func dispatch(_ call: GlideToolCall) async {
         let interruptedNow = Task.isCancelled || (try? ticket.check()) == nil
-        if halted || interruptedNow {
-            halted = true
+        // An ordinary input failure invalidates dependent mutations, but
+        // independent observations still give the next decision fresh evidence.
+        let readOnly = readOnlyNames.contains(call.name)
+        if halted || interruptedNow || (writesBlocked && !readOnly) {
+            if interruptedNow { halted = true }
             results[call.id] = GlideToolResult(
                 callID: call.id,
-                output: interruptedNow
+                output: halted
                     ? "Interrupted before execution."
                     : "Skipped because an earlier action in this batch failed.",
                 isError: true,
-                interrupted: interruptedNow
+                interrupted: halted
             )
             return
         }
 
-        if readOnlyNames.contains(call.name) {
+        if readOnly {
             let exec = executor
             let tkt = ticket
             let emit = onEvent
@@ -392,9 +396,8 @@ private actor TurnToolPipeline {
     private func recordResult(_ call: GlideToolCall, _ result: GlideToolResult, haltOnError: Bool) {
         results[call.id] = result
         executedPairs.append((call, result))
-        if haltOnError && (result.isError || result.interrupted) {
-            halted = true
-        }
+        if result.interrupted { halted = true }
+        if haltOnError && result.isError { writesBlocked = true }
     }
 
     func finish() async -> [String: GlideToolResult] {
