@@ -204,6 +204,23 @@ public struct GlideWindowCapture: Sendable {
         return matches.count == 1 && matches.first?[kCGWindowNumber as String] as? CGWindowID == window.windowID
     }
 
+    // ScreenCaptureKit can vary edge alpha on identical premultiplied
+    // RGB samples. JPEG has no alpha. Composite over black by using the
+    // already premultiplied channels directly, without unpremultiplication.
+    // Retain the original capture for all raw pixel and caret fingerprints.
+    static func opaqueJPEGSource(_ image:CGImage) -> CGImage {
+        guard image.bitsPerPixel == 32, image.bitsPerComponent == 8,
+              image.alphaInfo == .premultipliedFirst,
+              let space = image.colorSpace, space.model == .rgb,
+              let provider = image.dataProvider else {return image}
+        let flags = image.bitmapInfo.rawValue & ~CGBitmapInfo.alphaInfoMask.rawValue
+        let info = CGBitmapInfo(rawValue:flags | CGImageAlphaInfo.noneSkipFirst.rawValue)
+        return CGImage(width:image.width,height:image.height,bitsPerComponent:8,bitsPerPixel:32,
+                       bytesPerRow:image.bytesPerRow,space:space,bitmapInfo:info,provider:provider,
+                       decode:image.decode,shouldInterpolate:image.shouldInterpolate,
+                       intent:image.renderingIntent) ?? image
+    }
+
     public enum Detail: Sendable {
         case preview, readable
 
@@ -240,7 +257,7 @@ public struct GlideWindowCapture: Sendable {
         let captured = ContinuousClock.now
         try Task.checkCancellation()
         guard isCurrent(window,target:target) else { throw Failure.changedWindow }
-        let bitmap = NSBitmapImageRep(cgImage:image)
+        let bitmap = NSBitmapImageRep(cgImage: Self.opaqueJPEGSource(image))
         var encoded = bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.8])
         if detail == .readable, let size = encoded?.count, size > 2_000_000 {
             encoded = bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.55])

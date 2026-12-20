@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import GlideKit
 
@@ -15,5 +16,22 @@ final class CaptureDetailTests: XCTestCase {
         XCTAssertEqual(Detail.readable.scale(for:compact,native:2),Detail.preview.scale(for:compact,native:2))
         XCTAssertEqual(Detail.readable.scale(for:compact,native:1),1)
         XCTAssertEqual(Detail.readable.scale(for:CGRect(x:0,y:0,width:900,height:3840),native:2),0.5)
+    }
+
+    func testJPEGHasStableAlphaAndRetainsContentChanges() throws {
+        func encode(_ alpha:UInt8,_ red:UInt8) throws -> Data {
+            let pixel:[UInt8] = [16,32,red,alpha]
+            let data = Data(Array(repeating:pixel,count:32*32).joined())
+            let provider = try XCTUnwrap(CGDataProvider(data:data as CFData))
+            let info = CGBitmapInfo.byteOrder32Little.union(.init(rawValue:CGImageAlphaInfo.premultipliedFirst.rawValue))
+            let image = try XCTUnwrap(CGImage(width:32,height:32,bitsPerComponent:8,bitsPerPixel:32,
+                bytesPerRow:128,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:info,provider:provider,
+                decode:nil,shouldInterpolate:false,intent:.defaultIntent))
+            let output = GlideWindowCapture.opaqueJPEGSource(image)
+            XCTAssertEqual(output.alphaInfo,.noneSkipFirst)
+            return try XCTUnwrap(NSBitmapImageRep(cgImage:output).representation(using:.jpeg,properties:[.compressionFactor:0.8]))
+        }
+        XCTAssertEqual(try encode(253,150),try encode(255,150))
+        XCTAssertNotEqual(try encode(253,150),try encode(253,80))
     }
 }
