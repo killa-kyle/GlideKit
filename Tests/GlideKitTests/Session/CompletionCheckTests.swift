@@ -122,3 +122,16 @@ extension CompletionCheckTests {
         XCTAssertEqual(coverage.listedOnly, ["Release Notes.md"])
     }
 }
+
+extension CompletionCheckTests {
+    func testStaleSourceWindowSurvivesUnrelatedObservations() {
+        var evidence = GlideSourceCoverage(goal: "Compare Alpha.md and Beta.md")
+        XCTAssertTrue(evidence.reconcile(window: 7, requested: "Alpha.md", live: "Alpha.md — Editor"))
+        XCTAssertFalse(evidence.reconcile(window: 7, requested: "Beta.md", live: "Alpha.md — Editor"))
+        evidence.observedTitle("Summary.txt")
+        XCTAssertEqual(evidence.unresolvedTitles, ["Beta.md"])
+        XCTAssertTrue(evidence.reconcile(window: 7, requested: "Beta.md", live: "Beta.md — Editor"))
+        evidence.observedTitle("Beta.md — Editor")
+        XCTAssertTrue(evidence.unresolvedTitles.isEmpty)
+    }
+}

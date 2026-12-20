@@ -60,6 +60,30 @@ public struct GlideSourceCoverage: Sendable {
     private var goal: String
     private var listed = Set<String>()
     private var observed = Set<String>()
+    private var previousTitle: [UInt32: String] = [:]
+    private var conflicts = Set<String>()
+
+    /// Only challenge a contradictory read of an unchanged window. A title
+    /// change, browser suffix or normal same-window document switch is valid.
+    public mutating func reconcile(window: UInt32, requested: String?, live: String) -> Bool {
+        let name = requested?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard window != 0, !live.isEmpty, !name.isEmpty else { return true }
+        if live.localizedCaseInsensitiveContains(name) {
+            previousTitle[window] = name
+            return true
+        }
+        guard let previous = previousTitle[window], previous != name,
+              live.localizedCaseInsensitiveContains(previous),
+              goal.contains(previous), goal.contains(name) else { return true }
+        conflicts.insert(name)
+        return false
+    }
+
+    public mutating func observedTitle(_ title: String) {
+        conflicts = conflicts.filter { !title.localizedCaseInsensitiveContains($0) }
+    }
+
+    public var unresolvedTitles: [String] { conflicts.sorted() }
 
     public init(goal: String) { self.goal = goal }
 
