@@ -6,6 +6,7 @@ public protocol GlideTurnVerifier: GlideToolExecutor {
     func beginTurn(goal: String, steering: Bool) async
     func completionConcern() async -> String?
     func assessment() async -> GlideTurnAssessment
+    func requiredUserDecision() async -> String?
 }
 
 /// Stable IDs describe outstanding outcomes, independent of the tool used.
@@ -17,6 +18,7 @@ public enum GlideTurnAssessment: Sendable, Equatable {
 }
 
 public extension GlideTurnVerifier {
+    func requiredUserDecision() async -> String? { nil }
     func assessment() async -> GlideTurnAssessment {
         guard let reason = await completionConcern() else { return .complete }
         return .incomplete(reason: reason, pending: ["host"])

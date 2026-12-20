@@ -214,6 +214,12 @@ public actor GlideAgentRuntime {
                     return
                 }
 
+                if !turn.toolCalls.isEmpty, let question = await verifier?.requiredUserDecision() {
+                    guard !Task.isCancelled, (try? ticket.check()) != nil else { return }
+                    onEvent(.needsUser(question))
+                    return
+                }
+
                 // No tool calls means the model produced its final answer or question.
                 if turn.toolCalls.isEmpty {
                     let reply = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
