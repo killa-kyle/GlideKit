@@ -108,6 +108,7 @@ public actor GlideAgentRuntime {
         needsReconnect = false
         transcript.removeAll()
         providerSyncedCount = 0
+        await (executor as? any GlideTurnVerifier)?.resetSession()
         await provider.resetConnection()
     }
 

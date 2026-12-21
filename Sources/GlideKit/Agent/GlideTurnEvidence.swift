@@ -4,6 +4,7 @@ import Foundation
 /// the engine returns text without issuing another tool call.
 public protocol GlideTurnVerifier: GlideToolExecutor {
     func beginTurn(goal: String, steering: Bool) async
+    func resetSession() async
     func completionConcern() async -> String?
     func assessment() async -> GlideTurnAssessment
     func requiredUserDecision() async -> String?
@@ -18,6 +19,7 @@ public enum GlideTurnAssessment: Sendable, Equatable {
 }
 
 public extension GlideTurnVerifier {
+    func resetSession() async {}
     func requiredUserDecision() async -> String? { nil }
     func assessment() async -> GlideTurnAssessment {
         guard let reason = await completionConcern() else { return .complete }
@@ -28,9 +30,18 @@ public extension GlideTurnVerifier {
 /// Keep observed sources separate from the list of windows merely discovered.
 /// IDs stay local to a turn and should identify the actual content surface.
 public struct GlideTurnEvidence: Sendable {
+    public struct FileStamp: Equatable, Sendable {
+        public let size: UInt32
+        public let crc32: UInt32
+        public init(size: UInt32, crc32: UInt32) {
+            self.size = size
+            self.crc32 = crc32
+        }
+    }
     private var observed = Set<UInt32>()
     private var required = Set<UInt32>()
     private var originals = Set<URL>()
+    private var originalStamps: [URL: FileStamp] = [:]
     public init() {}
 
     public mutating func require(_ ids: [UInt32]) { required.formUnion(ids) }
@@ -39,15 +50,117 @@ public struct GlideTurnEvidence: Sendable {
     }
     public var missing: [UInt32] { required.subtracting(observed).sorted() }
     public mutating func protect(_ document: URL) {
-        originals.insert(document.standardizedFileURL)
+        let canonical = document.standardizedFileURL
+        originals.insert(canonical)
+        if originalStamps[canonical] == nil,
+           let sum = GlideFileDelivery.fileChecksum(canonical) {
+            originalStamps[canonical] = FileStamp(size: sum.size, crc32: sum.crc32)
+        }
     }
     public func isProtected(_ document: URL) -> Bool {
         originals.contains(document.standardizedFileURL)
     }
+    /// Independently re-verify every protected original that had a disk checksum
+    /// when protected. Returns URLs of any original that disappeared or changed.
+    public func modifiedProtectedOriginals() -> [URL] {
+        var changed = [URL]()
+        for (url, expected) in originalStamps {
+            guard let live = GlideFileDelivery.fileChecksum(url),
+                  live.size == expected.size && live.crc32 == expected.crc32 else {
+                changed.append(url)
+                continue
+            }
+        }
+        return changed.sorted { $0.path < $1.path }
+    }
     public mutating func restart(steering: Bool) {
         required.removeAll()
         observed.removeAll()
-        if !steering { originals.removeAll() }
+        if !steering {
+            originals.removeAll()
+            originalStamps.removeAll()
+        }
+    }
+}
+
+/// Conversation-scoped document identity ledger carried across follow-up turns.
+/// Tracks files by canonical URL and OS file identity (device + inode) so
+/// follow-ups always target the original document rather than an unintended
+/// same-named sibling copy.
+public struct GlideDocumentLedger: Sendable {
+    public struct Entry: Equatable, Sendable {
+        public enum Role: Sendable, Equatable {
+            case inPlaceOriginal
+            case createdCopy
+            case deliveredOutput
+        }
+        public let url: URL
+        public let identity: GlideFileDelivery.FileIdentity?
+        public let role: Role
+    }
+
+    private var originalsByName: [String: Entry] = [:]
+    private var entriesByURL: [URL: Entry] = [:]
+    public init() {}
+
+    public mutating func reset() {
+        originalsByName.removeAll()
+        entriesByURL.removeAll()
+    }
+
+    /// Record an existing file-backed document edited or saved in place.
+    /// Never overwrites an already-recorded original for the same basename with
+    /// a different path (such as an accidental Save As sibling).
+    public mutating func recordOriginal(_ url: URL) {
+        let canonical = url.standardizedFileURL
+        let name = canonical.lastPathComponent
+        guard !name.isEmpty else { return }
+        let id = try? GlideFileDelivery(createdFile: canonical).fileIdentity
+        if let existing = originalsByName[name], existing.url != canonical {
+            if let id, let existingID = existing.identity, id == existingID {
+                // Same inode moved or aliased; update URL.
+                let updated = Entry(url: canonical, identity: id, role: .inPlaceOriginal)
+                originalsByName[name] = updated
+                entriesByURL[canonical] = updated
+            }
+            return
+        }
+        let entry = Entry(url: canonical, identity: id, role: .inPlaceOriginal)
+        originalsByName[name] = entry
+        entriesByURL[canonical] = entry
+    }
+
+    public mutating func recordCopy(_ url: URL) {
+        let canonical = url.standardizedFileURL
+        let id = try? GlideFileDelivery(createdFile: canonical).fileIdentity
+        entriesByURL[canonical] = Entry(url: canonical, identity: id, role: .createdCopy)
+    }
+
+    public mutating func recordDelivered(from source: URL, to destination: URL, identity: GlideFileDelivery.FileIdentity) {
+        let oldCanonical = source.standardizedFileURL
+        let newCanonical = destination.standardizedFileURL
+        if oldCanonical != newCanonical {
+            entriesByURL.removeValue(forKey: oldCanonical)
+        }
+        entriesByURL[newCanonical] = Entry(url: newCanonical, identity: identity, role: .deliveredOutput)
+    }
+
+    /// Returns the original document's URL if `candidate` shares a basename with
+    /// an earlier in-place original but points to a different file on disk.
+    public func originalConflict(for candidate: URL) -> URL? {
+        let canonical = candidate.standardizedFileURL
+        guard let original = originalsByName[canonical.lastPathComponent],
+              original.url != canonical else { return nil }
+        if let originalID = original.identity,
+           let candidateID = try? GlideFileDelivery(createdFile: canonical).fileIdentity,
+           originalID == candidateID {
+            return nil
+        }
+        return original.url
+    }
+
+    public func original(named basename: String) -> Entry? {
+        originalsByName[basename]
     }
 }
 

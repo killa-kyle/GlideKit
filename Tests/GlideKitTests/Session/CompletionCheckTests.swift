@@ -319,4 +319,36 @@ extension CompletionCheckTests {
         check.record(.init(callID: "7", output: "resumed", recovery: .resumed(scope: "editor:20")))
         XCTAssertNil(check.concern(reply: "done"))
     }
+
+    func testProtectedOriginalDetectsDiskMutationAndDocumentLedgerCatchesSiblingDrift() throws {
+        let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        let delivery = base.appendingPathComponent("delivery")
+        try FileManager.default.createDirectory(at: delivery, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let origImage = base.appendingPathComponent("Source.png")
+        try Data("original-pixels".utf8).write(to: origImage)
+        var evidence = GlideTurnEvidence()
+        evidence.protect(origImage)
+        XCTAssertTrue(evidence.modifiedProtectedOriginals().isEmpty)
+        try Data("corrupted-pixels".utf8).write(to: origImage)
+        XCTAssertEqual(evidence.modifiedProtectedOriginals(), [origImage.standardizedFileURL])
+
+        // Document ledger carries original file identity across follow-ups and
+        // detects an unintended same-named sibling in another folder.
+        let origDoc = base.appendingPathComponent("Summary.txt")
+        let siblingDoc = delivery.appendingPathComponent("Summary.txt")
+        try Data("line1\nline2\nline3\nline4\nline5\n".utf8).write(to: origDoc)
+        try Data("line1\nline2\n".utf8).write(to: siblingDoc)
+
+        var ledger = GlideDocumentLedger()
+        ledger.recordOriginal(origDoc)
+        XCTAssertNil(ledger.originalConflict(for: origDoc))
+        XCTAssertEqual(ledger.originalConflict(for: siblingDoc), origDoc.standardizedFileURL)
+        // Attempting to record the sibling as original must not overwrite the real original.
+        ledger.recordOriginal(siblingDoc)
+        XCTAssertEqual(ledger.original(named: "Summary.txt")?.url, origDoc.standardizedFileURL)
+        ledger.reset()
+        XCTAssertNil(ledger.originalConflict(for: siblingDoc))
+    }
 }
