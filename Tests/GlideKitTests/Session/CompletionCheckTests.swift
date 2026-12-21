@@ -327,28 +327,80 @@ extension CompletionCheckTests {
         defer { try? FileManager.default.removeItem(at: base) }
 
         let origImage = base.appendingPathComponent("Source.png")
+        let copyImage = base.appendingPathComponent("Copy.png")
         try Data("original-pixels".utf8).write(to: origImage)
+        try Data("original-pixels".utf8).write(to: copyImage)
         var evidence = GlideTurnEvidence()
+        // Stamp at first observation BEFORE any mutation occurs.
+        evidence.stampIfUnseen(origImage)
+        // Mutating original BEFORE protect() must still be caught when protect() runs!
+        try Data("mutated-before-duplicate".utf8).write(to: origImage)
         evidence.protect(origImage)
-        XCTAssertTrue(evidence.modifiedProtectedOriginals().isEmpty)
-        try Data("corrupted-pixels".utf8).write(to: origImage)
         XCTAssertEqual(evidence.modifiedProtectedOriginals(), [origImage.standardizedFileURL])
 
-        // Document ledger carries original file identity across follow-ups and
-        // detects an unintended same-named sibling in another folder.
+        // Restore original bytes and verify unchanged vs modified copy detection.
+        try Data("original-pixels".utf8).write(to: origImage)
+        XCTAssertTrue(evidence.modifiedProtectedOriginals().isEmpty)
+        XCTAssertTrue(evidence.isUnchangedCopy(copyImage, of: origImage))
+        try Data("rotated-pixels!".utf8).write(to: copyImage)
+        XCTAssertFalse(evidence.isUnchangedCopy(copyImage, of: origImage))
+
+        // Document ledger binds originals only from verified in-place saves or
+        // explicit paths—never from merely observing a same-named decoy window.
         let origDoc = base.appendingPathComponent("Summary.txt")
-        let siblingDoc = delivery.appendingPathComponent("Summary.txt")
+        let decoyDoc = delivery.appendingPathComponent("Summary.txt")
         try Data("line1\nline2\nline3\nline4\nline5\n".utf8).write(to: origDoc)
-        try Data("line1\nline2\n".utf8).write(to: siblingDoc)
+        try Data("line1\nline2\n".utf8).write(to: decoyDoc)
 
         var ledger = GlideDocumentLedger()
-        ledger.recordOriginal(origDoc)
+        // Observing decoy does not bind it, so real file has no conflict.
         XCTAssertNil(ledger.originalConflict(for: origDoc))
-        XCTAssertEqual(ledger.originalConflict(for: siblingDoc), origDoc.standardizedFileURL)
-        // Attempting to record the sibling as original must not overwrite the real original.
-        ledger.recordOriginal(siblingDoc)
+        // Binding after verified in-place save locks identity to origDoc.
+        ledger.bindOriginal(origDoc)
+        XCTAssertNil(ledger.originalConflict(for: origDoc))
+        XCTAssertEqual(ledger.originalConflict(for: decoyDoc), origDoc.standardizedFileURL)
+        ledger.bindOriginal(decoyDoc)
         XCTAssertEqual(ledger.original(named: "Summary.txt")?.url, origDoc.standardizedFileURL)
         ledger.reset()
-        XCTAssertNil(ledger.originalConflict(for: siblingDoc))
+        XCTAssertNil(ledger.originalConflict(for: decoyDoc))
+    }
+
+    func testOutcomeAssessmentFailsClosedOnMissingOutputsAndUnsavedSavesWhileAllowingDrafts() throws {
+        let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        let dst = base.appendingPathComponent("delivery")
+        try FileManager.default.createDirectory(at: dst, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let missingZip = dst.appendingPathComponent("Handoff.zip")
+        let doc = base.appendingPathComponent("Notes.txt")
+        try Data("hello".utf8).write(to: doc)
+
+        // Missing explicitly requested ZIP with zero deliver_file calls must be incomplete.
+        let zipGoal = "Make a ZIP and put it in \(dst.path) as Handoff.zip."
+        let seeded = GlideFileDelivery.explicitMissingDestinations(in: zipGoal)
+        XCTAssertEqual(seeded, [missingZip.standardizedFileURL])
+        if case .incomplete = GlideOutcomeAssessment.evaluate(.init(goal: zipGoal, destinations: seeded)) {
+            // expected
+        } else {
+            XCTFail("Expected incomplete for missing requested ZIP")
+        }
+
+        // Negated destination must not be seeded.
+        let negatedGoal = "Read notes. Do not save Handoff.zip in \(dst.path)."
+        XCTAssertTrue(GlideFileDelivery.explicitMissingDestinations(in: negatedGoal).isEmpty)
+
+        // Type-without-save when goal asks to save must be incomplete.
+        let saveGoal = "Write a summary into Notes.txt and save it."
+        if case .incomplete = GlideOutcomeAssessment.evaluate(.init(goal: saveGoal, unsavedEdits: [doc])) {
+            // expected
+        } else {
+            XCTFail("Expected incomplete for unsaved edit when save requested")
+        }
+
+        // Draft / intentional unsaved task remains supported.
+        let draftGoal = "Draft a note in Notes.txt. Don't save it yet."
+        XCTAssertEqual(GlideOutcomeAssessment.evaluate(.init(goal: draftGoal, unsavedEdits: [doc])), .complete)
+        let scratchGoal = "Type a quick outline into Notes.txt."
+        XCTAssertEqual(GlideOutcomeAssessment.evaluate(.init(goal: scratchGoal, unsavedEdits: [doc])), .complete)
     }
 }

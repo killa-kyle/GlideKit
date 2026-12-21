@@ -41,6 +41,7 @@ public struct GlideTurnEvidence: Sendable {
     private var observed = Set<UInt32>()
     private var required = Set<UInt32>()
     private var originals = Set<URL>()
+    private var initialStamps: [URL: FileStamp] = [:]
     private var originalStamps: [URL: FileStamp] = [:]
     public init() {}
 
@@ -49,12 +50,28 @@ public struct GlideTurnEvidence: Sendable {
         if id != 0 { observed.insert(id) }
     }
     public var missing: [UInt32] { required.subtracting(observed).sorted() }
+
+    /// Retain a file's initial on-disk checksum on first observation before any
+    /// mutation occurs so a later `protect(_:)` compares against the true
+    /// pre-mutation state rather than baking in an earlier accidental edit.
+    public mutating func stampIfUnseen(_ document: URL) {
+        let canonical = document.standardizedFileURL
+        guard initialStamps[canonical] == nil,
+              let sum = GlideFileDelivery.fileChecksum(canonical) else { return }
+        initialStamps[canonical] = FileStamp(size: sum.size, crc32: sum.crc32)
+    }
+
     public mutating func protect(_ document: URL) {
         let canonical = document.standardizedFileURL
         originals.insert(canonical)
-        if originalStamps[canonical] == nil,
-           let sum = GlideFileDelivery.fileChecksum(canonical) {
-            originalStamps[canonical] = FileStamp(size: sum.size, crc32: sum.crc32)
+        if originalStamps[canonical] == nil {
+            if let initial = initialStamps[canonical] {
+                originalStamps[canonical] = initial
+            } else if let sum = GlideFileDelivery.fileChecksum(canonical) {
+                let stamp = FileStamp(size: sum.size, crc32: sum.crc32)
+                initialStamps[canonical] = stamp
+                originalStamps[canonical] = stamp
+            }
         }
     }
     public func isProtected(_ document: URL) -> Bool {
@@ -73,80 +90,160 @@ public struct GlideTurnEvidence: Sendable {
         }
         return changed.sorted { $0.path < $1.path }
     }
+
+    /// Returns true when `copy` on disk has the exact same byte size and CRC32
+    /// checksum as the protected `original` it was branched from.
+    public func isUnchangedCopy(_ copy: URL, of original: URL) -> Bool {
+        let canonical = original.standardizedFileURL
+        guard let origStamp = originalStamps[canonical] ?? initialStamps[canonical] ?? GlideFileDelivery.fileChecksum(canonical).map({ FileStamp(size: $0.size, crc32: $0.crc32) }),
+              let copySum = GlideFileDelivery.fileChecksum(copy.standardizedFileURL) else {
+            return false
+        }
+        return copySum.size == origStamp.size && copySum.crc32 == origStamp.crc32
+    }
     public mutating func restart(steering: Bool) {
         required.removeAll()
         observed.removeAll()
         if !steering {
             originals.removeAll()
+            initialStamps.removeAll()
             originalStamps.removeAll()
         }
     }
 }
 
+/// Pure, host-independent completion gate evaluation so every positive and
+/// negative outcome rule can be tested directly in GlideKitTests.
+public struct GlideOutcomeAssessment: Sendable {
+    public struct Input: Sendable {
+        public let goal: String
+        public let destinations: Set<URL>
+        public let unsavedEdits: Set<URL>
+        public let tamperedOriginals: [URL]
+        public let unchangedCopies: [(copy: URL, original: URL)]
+        public let extraSiblings: [(copy: URL, original: URL)]
+        public let extraArchives: [URL]
+        public init(
+            goal: String,
+            destinations: Set<URL> = [],
+            unsavedEdits: Set<URL> = [],
+            tamperedOriginals: [URL] = [],
+            unchangedCopies: [(copy: URL, original: URL)] = [],
+            extraSiblings: [(copy: URL, original: URL)] = [],
+            extraArchives: [URL] = []
+        ) {
+            self.goal = goal
+            self.destinations = destinations
+            self.unsavedEdits = unsavedEdits
+            self.tamperedOriginals = tamperedOriginals
+            self.unchangedCopies = unchangedCopies
+            self.extraSiblings = extraSiblings
+            self.extraArchives = extraArchives
+        }
+    }
+
+    /// True when the user's goal explicitly requests saving (and does not negate
+    /// saving, e.g. "don't save" / "draft only"). Supports drafts and unsaved tasks.
+    public static func goalRequestsSave(_ goal: String) -> Bool {
+        guard let saveRegex = try? NSRegularExpression(pattern: #"(?i)\bsave\b"#) else { return false }
+        let negation = try? NSRegularExpression(pattern: #"(?i)\b(?:don['’]?t|do\s+not|never|without|not|unsaved|leave\s+unsaved)\b[^.!?\n]{0,24}$"#)
+        let range = NSRange(goal.startIndex..., in: goal)
+        for match in saveRegex.matches(in: goal, range: range) {
+            guard let r = Range(match.range, in: goal) else { continue }
+            let start = goal.index(r.lowerBound, offsetBy: -32, limitedBy: goal.startIndex) ?? goal.startIndex
+            let before = String(goal[start..<r.lowerBound])
+            if let negation, negation.firstMatch(in: before, range: NSRange(before.startIndex..., in: before)) != nil {
+                continue
+            }
+            return true
+        }
+        return false
+    }
+
+    public static func evaluate(_ input: Input) -> GlideTurnAssessment {
+        let missing = input.destinations.filter { url in
+            guard url.resolvingSymlinksInPath().path == url.path,
+                  let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            else { return true }
+            return values.isRegularFile != true || values.isSymbolicLink == true
+        }
+        var pending = Set(missing.map { "output:" + $0.path })
+        if let url = missing.sorted(by: { $0.path < $1.path }).first {
+            return .incomplete(
+                reason: "No verified file at the requested destination \(url.path). Use deliver_file for the saved duplicate or named archive inputs. Do not duplicate or overwrite.",
+                pending: pending
+            )
+        }
+        if goalRequestsSave(input.goal), let unsaved = input.unsavedEdits.sorted(by: { $0.path < $1.path }).first {
+            pending.insert("unsaved-edit:" + unsaved.path)
+            return .incomplete(
+                reason: "Text was edited in \(unsaved.lastPathComponent) but not saved to disk. Save the document and verify its saved contents before finishing.",
+                pending: pending
+            )
+        }
+        if let tampered = input.tamperedOriginals.first {
+            return .incomplete(
+                reason: "Protected original \(tampered.lastPathComponent) changed on disk. Verify the original file and stop if it was modified.",
+                pending: ["protected:" + tampered.path]
+            )
+        }
+        if let sibling = input.extraSiblings.first {
+            return .incomplete(
+                reason: "An unintended duplicate of \(sibling.copy.lastPathComponent) was created at \(sibling.copy.path). Edit and save the original document (\(sibling.original.path)) in place instead.",
+                pending: ["sibling:" + sibling.copy.path]
+            )
+        }
+        if let extraArchive = input.extraArchives.first {
+            return .incomplete(
+                reason: "A newly created archive (\(extraArchive.lastPathComponent)) still remains in \(extraArchive.deletingLastPathComponent().lastPathComponent). Call deliver_file or inspect both folders before finishing.",
+                pending: ["extra-archive:" + extraArchive.path]
+            )
+        }
+        if let unchanged = input.unchangedCopies.first {
+            return .incomplete(
+                reason: "No change verified on \(unchanged.copy.lastPathComponent): the file on disk is still byte-for-byte identical to the original \(unchanged.original.lastPathComponent). Apply the requested edit via the menu bar, confirm the updated screenshot, and save before finishing.",
+                pending: ["unchanged:" + unchanged.copy.path]
+            )
+        }
+        return .complete
+    }
+}
+
 /// Conversation-scoped document identity ledger carried across follow-up turns.
-/// Tracks files by canonical URL and OS file identity (device + inode) so
-/// follow-ups always target the original document rather than an unintended
-/// same-named sibling copy.
+/// Tracks originals ONLY from verified in-place saves or explicit user-named
+/// paths (never from merely observing a same-named decoy window).
 public struct GlideDocumentLedger: Sendable {
     public struct Entry: Equatable, Sendable {
-        public enum Role: Sendable, Equatable {
-            case inPlaceOriginal
-            case createdCopy
-            case deliveredOutput
-        }
         public let url: URL
         public let identity: GlideFileDelivery.FileIdentity?
-        public let role: Role
     }
 
     private var originalsByName: [String: Entry] = [:]
-    private var entriesByURL: [URL: Entry] = [:]
     public init() {}
 
     public mutating func reset() {
         originalsByName.removeAll()
-        entriesByURL.removeAll()
     }
 
-    /// Record an existing file-backed document edited or saved in place.
-    /// Never overwrites an already-recorded original for the same basename with
-    /// a different path (such as an accidental Save As sibling).
-    public mutating func recordOriginal(_ url: URL) {
+    /// Bind an original document ONLY after a verified in-place save or an
+    /// explicit path in the user's goal. Never overwrite an established original
+    /// with a same-named sibling at a different path.
+    public mutating func bindOriginal(_ url: URL) {
         let canonical = url.standardizedFileURL
         let name = canonical.lastPathComponent
         guard !name.isEmpty else { return }
         let id = try? GlideFileDelivery(createdFile: canonical).fileIdentity
         if let existing = originalsByName[name], existing.url != canonical {
             if let id, let existingID = existing.identity, id == existingID {
-                // Same inode moved or aliased; update URL.
-                let updated = Entry(url: canonical, identity: id, role: .inPlaceOriginal)
-                originalsByName[name] = updated
-                entriesByURL[canonical] = updated
+                originalsByName[name] = Entry(url: canonical, identity: id)
             }
             return
         }
-        let entry = Entry(url: canonical, identity: id, role: .inPlaceOriginal)
-        originalsByName[name] = entry
-        entriesByURL[canonical] = entry
-    }
-
-    public mutating func recordCopy(_ url: URL) {
-        let canonical = url.standardizedFileURL
-        let id = try? GlideFileDelivery(createdFile: canonical).fileIdentity
-        entriesByURL[canonical] = Entry(url: canonical, identity: id, role: .createdCopy)
-    }
-
-    public mutating func recordDelivered(from source: URL, to destination: URL, identity: GlideFileDelivery.FileIdentity) {
-        let oldCanonical = source.standardizedFileURL
-        let newCanonical = destination.standardizedFileURL
-        if oldCanonical != newCanonical {
-            entriesByURL.removeValue(forKey: oldCanonical)
-        }
-        entriesByURL[newCanonical] = Entry(url: newCanonical, identity: identity, role: .deliveredOutput)
+        originalsByName[name] = Entry(url: canonical, identity: id)
     }
 
     /// Returns the original document's URL if `candidate` shares a basename with
-    /// an earlier in-place original but points to a different file on disk.
+    /// an earlier bound in-place original but points to a different file on disk.
     public func originalConflict(for candidate: URL) -> URL? {
         let canonical = candidate.standardizedFileURL
         guard let original = originalsByName[canonical.lastPathComponent],

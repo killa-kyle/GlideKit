@@ -337,12 +337,14 @@ public extension GlideFileDelivery {
     }
 
     /// Extract confirmed user-supplied output paths (existing real directory +
-    /// explicitly paired filename) that do not yet exist on disk.
+    /// explicitly paired filename) that do not yet exist on disk. Ignores
+    /// explicitly negated destinations (e.g. "do not save X in /dir").
     static func explicitMissingDestinations(in goal: String) -> Set<URL> {
         let dirs = explicitDirectories(in: goal)
         guard !dirs.isEmpty else { return [] }
-        let namePattern = #"[A-Za-z0-9][A-Za-z0-9._ -]{0,120}\.[A-Za-z0-9]{1,10}"#
+        let namePattern = #"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.[A-Za-z0-9]{1,10}"#
         let space = #"[\s"'“”‘’\x60]+"#
+        let negation = try? NSRegularExpression(pattern: #"(?i)\b(?:don['’]?t|do\s+not|never|without)\b[^.!?\n]{0,40}$"#)
         var found = Set<URL>()
         for dir in dirs {
             let escapedDir = NSRegularExpression.escapedPattern(for: dir.path)
@@ -355,7 +357,14 @@ public extension GlideFileDelivery {
                 guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
                 let range = NSRange(goal.startIndex..., in: goal)
                 for match in regex.matches(in: goal, range: range) where match.numberOfRanges >= 2 {
-                    guard let r = Range(match.range(at: 1), in: goal) else { continue }
+                    guard let fullRange = Range(match.range, in: goal),
+                          let r = Range(match.range(at: 1), in: goal) else { continue }
+                    let prefixStart = goal.index(fullRange.lowerBound, offsetBy: -48, limitedBy: goal.startIndex) ?? goal.startIndex
+                    let preceding = String(goal[prefixStart..<fullRange.lowerBound])
+                    if let negation,
+                       negation.firstMatch(in: preceding, range: NSRange(preceding.startIndex..., in: preceding)) != nil {
+                        continue
+                    }
                     let name = String(goal[r]).trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/") else { continue }
                     let output = dir.appendingPathComponent(name, isDirectory: false).standardizedFileURL
@@ -364,6 +373,33 @@ public extension GlideFileDelivery {
                     found.insert(output)
                 }
             }
+        }
+        return found
+    }
+
+    /// Extract existing regular files explicitly written as full absolute paths
+    /// in the user's goal (for binding original identity without basename guessing).
+    static func explicitExistingFiles(in goal: String) -> [URL] {
+        guard let regex = try? NSRegularExpression(pattern: #"(?<![\w./-])(?:/[^\s"'“”‘’\x60,;!?()<>]+)+"#) else {
+            return []
+        }
+        let range = NSRange(goal.startIndex..., in: goal)
+        var found = [URL]()
+        var seen = Set<String>()
+        for match in regex.matches(in: goal, range: range) {
+            guard let swiftRange = Range(match.range, in: goal) else { continue }
+            var candidate = String(goal[swiftRange])
+            while candidate.count > 1 && [".", ":", ")", "]"].contains(where: { candidate.hasSuffix($0) }) {
+                candidate.removeLast()
+            }
+            guard candidate.hasPrefix("/"), candidate != "/" else { continue }
+            let url = URL(fileURLWithPath: candidate, isDirectory: false).standardizedFileURL
+            guard url.path == candidate,
+                  !url.pathComponents.contains(where: { $0.hasPrefix(".") }),
+                  url.resolvingSymlinksInPath().path == candidate,
+                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                  seen.insert(candidate).inserted else { continue }
+            found.append(url)
         }
         return found
     }
