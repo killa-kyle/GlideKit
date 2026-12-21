@@ -80,12 +80,21 @@ public enum GlideInputRecovery: Sendable, Equatable {
     case resumed(scope: String)
 }
 
+/// Local execution facts. Providers receive the approved output and images only.
+public enum GlideFactualReceipt: Sendable, Equatable {
+    case saved(window: UInt32, identity: GlideFileDelivery.FileIdentity?)
+    case delivered(identity: GlideFileDelivery.FileIdentity)
+    case readback(window: UInt32, characters: Int)
+    case blocked(window: UInt32)
+}
+
 public struct GlideToolResult: Sendable, Equatable {
     public let callID: String
     public let output: String
     public let images: [GlideImageAttachment]
     public let isError: Bool
     public let interrupted: Bool
+    public let facts: [GlideFactualReceipt]
     public let effects: [GlideEffectReceipt]
     /// Fresh evidence invalidated the current plan. Preserve independent
     /// observations, but withhold writes until the next provider turn.
@@ -98,7 +107,8 @@ public struct GlideToolResult: Sendable, Equatable {
     public init(callID: String, output: String, images: [GlideImageAttachment] = [],
                 isError: Bool = false, interrupted: Bool = false, effect: GlideEffectReceipt? = nil, effects: [GlideEffectReceipt] = [],
                 recovery: GlideInputRecovery? = nil, recoveries: [GlideInputRecovery] = [], requiresReplan: Bool = false,
-                nextObservations: Set<String> = []) {
+                nextObservations: Set<String> = [], facts: [GlideFactualReceipt] = []) {
+        self.facts = facts
         self.nextObservations = nextObservations
         self.requiresReplan = requiresReplan
         self.recovery = recovery ?? recoveries.first

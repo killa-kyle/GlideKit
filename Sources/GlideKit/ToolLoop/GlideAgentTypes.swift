@@ -31,7 +31,7 @@ public enum GlideTranscriptItem: Sendable, Equatable {
                     result[index] = .toolResult(GlideToolResult(
                         callID: r.callID, output: r.output, images: [],
                         isError: r.isError, interrupted: r.interrupted, effects: r.effects, recoveries: r.recoveries,
-                        requiresReplan: r.requiresReplan, nextObservations: r.nextObservations))
+                        requiresReplan: r.requiresReplan, nextObservations: r.nextObservations, facts: r.facts))
                 } else if r.images.count <= remaining {
                     remaining -= r.images.count
                 } else {
@@ -39,7 +39,7 @@ public enum GlideTranscriptItem: Sendable, Equatable {
                         callID: r.callID, output: r.output,
                         images: Array(r.images.suffix(remaining)),
                         isError: r.isError, interrupted: r.interrupted, effects: r.effects, recoveries: r.recoveries,
-                        requiresReplan: r.requiresReplan, nextObservations: r.nextObservations))
+                        requiresReplan: r.requiresReplan, nextObservations: r.nextObservations, facts: r.facts))
                     remaining = 0
                 }
             default:
