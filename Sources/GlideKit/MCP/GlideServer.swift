@@ -1,5 +1,8 @@
 import Foundation
 import CoreFoundation
+#if SWIFT_PACKAGE
+import GlideHarness
+#endif
 
 /// Connection-local sequencing. A failed or cancelled dispatch may have issued
 /// input, so consuming the sequence number is independent of its outcome.
@@ -91,7 +94,7 @@ public struct GlideCommandResult:Codable, Sendable {
                   captureToReadyMS:captureToReadyMS,readyToStartMS:readyToStartMS,executionMS:executionMS)
     }
 
-    init(id:UUID,kind:GlideCommandKind? = nil,status:Status,inputIssued:Bool,captureToReadyMS:Int64?,readyToStartMS:Int64,executionMS:Int64) {
+    public init(id:UUID,kind:GlideCommandKind? = nil,status:Status,inputIssued:Bool,captureToReadyMS:Int64?,readyToStartMS:Int64,executionMS:Int64) {
         self.id = id
         self.kind = kind
         terminal = status
@@ -168,6 +171,7 @@ public extension GlideDriver {
     private var progressID:UUID?
     private var batches = GlideBatchSequence()
     private let driver:any GlideDriver
+    private let execution = GlideMCPExecution()
     private let input:FileHandle
     private let output:FileHandle
     private let writer = DispatchQueue(label:"Glide.MCP.output")
@@ -321,7 +325,9 @@ public extension GlideDriver {
             if Task.isCancelled {
                 result = .init("stopped","Cancelled before dispatch.")
             } else {
-                result = await driver.handle(call.request,validateOnly:false,progress:sink)
+                result = await execution.run("glide_computer") { [driver] in
+                    await driver.handle(call.request,validateOnly:false,progress:sink)
+                }
             }
             progressID = nil
             active = nil
@@ -371,7 +377,7 @@ public extension GlideDriver {
         let params = obj["params"] as? Object ?? [:]
         if method == "notifications/cancelled" {
             if let key = params["requestId"] as? AnyHashable {
-                if key == active?.id {active?.task.cancel()}
+                if key == active?.id {execution.interrupt();active?.task.cancel()}
                 else if waiting.contains(where:{$0.id == key}) {retirePipeline()}
             }
             return
@@ -412,7 +418,9 @@ public extension GlideDriver {
                     send(id,["code":-32602,"message":"Expected a short response"],error:true);return
                 }
                 active = (id,false,Task {
-                    let receipt = await driver.chat(response)
+                    let receipt = await execution.run("glide_chat") { [driver] in
+                        await driver.chat(response)
+                    }
                     active = nil
                     finish(id,receipt)
                 })
@@ -431,7 +439,9 @@ public extension GlideDriver {
             active = (id,name == "glide_computer" && request.isPictureInspection,Task {
                 let token = (params["_meta"] as? Object)?["progressToken"]
                 let sink = name == "glide_computer" ? progress(token,id:id) : nil
-                let receipt = await driver.handle(request,validateOnly:name == "glide_validate",progress:sink)
+                let receipt = await execution.run(name) { [driver] in
+                    await driver.handle(request,validateOnly:name == "glide_validate",progress:sink)
+                }
                 progressID = nil
                 active = nil
                 finish(id,receipt)
@@ -450,6 +460,7 @@ public extension GlideDriver {
             }
         } catch {}
         let current = active?.task
+        execution.interrupt()
         current?.cancel()
         retirePipeline()
         await current?.value

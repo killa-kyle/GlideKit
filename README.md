@@ -5,8 +5,8 @@ A Swift library for connecting a planner to a desktop driver on macOS 15 or late
 ## Who decides when a task is done?
 
 For a function-calling agent, set `requiresFinishTool: true` in
-[`GlideAgentRuntime.Options`](Sources/GlideKit/Agent/GlideAgentRuntime.swift).
-GlideKit supplies [`finish_task`](Sources/GlideKit/Agent/GlideAgentDecision.swift).
+[`GlideAgentRuntime.Options`](Sources/GlideKit/ToolLoop/GlideAgentRuntime.swift).
+GlideKit supplies [`finish_task`](Sources/GlideKit/ToolLoop/GlideAgentDecision.swift).
 The agent chooses how to recover from tool errors and calls this tool alone with
 `outcome` (completed or blocked), `answer`, and a short `evidence` summary.
 A blocked task emits `.incomplete`. A completion still has to pass outstanding
@@ -16,6 +16,14 @@ Plain text is progress in this mode. If the provider omits a decision twice in
 a row, the runtime returns an incomplete result. The default preserves existing
 text-based integrations. External MCP clients run their own loop and do not
 need to implement this tool.
+
+## Connect an existing agent
+
+Choose the `GlideMCP` Swift package product and `import GlideMCP`. Supply a
+`GlideDriver` and run `await GlideServer(driver: driver).serve()` on the main actor.
+The server uses [GlideHarness](Sources/GlideKit/Harness) for execution. Your agent
+keeps the conversation and decides when it has enough evidence to finish.
+This product builds without a model SDK, OAuth login, or provider loop.
 
 ## Find the code
 
@@ -33,7 +41,7 @@ or [LiveInspector](Examples/LiveInspector.swift) for native observations.
 | [Inference](Sources/GlideKit/Inference) | [GlideDuplexEngine](Sources/GlideKit/Inference/GlideDuplexEngine.swift), generation binding, feedback and superseded decisions |
 | [Providers](Sources/GlideKit/Providers) | Provider adapters for Chat Completions, Realtime, Responses, video and on-device inference |
 | [Execution](Sources/GlideKit/Execution) | [GlideExecutionRuntime](Sources/GlideKit/Execution/GlideExecutionRuntime.swift) schedules input, tracks batches and returns individual outcomes |
-| [Tools](Sources/GlideKit/Tools) | [GlideServer](Sources/GlideKit/Tools/GlideServer.swift) exposes MCP tools. Function streams dispatch complete tool calls. |
+| [Tools](Sources/GlideKit/Tools) | [GlideServer](Sources/GlideKit/MCP/GlideServer.swift) exposes MCP tools. Function streams dispatch complete tool calls. |
 | [Voice](Sources/GlideKit/Voice) | Microphone capture, speech recognition, wake phrases and interruption |
 | [Support](Sources/GlideKit/Support) | Debug logging, progress and wake signals |
 

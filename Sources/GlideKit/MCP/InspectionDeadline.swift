@@ -1,18 +1,19 @@
 import Foundation
 
-struct InspectionTimeout:LocalizedError {
-    static let budget = Duration.seconds(3)
-    var errorDescription:String? {"No fresh window image arrived in time. Inspect again."}
+public struct InspectionTimeout:LocalizedError {
+    public init() {}
+    public static let budget = Duration.seconds(3)
+    public var errorDescription:String? {"No fresh window image arrived in time. Inspect again."}
 }
 
 /// A ScreenCaptureKit callback can outlive cancellation. Only this request's
 /// continuation may receive the result. A late frame cannot reopen a review.
-@MainActor final class InspectionDeadline<Value> {
+@MainActor public final class InspectionDeadline<Value> {
     private var completion:CheckedContinuation<Value,Error>?
     private var capture:Task<Void,Never>?
     private var timer:Task<Void,Never>?
 
-    static func run(until deadline:ContinuousClock.Instant = .now.advanced(by:InspectionTimeout.budget),
+    public static func run(until deadline:ContinuousClock.Instant = .now.advanced(by:InspectionTimeout.budget),
                     _ operation:@escaping @MainActor () async throws -> Value) async throws -> Value {
         try Task.checkCancellation()
         guard ContinuousClock.now < deadline else {throw InspectionTimeout()}
