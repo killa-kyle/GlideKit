@@ -134,4 +134,72 @@ extension FileDeliveryTests {
         XCTAssertNil(GlideFileDelivery.inspectArchiveEntries(corrupt))
         XCTAssertFalse(GlideFileDelivery.verifyArchive(corrupt, matchesInputs: [a, b]))
     }
+
+    func testUntriedDeliveryRoutesPreserveConfirmedScopeAndStopOnceAttemptedOrPresent() throws {
+        let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        let src = base.appendingPathComponent("source")
+        let dst = base.appendingPathComponent("delivery")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dst, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let a = src.appendingPathComponent("README.md")
+        let b = src.appendingPathComponent("LICENSE")
+        try Data("r".utf8).write(to: a)
+        try Data("l".utf8).write(to: b)
+
+        let zipOut = dst.appendingPathComponent("Handoff.zip")
+        let unconfirmed = dst.appendingPathComponent("Notes.txt")
+        let goal = "Read README.md and LICENSE in \(src.path). Put a ZIP in \(dst.path) as Handoff.zip."
+
+        // Confirmed missing ZIP with inspected inputs offers deliver_file with exact inputs; unconfirmed sibling is ignored.
+        XCTAssertEqual(GlideFileDelivery.explicitMissingDestinations(in: goal), [zipOut.standardizedFileURL])
+        let routes = GlideFileDelivery.untriedDeliveryRoutes(
+            destinations: [zipOut, unconfirmed],
+            attempted: [],
+            goal: goal,
+            readyArchiveCount: 0,
+            readyCopyNames: [],
+            inspectedByFolder: [src: [a, b]]
+        )
+        XCTAssertEqual(routes.count, 1)
+        XCTAssertEqual(routes[0].destination, zipOut.standardizedFileURL)
+        XCTAssertFalse(routes[0].hasReadyArtifact)
+        XCTAssertEqual(routes[0].suggestedInputs, [b, a].sorted { $0.path < $1.path })
+        XCTAssertTrue(routes[0].guidance.contains("deliver_file"))
+
+        // Once an archive already exists from this turn, offers empty archive_inputs.
+        let readyRoutes = GlideFileDelivery.untriedDeliveryRoutes(
+            destinations: [zipOut],
+            attempted: [],
+            goal: goal,
+            readyArchiveCount: 1,
+            readyCopyNames: [],
+            inspectedByFolder: [src: [a, b]]
+        )
+        XCTAssertEqual(readyRoutes.count, 1)
+        XCTAssertTrue(readyRoutes[0].hasReadyArtifact)
+        XCTAssertTrue(readyRoutes[0].guidance.contains("archive_inputs: []"))
+
+        // Once attempted, never loops pretending it is untried.
+        XCTAssertTrue(GlideFileDelivery.untriedDeliveryRoutes(
+            destinations: [zipOut],
+            attempted: [zipOut.standardizedFileURL],
+            goal: goal,
+            readyArchiveCount: 0,
+            readyCopyNames: [],
+            inspectedByFolder: [src: [a, b]]
+        ).isEmpty)
+
+        // Once destination file already exists on disk, never synthesizes extra output.
+        try Data("zip".utf8).write(to: zipOut)
+        XCTAssertTrue(GlideFileDelivery.untriedDeliveryRoutes(
+            destinations: [zipOut],
+            attempted: [],
+            goal: goal,
+            readyArchiveCount: 0,
+            readyCopyNames: [],
+            inspectedByFolder: [src: [a, b]]
+        ).isEmpty)
+    }
 }

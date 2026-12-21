@@ -300,4 +300,115 @@ public extension GlideFileDelivery {
             return false
         }
     }
+
+    /// Describes a confirmed user-supplied output that has not yet been
+    /// delivered and still has an untried supported `deliver_file` route.
+    struct PendingDeliveryRoute: Equatable, Sendable {
+        public let destination: URL
+        public let folder: URL
+        public let isArchive: Bool
+        public let hasReadyArtifact: Bool
+        public let suggestedInputs: [URL]
+
+        public init(destination: URL, folder: URL, isArchive: Bool, hasReadyArtifact: Bool, suggestedInputs: [URL]) {
+            self.destination = destination
+            self.folder = folder
+            self.isArchive = isArchive
+            self.hasReadyArtifact = hasReadyArtifact
+            self.suggestedInputs = suggestedInputs
+        }
+
+        public var guidance: String {
+            if isArchive {
+                if hasReadyArtifact {
+                    return "Confirmed user destination \(destination.path) already has an existing folder (\(folder.path)) and a verified archive from this turn. Call deliver_file(destination: \(String(reflecting: destination.path)), archive_inputs: []) directly instead of navigating dialogs or asking to confirm the destination."
+                }
+                if !suggestedInputs.isEmpty {
+                    let list = "[" + suggestedInputs.map { String(reflecting: $0.path) }.joined(separator: ", ") + "]"
+                    return "Confirmed user destination \(destination.path) already has an existing folder (\(folder.path)) — do not ask the user to confirm it or navigate Finder's Go to Folder dialog. Call deliver_file(destination: \(String(reflecting: destination.path)), archive_inputs: \(list)) directly to create and place the verified archive."
+                }
+                return "Confirmed user destination \(destination.path) already has an existing folder (\(folder.path)) — do not ask the user to confirm it or navigate Finder dialogs. Call deliver_file(destination: \(String(reflecting: destination.path)), archive_inputs: [exact named file paths]) directly."
+            }
+            if hasReadyArtifact {
+                return "Confirmed user destination \(destination.path) already has an existing folder (\(folder.path)). Ensure remaining edits to \(destination.lastPathComponent) are saved, then call deliver_file(destination: \(String(reflecting: destination.path)), archive_inputs: []) directly instead of using Move or Go to Folder dialogs."
+            }
+            return "Confirmed user destination \(destination.path) already has an existing folder (\(folder.path)) — do not ask the user to confirm it. Save the separate copy as \(destination.lastPathComponent), then call deliver_file(destination: \(String(reflecting: destination.path)), archive_inputs: []) directly."
+        }
+    }
+
+    /// Extract confirmed user-supplied output paths (existing real directory +
+    /// explicitly paired filename) that do not yet exist on disk.
+    static func explicitMissingDestinations(in goal: String) -> Set<URL> {
+        let dirs = explicitDirectories(in: goal)
+        guard !dirs.isEmpty else { return [] }
+        let namePattern = #"[A-Za-z0-9][A-Za-z0-9._ -]{0,120}\.[A-Za-z0-9]{1,10}"#
+        let space = #"[\s"'“”‘’\x60]+"#
+        var found = Set<URL>()
+        for dir in dirs {
+            let escapedDir = NSRegularExpression.escapedPattern(for: dir.path)
+            let patterns = [
+                escapedDir + "/(" + namePattern + #")(?![\w/-]|\.[\w])"#,
+                #"(?<![\w./-])("# + namePattern + ")" + space + #"(?i:in|into|inside|under|to|at)"# + space + escapedDir + #"/?(?![\w/-]|\.[\w])"#,
+                escapedDir + "/?" + space + #"(?i:as|named|called)"# + space + "(" + namePattern + #")(?![\w/-]|\.[\w])"#
+            ]
+            for pattern in patterns {
+                guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+                let range = NSRange(goal.startIndex..., in: goal)
+                for match in regex.matches(in: goal, range: range) where match.numberOfRanges >= 2 {
+                    guard let r = Range(match.range(at: 1), in: goal) else { continue }
+                    let name = String(goal[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/") else { continue }
+                    let output = dir.appendingPathComponent(name, isDirectory: false).standardizedFileURL
+                    guard namesDestination(output, in: goal),
+                          !FileManager.default.fileExists(atPath: output.path) else { continue }
+                    found.insert(output)
+                }
+            }
+        }
+        return found
+    }
+
+    /// Evaluate confirmed user-supplied destinations whose parent directory
+    /// exists on disk, whose output is still missing, and for which the
+    /// supported `deliver_file` route has not yet been attempted.
+    static func untriedDeliveryRoutes(
+        destinations: Set<URL>,
+        attempted: Set<URL>,
+        goal: String,
+        readyArchiveCount: Int,
+        readyCopyNames: Set<String>,
+        inspectedByFolder: [URL: Set<URL>]
+    ) -> [PendingDeliveryRoute] {
+        var routes = [PendingDeliveryRoute]()
+        for raw in destinations.sorted(by: { $0.path < $1.path }) {
+            let output = raw.standardizedFileURL
+            guard !attempted.contains(output),
+                  namesDestination(output, in: goal),
+                  !FileManager.default.fileExists(atPath: output.path) else { continue }
+            let folder = output.deletingLastPathComponent()
+            guard folder.resolvingSymlinksInPath().path == folder.path,
+                  (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+            let isArchive = output.pathExtension.lowercased() == "zip"
+            let hasReady: Bool
+            let suggested: [URL]
+            if isArchive {
+                hasReady = readyArchiveCount == 1
+                let sourceFolders = inspectedByFolder.filter { $0.key != folder && !$0.value.isEmpty }
+                suggested = sourceFolders.count == 1
+                    ? sourceFolders.values.first!.sorted { $0.path < $1.path }
+                    : []
+            } else {
+                hasReady = readyCopyNames.contains(output.lastPathComponent)
+                suggested = []
+            }
+            routes.append(PendingDeliveryRoute(
+                destination: output,
+                folder: folder,
+                isArchive: isArchive,
+                hasReadyArtifact: hasReady,
+                suggestedInputs: suggested
+            ))
+        }
+        return routes
+    }
 }
