@@ -1,0 +1,6 @@
+// The macOS app also compiles the sources together with swiftc.
+#if SWIFT_PACKAGE
+@_exported import GlideHarness
+@_exported import GlideToolLoop
+@_exported import GlideOpenAI
+#endif

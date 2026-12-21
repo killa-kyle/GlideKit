@@ -1,3 +1,4 @@
+@_spi(Execution) import GlideHarness
 import XCTest
 @testable import GlideKit
 

@@ -1,3 +1,6 @@
+#if SWIFT_PACKAGE
+import GlideHarness
+#endif
 import Foundation
 
 /// Persistent, streaming, provider-independent agent runtime.

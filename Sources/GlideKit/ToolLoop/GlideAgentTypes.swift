@@ -1,0 +1,96 @@
+#if SWIFT_PACKAGE
+import GlideHarness
+#endif
+import Foundation
+
+/// Ordered, replayable conversation log owned by `GlideAgentRuntime`.
+public enum GlideTranscriptItem: Sendable, Equatable {
+    case user(text: String, images: [GlideImageAttachment])
+    case assistant(text: String, toolCalls: [GlideToolCall])
+    case toolResult(GlideToolResult)
+
+    /// Retain only the most recent `keepingLatest` images across the transcript so
+    /// full-history reconnects stay fast and compact while preserving all text receipts.
+    public static func pruningImages(_ items: [GlideTranscriptItem], keepingLatest limit: Int) -> [GlideTranscriptItem] {
+        guard limit >= 0 else { return items }
+        var remaining = limit
+        var result = items
+        for index in result.indices.reversed() {
+            switch result[index] {
+            case .user(let text, let images) where !images.isEmpty:
+                if remaining <= 0 {
+                    result[index] = .user(text: text, images: [])
+                } else if images.count <= remaining {
+                    remaining -= images.count
+                } else {
+                    result[index] = .user(text: text, images: Array(images.suffix(remaining)))
+                    remaining = 0
+                }
+            case .toolResult(let r) where !r.images.isEmpty:
+                if remaining <= 0 {
+                    result[index] = .toolResult(GlideToolResult(
+                        callID: r.callID, output: r.output, images: [],
+                        isError: r.isError, interrupted: r.interrupted, effects: r.effects, recoveries: r.recoveries,
+                        requiresReplan: r.requiresReplan, nextObservations: r.nextObservations))
+                } else if r.images.count <= remaining {
+                    remaining -= r.images.count
+                } else {
+                    result[index] = .toolResult(GlideToolResult(
+                        callID: r.callID, output: r.output,
+                        images: Array(r.images.suffix(remaining)),
+                        isError: r.isError, interrupted: r.interrupted, effects: r.effects, recoveries: r.recoveries,
+                        requiresReplan: r.requiresReplan, nextObservations: r.nextObservations))
+                    remaining = 0
+                }
+            default:
+                break
+            }
+        }
+        return result
+    }
+}
+
+/// Terminal output of a single model turn.
+public struct GlideProviderTurn: Sendable {
+    public let text: String
+    public let toolCalls: [GlideToolCall]
+    public let usage: GlideResponseUsage?
+
+    public init(text: String, toolCalls: [GlideToolCall], usage: GlideResponseUsage? = nil) {
+        self.text = text
+        self.toolCalls = toolCalls
+        self.usage = usage
+    }
+}
+
+/// Observable lifecycle events emitted by `GlideAgentRuntime`.
+public enum GlideAgentEvent: Sendable {
+    case started(goal: String)
+    case modelRequest(step: Int)
+    case firstToken(Duration)
+    case assistantDelta(String)
+    case toolStarted(GlideToolCall)
+    case toolFinished(GlideToolCall, GlideToolResult, Duration)
+    case usage(GlideResponseUsage)
+    case interrupted(reason: String)
+    case needsUser(String)
+    case incomplete(String)
+    case finished(reply: String, steps: Int, toolCalls: Int)
+    case failed(String)
+}
+
+/// Provider abstraction supporting persistent WebSockets, HTTP SSE, or local models.
+public protocol GlideAgentProvider: Sendable {
+    func runTurn(
+        instructions: String,
+        tools: [GlideToolDefinition],
+        transcript: [GlideTranscriptItem],
+        incremental: [GlideTranscriptItem],
+        onToolCall: @escaping @Sendable (GlideToolCall) async -> Void,
+        onTextDelta: @escaping @Sendable (String) async -> Void,
+        onFirstToken: @escaping @Sendable () async -> Void
+    ) async throws -> GlideProviderTurn
+
+    func resetConnection() async
+    func stop() async
+}

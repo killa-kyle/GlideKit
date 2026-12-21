@@ -1,3 +1,4 @@
+@testable import GlideToolLoop
 import XCTest
 @testable import GlideKit
 

@@ -1,3 +1,6 @@
+#if SWIFT_PACKAGE
+@_spi(Execution) import GlideHarness
+#endif
 import Foundation
 import CoreMedia
 

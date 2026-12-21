@@ -1,8 +1,11 @@
+#if SWIFT_PACKAGE
+import GlideHarness
+#endif
 import Foundation
 
 /// In-memory Responses content for one already approved window. Never logs or uploads.
 public struct GlideVisionInput: Sendable {
-    public enum Failure: Error { case invalidFrame }
+    public typealias Failure = GlideFrameError
     public let content: [[String: String]]
 
     public struct Source:Sendable {

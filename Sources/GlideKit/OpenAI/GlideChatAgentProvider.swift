@@ -1,3 +1,7 @@
+#if SWIFT_PACKAGE
+import GlideHarness
+import GlideToolLoop
+#endif
 import Foundation
 
 /// Provider-independent OpenAI-compatible Chat Completions SSE adapter
@@ -92,7 +96,7 @@ public actor GlideChatAgentProvider: GlideAgentProvider {
 
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else {
-            let kind: GlideContinuousLoop.Rejection = status == 429 ? .limit :
+            let kind: GlideProviderRejection = status == 429 ? .limit :
                 (status == 401 || status == 403) ? .access :
                 (500...599).contains(status) ? .unavailable : .failed
             throw GlideAgentError.providerRejected(kind, "HTTP \(status)")

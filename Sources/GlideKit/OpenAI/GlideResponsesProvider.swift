@@ -1,3 +1,7 @@
+#if SWIFT_PACKAGE
+import GlideHarness
+import GlideToolLoop
+#endif
 import Foundation
 
 /// Persistent OpenAI Responses WebSocket provider supporting GPT-6 Luna via
@@ -294,7 +298,7 @@ public actor GlideResponsesProvider: GlideAgentProvider {
                     return GlideProviderTurn(text: textBuffer, toolCalls: calls, usage: usage)
 
                 case "error", "response.failed", "response.incomplete", "response.refusal.done":
-                    let rejection = GlideContinuousLoop.Rejection.classify(type, event)
+                    let rejection = GlideProviderRejection.classify(type, event)
                     let errObj = (event["error"] ?? (event["response"] as? [String: Any])?["error"]) as? [String: Any]
                     let detail = errObj?["message"] as? String ?? ""
                     throw GlideAgentError.providerRejected(rejection, detail)

@@ -1,3 +1,6 @@
+#if SWIFT_PACKAGE
+import GlideHarness
+#endif
 import Foundation
 
 /// Optional host checks that need a live view of the desktop, including when

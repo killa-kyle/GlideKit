@@ -1,3 +1,6 @@
+#if SWIFT_PACKAGE
+import GlideHarness
+#endif
 import Foundation
 import CoreFoundation
 

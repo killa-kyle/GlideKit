@@ -59,14 +59,14 @@ public final class GlideInterruption: @unchecked Sendable {
         }
         // Invalidate this exact generation and obtain its successor atomically.
         // A concurrent voice onset must win on either side of this operation.
-        func supersede() -> Ticket? {
+        @_spi(Execution) public func supersede() -> Ticket? {
             owner.lock.withLock {
                 guard owner.generation == generation else {return nil}
                 owner.generation &+= 1
                 return Ticket(owner:owner,generation:owner.generation)
             }
         }
-        var isCurrent:Bool {owner.lock.withLock {owner.generation == generation}}
+        @_spi(Execution) public var isCurrent:Bool {owner.lock.withLock {owner.generation == generation}}
         public func check() throws {
             try Task.checkCancellation()
             guard owner.lock.withLock({owner.generation == generation}) else {throw CancellationError()}

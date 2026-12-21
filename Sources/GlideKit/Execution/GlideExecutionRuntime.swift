@@ -1,3 +1,6 @@
+#if SWIFT_PACKAGE
+@_spi(Execution) import GlideHarness
+#endif
 import Foundation
 
 /// A persistent execution owner. The adapter supplies the action vocabulary
