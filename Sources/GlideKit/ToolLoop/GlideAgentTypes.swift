@@ -94,3 +94,36 @@ public protocol GlideAgentProvider: Sendable {
     func resetConnection() async
     func stop() async
 }
+
+public enum GlideProviderRejection: String, Sendable {
+    case limit, access, unavailable, invalidRequest, refused, incomplete, failed
+}
+
+public enum GlideAgentError: LocalizedError, Sendable {
+    case invalidConfiguration(String)
+    case providerRejected(GlideProviderRejection, String)
+    case transport(String)
+    case timedOut
+    case cancelled
+    case stepLimitReached(Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidConfiguration(let msg): return msg
+        case .providerRejected(let kind, let detail):
+            switch kind {
+            case .limit: return "Usage or rate limit reached."
+            case .access: return "Authentication or model permission denied."
+            case .unavailable: return "Model service is temporarily unavailable."
+            case .invalidRequest: return detail.isEmpty ? "Provider rejected the request format." : detail
+            case .refused: return "Model declined the requested step."
+            case .incomplete: return "Model response ended before completing."
+            case .failed: return detail.isEmpty ? "Model request failed." : detail
+            }
+        case .transport(let msg): return msg
+        case .timedOut: return "Model timed out before returning a response."
+        case .cancelled: return "Stopped."
+        case .stepLimitReached(let limit): return "Reached the \(limit)-step limit for this request."
+        }
+    }
+}

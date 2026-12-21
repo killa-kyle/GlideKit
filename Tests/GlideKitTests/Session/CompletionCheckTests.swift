@@ -1,3 +1,4 @@
+@testable import GlideHarness
 @testable import GlideToolLoop
 import XCTest
 @testable import GlideKit
@@ -95,7 +96,7 @@ extension CompletionCheckTests {
     func testReadbackSurvivesFailedWriteButNotStop() async {
         for interrupted in [false, true] {
             let gate = GlideInterruption()
-            let pipeline = TurnToolPipeline(executor: FailingInput(interrupted: interrupted),
+            let pipeline = GlideExecutionBatch(executor: FailingInput(interrupted: interrupted),
                 readOnlyNames: ["read"], ticket: gate.ticket(), onEvent: { _ in })
             for (id, name) in ["write", "write", "read", "write"].enumerated() {
                 await pipeline.enqueue(.init(id: String(id), name: name, arguments: Data()))
@@ -183,7 +184,7 @@ private struct ReplanningObserver: GlideToolExecutor {
 extension CompletionCheckTests {
     func testConcurrentObservationCanRetireQueuedWritesWithoutLosingIndependentReads() async {
         let gate = GlideInterruption()
-        let pipeline = TurnToolPipeline(executor: ReplanningObserver(),
+        let pipeline = GlideExecutionBatch(executor: ReplanningObserver(),
             readOnlyNames: ["read", "refresh"], ticket: gate.ticket(), onEvent: { _ in })
         for (id, name) in ["write", "refresh", "write", "read", "write"].enumerated() {
             await pipeline.enqueue(.init(id: String(id), name: name, arguments: Data()))
@@ -195,7 +196,7 @@ extension CompletionCheckTests {
         XCTAssertEqual(receipts["2"]?.isError, true)
         XCTAssertEqual(receipts["3"]?.output, "ran")
         XCTAssertEqual(receipts["4"]?.isError, true)
-        let next = TurnToolPipeline(executor: ReplanningObserver(),
+        let next = GlideExecutionBatch(executor: ReplanningObserver(),
             readOnlyNames: [], ticket: gate.ticket(), onEvent: { _ in })
         await next.enqueue(.init(id: "5", name: "write", arguments: Data()))
         let replacement = await next.finish()
@@ -261,7 +262,7 @@ extension CompletionCheckTests {
 extension CompletionCheckTests {
     func testDeferredQuestionAllowsOnlyOneReadOnlyProbeTurn() async throws {
         let gate = GlideInterruption()
-        let pipe = TurnToolPipeline(executor: FailingInput(interrupted: false),
+        let pipe = GlideExecutionBatch(executor: FailingInput(interrupted: false),
             readOnlyNames: ["read"], observationsOnly: true, ticket: gate.ticket(), onEvent: { _ in })
         for name in ["write", "read", "ask"] {
             await pipe.enqueue(.init(id: name, name: name, arguments: Data()))

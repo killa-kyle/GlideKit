@@ -1,5 +1,5 @@
 #if SWIFT_PACKAGE
-import GlideHarness
+import GlideToolLoop
 #endif
 import Foundation
 
