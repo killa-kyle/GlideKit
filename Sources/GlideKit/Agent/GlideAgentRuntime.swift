@@ -10,9 +10,12 @@ public actor GlideAgentRuntime {
     public struct Options: Sendable {
         public let maxStepsPerTurn: Int
         public let instructions: String
+        /// Opt in for agents with function calling. Other hosts retain text completion.
+        public let requiresFinishTool: Bool
         public let repairsPerProgress: Int
 
-        public init(instructions: String, maxStepsPerTurn: Int = 25, repairsPerProgress: Int = 1) {
+        public init(instructions: String, maxStepsPerTurn: Int = 25, repairsPerProgress: Int = 1, requiresFinishTool: Bool = false) {
+            self.requiresFinishTool = requiresFinishTool
             self.repairsPerProgress = max(1, repairsPerProgress)
             self.instructions = instructions
             self.maxStepsPerTurn = maxStepsPerTurn
@@ -142,7 +145,16 @@ public actor GlideAgentRuntime {
         await verifier?.beginTurn(goal: goal, steering: steering)
         var totalToolCalls = 0
         var verification = GlideCompletionCheck(repairsPerProgress: options.repairsPerProgress)
-        let catalog = executor.tools
+        let terminal = options.requiresFinishTool ? GlideAgentDecision.tool : nil
+        var catalog = executor.tools
+        if let terminal {
+            guard !catalog.contains(where: { $0.name == terminal.name }) else {
+                onEvent(.failed("Reserved agent tool name: " + terminal.name))
+                return
+            }
+            catalog.append(terminal)
+        }
+        var missingDecision = false
         var requested = Set<String>()
 
         for step in 1...options.maxStepsPerTurn {
@@ -167,6 +179,7 @@ public actor GlideAgentRuntime {
                 executor: executor,
                 readOnlyNames: readOnlyNames,
                 observationsOnly: !probes.isEmpty,
+                terminalName: terminal?.name,
                 ticket: ticket,
                 onEvent: onEvent
             )
@@ -193,7 +206,20 @@ public actor GlideAgentRuntime {
                 for call in turn.toolCalls {
                     await pipeline.enqueueIfMissing(call)
                 }
-                let resultsByID = await pipeline.finish()
+                var resultsByID = await pipeline.finish()
+                // A streamed action before a terminal call may already have run.
+                // Pair every call with a receipt and require a separate decision.
+                var decision: GlideAgentDecision?
+                if let terminal {
+                    for call in turn.toolCalls where call.name == terminal.name {
+                        if turn.toolCalls.count == 1 && probes.isEmpty {
+                            decision = GlideAgentDecision.parse(call)
+                        }
+                        resultsByID[call.id] = GlideToolResult(callID: call.id,
+                            output: decision == nil ? "Call finish_task alone with outcome, answer and evidence after reviewing the latest receipts." : "Decision received.",
+                            isError: decision == nil)
+                    }
+                }
 
                 if let usage = turn.usage {
                     onEvent(.usage(usage))
@@ -204,7 +230,7 @@ public actor GlideAgentRuntime {
                 providerSyncedCount = transcript.count
 
                 if !turn.toolCalls.isEmpty {
-                    totalToolCalls += turn.toolCalls.count
+                    totalToolCalls += turn.toolCalls.filter { $0.name != terminal?.name }.count
                     for call in turn.toolCalls {
                         let result = resultsByID[call.id] ?? GlideToolResult(
                             callID: call.id,
@@ -231,10 +257,33 @@ public actor GlideAgentRuntime {
                     return
                 }
 
-                // No tool calls means the model produced its final answer or question.
-                if turn.toolCalls.isEmpty {
-                    let reply = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let assessment = await verifier?.assessment(reply: reply) ?? .complete
+                if terminal != nil {
+                    let absent = turn.toolCalls.isEmpty
+                    if absent && missingDecision {
+                        onEvent(.incomplete("The agent stopped without confirming the outcome."))
+                        return
+                    }
+                    missingDecision = absent
+                    if absent {
+                        transcript.append(.user(text: "[Protocol] Continue with tools or call finish_task alone with the outcome. Plain text is not a decision.", images: []))
+                        continue
+                    }
+                    guard let decision else { continue }
+                    if decision.outcome == .blocked {
+                        onEvent(.incomplete(decision.answer))
+                        return
+                    }
+                }
+                if turn.toolCalls.isEmpty || decision != nil {
+                    let reply = (decision?.answer ?? turn.text).trimmingCharacters(in: .whitespacesAndNewlines)
+                    // Explicit agents own the meaning of the answer. Only objective
+                    // host evidence can contradict a claimed completion.
+                    let assessment: GlideTurnAssessment
+                    if decision != nil {
+                        assessment = await verifier?.assessment() ?? .complete
+                    } else {
+                        assessment = await verifier?.assessment(reply: reply) ?? .complete
+                    }
                     guard !Task.isCancelled, (try? ticket.check()) != nil else { return }
                     let hostReason: String?
                     let pending: Set<String>
@@ -317,17 +366,20 @@ actor TurnToolPipeline {
     private var halted = false
     private var writesBlocked = false
     private let observationsOnly: Bool
+    private let terminalName: String?
 
     init(
         executor: any GlideToolExecutor,
         readOnlyNames: Set<String>,
         observationsOnly: Bool = false,
+        terminalName: String? = nil,
         ticket: GlideInterruption.Ticket,
         onEvent: @escaping @Sendable (GlideAgentEvent) -> Void
     ) {
         self.executor = executor
         self.readOnlyNames = readOnlyNames
         self.observationsOnly = observationsOnly
+        self.terminalName = terminalName
         self.ticket = ticket
         self.onEvent = onEvent
 
@@ -365,6 +417,10 @@ actor TurnToolPipeline {
     }
 
     private func dispatch(_ call: GlideToolCall) async {
+        if call.name == terminalName {
+            halted = true
+            return
+        }
         let interruptedNow = Task.isCancelled || (try? ticket.check()) == nil
         // An ordinary input failure invalidates dependent mutations, but
         // independent observations still give the next decision fresh evidence.

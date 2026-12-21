@@ -342,7 +342,7 @@ public actor GlideResponsesProvider: GlideAgentProvider {
             "store": false,
             "instructions": instructions,
             "tools": wireTools,
-            "tool_choice": probe ? "required" : "auto",
+            "tool_choice": (probe || tools.contains(GlideAgentDecision.tool)) ? "required" : "auto",
             "parallel_tool_calls": true,
             "input": wireInput
         ]

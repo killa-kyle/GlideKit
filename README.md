@@ -2,6 +2,21 @@
 
 A Swift library for connecting a planner to a desktop driver on macOS 15 or later. Requires Swift 6.0 or later. The library uses Apple system frameworks and has no external package dependencies.
 
+## Who decides when a task is done?
+
+For a function-calling agent, set `requiresFinishTool: true` in
+[`GlideAgentRuntime.Options`](Sources/GlideKit/Agent/GlideAgentRuntime.swift).
+GlideKit supplies [`finish_task`](Sources/GlideKit/Agent/GlideAgentDecision.swift).
+The agent chooses how to recover from tool errors and calls this tool alone with
+`outcome` (completed or blocked), `answer`, and a short `evidence` summary.
+A blocked task emits `.incomplete`. A completion still has to pass outstanding
+effect checks. The summary is a model report and cannot clear a missing receipt.
+
+Plain text is progress in this mode. If the provider omits a decision twice in
+a row, the runtime returns an incomplete result. The default preserves existing
+text-based integrations. External MCP clients run their own loop and do not
+need to implement this tool.
+
 ## Find the code
 
 `import GlideKit` exposes one library. The directories below group the code by responsibility.

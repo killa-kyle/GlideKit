@@ -73,7 +73,7 @@ public actor GlideChatAgentProvider: GlideAgentProvider {
             "model": config.model,
             "messages": messages,
             "tools": wireTools,
-            "tool_choice": "auto",
+            "tool_choice": tools.contains(GlideAgentDecision.tool) ? "required" : "auto",
             "stream": true,
             "stream_options": ["include_usage": true]
         ]

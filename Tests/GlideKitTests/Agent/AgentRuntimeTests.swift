@@ -294,3 +294,42 @@ final class AgentRuntimeTests: XCTestCase {
         XCTAssertEqual(remainingLabels, ["img3", "img4"])
     }
 }
+
+extension AgentRuntimeTests {
+    func testAgentAloneTerminatesAndNeverDispatchesFinishAsInput() async {
+        let finish = GlideToolCall(id: "end", name: "finish_task",
+            arguments: Data(#"{"outcome":"completed","answer":"Found it","evidence":"Read destination"}"#.utf8))
+        let provider = MockProvider(turns: [
+            .init(emitCalls: [], delayAfterCallsMS: 0, text: "Done"),
+            .init(emitCalls: [{ .init(id: "edit", name: "act", arguments: Data()) },
+                              { .init(id: "mixed", name: finish.name, arguments: finish.arguments) },
+                              { .init(id: "late", name: "act", arguments: Data()) }], delayAfterCallsMS: 0, text: ""),
+            .init(emitCalls: [{ finish }], delayAfterCallsMS: 0, text: ""),
+            .init(emitCalls: [], delayAfterCallsMS: 0, text: "I can't tell."),
+            .init(emitCalls: [{ .init(id: "block", name: finish.name,
+                arguments: Data(#"{"outcome":"blocked","answer":"Offline","evidence":"Connection refused"}"#.utf8)) }],
+                delayAfterCallsMS: 0, text: "")
+        ])
+        let executor = MockExecutor { call, _ in .init(callID: call.id, output: "Saved") }
+        let endings = OSAllocatedUnfairLock(initialState: [String]())
+        let runtime = GlideAgentRuntime(provider: provider, executor: executor,
+            options: .init(instructions: "", requiresFinishTool: true)) { event in
+            switch event {
+            case .finished(let text, _, _): endings.withLock { $0.append("success " + text) }
+            case .incomplete(let text): endings.withLock { $0.append("blocked " + text) }
+            default: break
+            }
+        }
+        await runtime.submit("Read")
+        await runtime.submit("Continue")
+        let ids = await executor.executedIDs
+        XCTAssertEqual(ids, ["edit"])
+        XCTAssertEqual(endings.withLock { $0 }, ["success Found it", "blocked Offline"])
+        let inputs = await provider.recordedIncrementals
+        XCTAssertEqual(inputs.count, 5)
+        if inputs.count == 5 {
+            guard case .toolResult(let receipt) = inputs[3].first else { return XCTFail("Missing terminal receipt") }
+            XCTAssertEqual(receipt.callID, "end")
+        }
+    }
+}
