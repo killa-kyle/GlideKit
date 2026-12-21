@@ -6,7 +6,7 @@ import Foundation
 
 /// Provider-independent OpenAI-compatible Chat Completions SSE adapter
 /// (works with OpenAI API, OpenRouter, Ollama, vLLM, LM Studio, Anthropic bridges, etc.).
-public actor GlideChatAgentProvider: GlideAgentProvider {
+public actor GlideChatAgentProvider: GlideToolChoiceProvider {
     public struct Configuration: Sendable {
         public let endpoint: URL
         public let model: String
@@ -51,6 +51,7 @@ public actor GlideChatAgentProvider: GlideAgentProvider {
     public func stop() async { stopped = true }
 
     public func runTurn(
+        toolChoice: GlideToolChoice,
         instructions: String,
         tools: [GlideToolDefinition],
         transcript: [GlideTranscriptItem],
@@ -77,7 +78,7 @@ public actor GlideChatAgentProvider: GlideAgentProvider {
             "model": config.model,
             "messages": messages,
             "tools": wireTools,
-            "tool_choice": tools.contains(GlideAgentDecision.tool) ? "required" : "auto",
+            "tool_choice": toolChoice.rawValue,
             "stream": true,
             "stream_options": ["include_usage": true]
         ]

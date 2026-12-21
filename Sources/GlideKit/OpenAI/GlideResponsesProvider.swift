@@ -12,7 +12,7 @@ import Foundation
 /// - Reuses one warm WebSocket with `previous_response_id` across turns.
 /// - Transparently reconnects and replays the image-pruned local transcript on
 ///   socket drop or token refresh (without ever replaying committed side effects).
-public actor GlideResponsesProvider: GlideAgentProvider {
+public actor GlideResponsesProvider: GlideToolChoiceProvider {
     public struct Configuration: Sendable {
         public let endpoint: URL
         public let model: String
@@ -101,6 +101,7 @@ public actor GlideResponsesProvider: GlideAgentProvider {
     }
 
     public func runTurn(
+        toolChoice: GlideToolChoice,
         instructions: String,
         tools: [GlideToolDefinition],
         transcript: [GlideTranscriptItem],
@@ -133,7 +134,8 @@ public actor GlideResponsesProvider: GlideAgentProvider {
                 instructions: instructions,
                 tools: tools,
                 items: itemsToSend,
-                previousResponseID: useIncremental ? previousResponseID : nil
+                previousResponseID: useIncremental ? previousResponseID : nil,
+                toolChoice: toolChoice
             )
 
             let task = socket ?? openSocket(token: token)
@@ -319,7 +321,8 @@ public actor GlideResponsesProvider: GlideAgentProvider {
         instructions: String,
         tools: [GlideToolDefinition],
         items: [GlideTranscriptItem],
-        previousResponseID: String?
+        previousResponseID: String?,
+        toolChoice: GlideToolChoice = .auto
     ) throws -> String {
         let wireTools: [[String: Any]] = try tools.map { tool in
             [
@@ -331,22 +334,13 @@ public actor GlideResponsesProvider: GlideAgentProvider {
         }
 
         let wireInput = encodeItems(items)
-        // Only enforce a tool call when the runtime has already restricted the
-        // catalog to the read-only probes requested by the last batch.
-        var requested = Set<String>()
-        for item in items.reversed() {
-            guard case .toolResult(let result) = item else { break }
-            requested.formUnion(result.nextObservations)
-        }
-        let probe = !tools.isEmpty && tools.allSatisfy { $0.isReadOnly && requested.contains($0.name) }
-
         var event: [String: Any] = [
             "type": "response.create",
             "model": model,
             "store": false,
             "instructions": instructions,
             "tools": wireTools,
-            "tool_choice": (probe || tools.contains(GlideAgentDecision.tool)) ? "required" : "auto",
+            "tool_choice": toolChoice.rawValue,
             "parallel_tool_calls": true,
             "input": wireInput
         ]

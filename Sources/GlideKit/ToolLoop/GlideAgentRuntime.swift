@@ -15,10 +15,12 @@ public actor GlideAgentRuntime {
         public let instructions: String
         /// Opt in for agents with function calling. Other hosts retain text completion.
         public let requiresFinishTool: Bool
+        public let modelOwnedCompletion: Bool
         public let repairsPerProgress: Int
 
-        public init(instructions: String, maxStepsPerTurn: Int = 25, repairsPerProgress: Int = 1, requiresFinishTool: Bool = false) {
-            self.requiresFinishTool = requiresFinishTool
+        public init(instructions: String, maxStepsPerTurn: Int = 25, repairsPerProgress: Int = 1, requiresFinishTool: Bool = false, modelOwnedCompletion: Bool = false) {
+            self.modelOwnedCompletion = modelOwnedCompletion
+            self.requiresFinishTool = requiresFinishTool && !modelOwnedCompletion
             self.repairsPerProgress = max(1, repairsPerProgress)
             self.instructions = instructions
             self.maxStepsPerTurn = maxStepsPerTurn
@@ -203,7 +205,9 @@ public actor GlideAgentRuntime {
             }
 
             do {
-                let turn = try await provider.runTurn(
+                let choice: GlideToolChoice = options.modelOwnedCompletion ? .auto : .legacy(tools: tools, items: transcript)
+                let turn = try await provider.invoke(
+                    toolChoice: choice,
                     instructions: options.instructions,
                     tools: tools,
                     transcript: transcript,
@@ -273,8 +277,10 @@ public actor GlideAgentRuntime {
                             isError: true,
                             interrupted: true
                         )
-                        requested.formUnion(result.nextObservations)
-                        verification.record(result)
+                        if !options.modelOwnedCompletion {
+                            requested.formUnion(result.nextObservations)
+                            verification.record(result)
+                        }
                         transcript.append(.toolResult(result))
                     }
                 }
@@ -289,6 +295,17 @@ public actor GlideAgentRuntime {
                 if !turn.toolCalls.isEmpty, let question = await verifier?.requiredUserDecision() {
                     guard !Task.isCancelled, (try? pipeline.ticket.check()) != nil else { return }
                     onEvent(.needsUser(question))
+                    return
+                }
+
+                if options.modelOwnedCompletion {
+                    guard turn.toolCalls.isEmpty else { continue }
+                    let answer = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if answer.isEmpty {
+                        onEvent(.incomplete("The model returned an empty response."))
+                    } else {
+                        onEvent(.finished(reply: answer, steps: step, toolCalls: totalToolCalls))
+                    }
                     return
                 }
 
@@ -461,5 +478,25 @@ public struct GlideRecoveryProgress<ID: Hashable & Sendable>: Sendable {
     /// Never perform a tool call or grant permission on the user's behalf.
     public mutating func deferQuestion(authorized: Bool, alternatives: Set<ID>) -> Bool {
         authorized && !alternatives.isEmpty && advance(pending: alternatives)
+    }
+}
+
+private extension GlideAgentProvider {
+    func invoke(
+        toolChoice: GlideToolChoice,
+        instructions: String,
+        tools: [GlideToolDefinition],
+        transcript: [GlideTranscriptItem],
+        incremental: [GlideTranscriptItem],
+        onToolCall: @escaping @Sendable (GlideToolCall) async -> Void,
+        onTextDelta: @escaping @Sendable (String) async -> Void,
+        onFirstToken: @escaping @Sendable () async -> Void
+    ) async throws -> GlideProviderTurn {
+        if let adapter = self as? any GlideToolChoiceProvider {
+            return try await adapter.runTurn(toolChoice: toolChoice, instructions: instructions, tools: tools, transcript: transcript, incremental: incremental,
+                          onToolCall: onToolCall, onTextDelta: onTextDelta, onFirstToken: onFirstToken)
+        }
+        return try await runTurn(instructions: instructions, tools: tools, transcript: transcript, incremental: incremental,
+                          onToolCall: onToolCall, onTextDelta: onTextDelta, onFirstToken: onFirstToken)
     }
 }

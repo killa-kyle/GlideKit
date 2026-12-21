@@ -127,3 +127,48 @@ public enum GlideAgentError: LocalizedError, Sendable {
         }
     }
 }
+
+/// Explicit wire instruction. The adapter never needs to recognize a tool name.
+public enum GlideToolChoice: String, Sendable {
+    case auto, required
+
+    static func legacy(tools: [GlideToolDefinition], items: [GlideTranscriptItem]) -> Self {
+        if tools.contains(GlideAgentDecision.tool) { return .required }
+        var requested = Set<String>()
+        for item in items.reversed() {
+            guard case .toolResult(let result) = item else { break }
+            requested.formUnion(result.nextObservations)
+        }
+        return !tools.isEmpty && tools.allSatisfy { $0.isReadOnly && requested.contains($0.name) }
+            ? .required : .auto
+    }
+}
+
+/// Existing external providers remain source-compatible.
+public protocol GlideToolChoiceProvider: GlideAgentProvider {
+    func runTurn(
+        toolChoice: GlideToolChoice,
+        instructions: String,
+        tools: [GlideToolDefinition],
+        transcript: [GlideTranscriptItem],
+        incremental: [GlideTranscriptItem],
+        onToolCall: @escaping @Sendable (GlideToolCall) async -> Void,
+        onTextDelta: @escaping @Sendable (String) async -> Void,
+        onFirstToken: @escaping @Sendable () async -> Void
+    ) async throws -> GlideProviderTurn
+}
+
+public extension GlideToolChoiceProvider {
+    func runTurn(
+        instructions: String,
+        tools: [GlideToolDefinition],
+        transcript: [GlideTranscriptItem],
+        incremental: [GlideTranscriptItem],
+        onToolCall: @escaping @Sendable (GlideToolCall) async -> Void,
+        onTextDelta: @escaping @Sendable (String) async -> Void,
+        onFirstToken: @escaping @Sendable () async -> Void
+    ) async throws -> GlideProviderTurn {
+        try await runTurn(toolChoice: .auto, instructions: instructions, tools: tools, transcript: transcript, incremental: incremental,
+                          onToolCall: onToolCall, onTextDelta: onTextDelta, onFirstToken: onFirstToken)
+    }
+}

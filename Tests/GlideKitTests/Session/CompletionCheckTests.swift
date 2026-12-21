@@ -276,7 +276,8 @@ extension CompletionCheckTests {
         let ask = GlideTranscriptItem.toolResult(.init(callID: "1", output: "", nextObservations: ["read"]))
         func choice(_ tools: [GlideToolDefinition], _ items: [GlideTranscriptItem]) throws -> String? {
             let json = try GlideResponsesProvider.buildCreateEvent(model: "test", reasoningEffort: nil,
-                instructions: "", tools: tools, items: items, previousResponseID: nil)
+                instructions: "", tools: tools, items: items, previousResponseID: nil,
+                toolChoice: .legacy(tools: tools, items: items))
             return (try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])?["tool_choice"] as? String
         }
         XCTAssertEqual(try choice([read], [ask]), "required")

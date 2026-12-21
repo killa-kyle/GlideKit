@@ -4,13 +4,13 @@ import GlideHarness
 import Foundation
 
 /// Control messages belong to the inference session, never to the desktop executor.
-public struct GlideAgentDecision: Decodable {
+struct GlideAgentDecision: Decodable {
     enum Outcome: String, Decodable { case completed, blocked }
     let outcome: Outcome
     let answer: String
     let evidence: String
 
-    public static let tool = try! GlideToolDefinition(
+    static let tool = try! GlideToolDefinition(
         name: "finish_task",
         description: "Call alone after reviewing results. Complete only when the user's goal is met. Blocked requires a concrete obstacle after reasonable alternatives. Use the host's question tool for a necessary user choice.",
         parameters: [
