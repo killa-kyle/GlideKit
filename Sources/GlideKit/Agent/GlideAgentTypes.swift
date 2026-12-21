@@ -91,16 +91,18 @@ public struct GlideToolResult: Sendable, Equatable {
     /// observations, but withhold writes until the next provider turn.
     public let requiresReplan: Bool
     public let recovery: GlideInputRecovery?
+    public let recoveries: [GlideInputRecovery]
     /// Host-requested read-only tools for the next decision only.
     public let nextObservations: Set<String>
 
     public init(callID: String, output: String, images: [GlideImageAttachment] = [],
                 isError: Bool = false, interrupted: Bool = false, effect: GlideEffectReceipt? = nil, effects: [GlideEffectReceipt] = [],
-                recovery: GlideInputRecovery? = nil, requiresReplan: Bool = false,
+                recovery: GlideInputRecovery? = nil, recoveries: [GlideInputRecovery] = [], requiresReplan: Bool = false,
                 nextObservations: Set<String> = []) {
         self.nextObservations = nextObservations
         self.requiresReplan = requiresReplan
-        self.recovery = recovery
+        self.recovery = recovery ?? recoveries.first
+        self.recoveries = recoveries + (recovery.map { [$0] } ?? [])
         self.callID = callID
         self.output = output
         self.images = images
@@ -137,7 +139,7 @@ public enum GlideTranscriptItem: Sendable, Equatable {
                 if remaining <= 0 {
                     result[index] = .toolResult(GlideToolResult(
                         callID: r.callID, output: r.output, images: [],
-                        isError: r.isError, interrupted: r.interrupted, effects: r.effects, recovery: r.recovery,
+                        isError: r.isError, interrupted: r.interrupted, effects: r.effects, recoveries: r.recoveries,
                         requiresReplan: r.requiresReplan, nextObservations: r.nextObservations))
                 } else if r.images.count <= remaining {
                     remaining -= r.images.count
@@ -145,7 +147,7 @@ public enum GlideTranscriptItem: Sendable, Equatable {
                     result[index] = .toolResult(GlideToolResult(
                         callID: r.callID, output: r.output,
                         images: Array(r.images.suffix(remaining)),
-                        isError: r.isError, interrupted: r.interrupted, effects: r.effects, recovery: r.recovery,
+                        isError: r.isError, interrupted: r.interrupted, effects: r.effects, recoveries: r.recoveries,
                         requiresReplan: r.requiresReplan, nextObservations: r.nextObservations))
                     remaining = 0
                 }

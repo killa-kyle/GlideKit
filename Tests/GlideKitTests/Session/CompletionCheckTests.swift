@@ -298,4 +298,25 @@ extension CompletionCheckTests {
         evidence.protect(wanted)
         XCTAssertFalse(evidence.matchesDelivery(items: [wanted], folder: folder, destinations: outputs))
     }
+
+    func testVerifiedAlternateRouteCanDischargeMultipleSupersededBarriersOnlyWhenSuccessful() {
+        var check = GlideCompletionCheck()
+        check.record(.init(callID: "1", output: "", isError: true, recovery: .blocked(scope: "finder:10", reason: "focus lost")))
+        check.record(.init(callID: "2", output: "", isError: true, recovery: .blocked(scope: "finder:11", reason: "rename stalled")))
+        check.record(.init(callID: "3", output: "", isError: true, recovery: .blocked(scope: "editor:20", reason: "editor blocked")))
+
+        // Errored or interrupted results cannot discharge barriers.
+        check.record(.init(callID: "4", output: "", isError: true, recoveries: [.resumed(scope: "finder:10"), .resumed(scope: "finder:11")]))
+        XCTAssertEqual(check.concern(reply: "done"), "editor blocked")
+        check.record(.init(callID: "5", output: "", interrupted: true, recoveries: [.resumed(scope: "finder:10"), .resumed(scope: "finder:11")]))
+        XCTAssertEqual(check.concern(reply: "done"), "editor blocked")
+
+        // Successful verified delivery discharges only the superseded Finder scopes.
+        check.record(.init(callID: "6", output: "delivered", recoveries: [.resumed(scope: "finder:10"), .resumed(scope: "finder:11")]))
+        XCTAssertEqual(check.concern(reply: "done"), "editor blocked")
+
+        // Discharging the remaining editor scope clears all concerns.
+        check.record(.init(callID: "7", output: "resumed", recovery: .resumed(scope: "editor:20")))
+        XCTAssertNil(check.concern(reply: "done"))
+    }
 }

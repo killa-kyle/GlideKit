@@ -468,15 +468,17 @@ struct GlideCompletionCheck {
     }
 
     mutating func record(_ result: GlideToolResult) {
-        switch result.recovery {
-        case let .blocked(scope, reason) where !result.interrupted:
-            barriers[scope] = reason
-        case let .uncovered(scope, reason) where !result.interrupted && !result.isError:
-            guard barriers[scope] != nil else { break }
-            barriers[scope] = reason
-        case let .resumed(scope) where !result.interrupted && !result.isError:
-            barriers.removeValue(forKey: scope)
-        default: break
+        for item in result.recoveries {
+            switch item {
+            case let .blocked(scope, reason) where !result.interrupted:
+                barriers[scope] = reason
+            case let .uncovered(scope, reason) where !result.interrupted && !result.isError:
+                guard barriers[scope] != nil else { break }
+                barriers[scope] = reason
+            case let .resumed(scope) where !result.interrupted && !result.isError:
+                barriers.removeValue(forKey: scope)
+            default: break
+            }
         }
         for effect in result.effects {
             switch effect {
