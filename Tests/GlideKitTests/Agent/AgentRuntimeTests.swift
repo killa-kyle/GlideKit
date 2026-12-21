@@ -367,3 +367,41 @@ extension AgentRuntimeTests {
         }
     }
 }
+
+extension AgentRuntimeTests {
+    func testInterruptedMutationDrainsBeforeContextAndSurvivesStopOrSteering() async {
+        for stop in [false, true] {
+            let provider = MockProvider(turns: [
+                .init(emitCalls: [{ .init(id: "edit", name: "act", arguments: Data()) }],
+                      delayAfterCallsMS: stop ? 0 : 2000, text: ""),
+                .init(emitCalls: [], delayAfterCallsMS: 0, text: "Confirmed")
+            ])
+            let started = XCTestExpectation(description: "dispatched")
+            let order = OSAllocatedUnfairLock(initialState: [String]())
+            let executor = MockExecutor { call, ticket in
+                started.fulfill()
+                while (try? ticket.check()) != nil { await Task.yield() }
+                order.withLock { $0.append("drained") }
+                return .init(callID: call.id, output: "Dispatched edit", isError: true, interrupted: true)
+            }
+            let runtime = GlideAgentRuntime(provider: provider, executor: executor, options: .init(instructions: ""))
+            let first = Task { await runtime.submit("Edit") }
+            await fulfillment(of: [started], timeout: 2)
+            if stop { await runtime.stop() }
+            await runtime.submit("Check", contextProvider: {
+                order.withLock { $0.append("snapshot") }
+                return "Fresh window"
+            })
+            await first.value
+            XCTAssertEqual(order.withLock { $0 }, ["drained", "snapshot"])
+            let input = await provider.recordedTranscripts.last ?? []
+            guard input.count >= 2, case .toolResult(let receipt) = input[input.count-2],
+                  case .user(let text, _) = input.last else { return XCTFail("Missing receipt or update") }
+            XCTAssertEqual(receipt.output, "Dispatched edit")
+            XCTAssertTrue(text.contains("Earlier actions may already have taken effect"))
+            XCTAssertTrue(text.hasSuffix("Fresh window"))
+            let ids = await executor.executedIDs
+            XCTAssertEqual(ids, ["edit"])
+        }
+    }
+}

@@ -35,6 +35,8 @@ public actor GlideAgentRuntime {
     /// connection has already processed (including its own last assistant turn).
     private var providerSyncedCount = 0
     private var activeTask: Task<Void, Never>?
+    private var interruptedMutation = false
+    private var settleUntil: ContinuousClock.Instant?
     private var needsReconnect = false
     private var intent: UInt64 = 0
     private var runGeneration: UInt64 = 0
@@ -56,7 +58,8 @@ public actor GlideAgentRuntime {
     /// Start or continue the conversation with a new user message.
     /// If a run is already active, interrupts it cleanly (preserving committed
     /// tool receipts) and steers immediately with the new message.
-    public func submit(_ text: String, context: String? = nil, images: [GlideImageAttachment] = []) async {
+    public func submit(_ text: String, context: String? = nil, images: [GlideImageAttachment] = [],
+                       contextProvider: (@Sendable () async -> String?)? = nil) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !Task.isCancelled else { return }
         intent &+= 1
@@ -75,8 +78,20 @@ public actor GlideAgentRuntime {
             providerSyncedCount = 0
         }
 
+        // A replacement submission can supersede this one at any suspension.
+        if let deadline = settleUntil, deadline > .now {
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard request == intent, !Task.isCancelled else { return }
+        }
+        let fresh = await contextProvider?()
+        guard request == intent, !Task.isCancelled else { return }
         var composed = steering ? "[User interrupted with update]: " + trimmed : trimmed
-        if let context, !context.isEmpty {
+        if interruptedMutation {
+            composed += "\n\nEarlier actions may already have taken effect before interruption. Inspect current desktop/window state before repeating any mutating action."
+        }
+        interruptedMutation = false
+        settleUntil = nil
+        if let context = fresh ?? context, !context.isEmpty {
             composed += "\n\n" + context
         }
         transcript.append(.user(text: composed, images: images))
@@ -111,6 +126,8 @@ public actor GlideAgentRuntime {
         await interruptCurrent(reason: "Conversation cleared")
         guard request == intent else { return }
         needsReconnect = false
+        interruptedMutation = false
+        settleUntil = nil
         transcript.removeAll()
         providerSyncedCount = 0
         await (executor as? any GlideTurnVerifier)?.resetSession()
@@ -134,7 +151,9 @@ public actor GlideAgentRuntime {
     }
 
     private func runLoop(generation: UInt64, goal: String, steering: Bool) async {
+        var mutated = false
         defer {
+            if Task.isCancelled && mutated { interruptedMutation = true }
             if runGeneration == generation {
                 isRunning = false
                 activeTask = nil
@@ -208,6 +227,11 @@ public actor GlideAgentRuntime {
                     await pipeline.enqueueIfMissing(call)
                 }
                 var resultsByID = await pipeline.finish()
+                let dispatched = await pipeline.dispatchedMutation
+                if dispatched {
+                    mutated = true
+                    if Task.isCancelled { noteInterruptedMutation() }
+                }
                 // A streamed action before a terminal call may already have run.
                 // Pair every call with a receipt and require a separate decision.
                 var decision: GlideAgentDecision?
@@ -346,8 +370,14 @@ public actor GlideAgentRuntime {
 
     /// Preserve any tool calls that already executed before a cancellation or transport error
     /// so the model never replays a committed edit after reconnect or steering.
+    private func noteInterruptedMutation() {
+        interruptedMutation = true
+        settleUntil = ContinuousClock.now.advanced(by: .milliseconds(250))
+    }
+
     private func reconcilePartialTurn(pipeline: TurnToolPipeline) async {
         let completed = await pipeline.cancelAndDrainCompleted()
+        if await pipeline.dispatchedMutation { noteInterruptedMutation() }
         if !completed.isEmpty {
             transcript.append(.assistant(text: "", toolCalls: completed.map(\.0)))
             for (_, result) in completed {
@@ -377,6 +407,7 @@ actor TurnToolPipeline {
     private var pendingStream: AsyncStream<GlideToolCall>?
     private var worker: Task<Void, Never>?
     private var halted = false
+    private(set) var dispatchedMutation = false
     private var writesBlocked = false
     private let observationsOnly: Bool
     private let terminalName: String?
@@ -488,6 +519,7 @@ actor TurnToolPipeline {
 
         let start = ContinuousClock.now
         onEvent(.toolStarted(call))
+        dispatchedMutation = true
         let result = await executor.execute(call, ticket: ticket)
         let elapsed = start.duration(to: .now)
         onEvent(.toolFinished(call, result, elapsed))
