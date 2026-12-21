@@ -19,6 +19,9 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider {
         public let reasoningEffort: String?
         public let timeout: Duration
         public let maxRetainedImages: Int
+        /// One sample per transport attempt, including silent retries and interruptions.
+        /// Nil usage means the provider did not supply a receipt.
+        public let onAttempt: (@Sendable (_ retry: Bool, _ usage: GlideResponseUsage?) -> Void)?
         public let tokenProvider: @Sendable () async throws -> String
 
         public init(
@@ -27,6 +30,7 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider {
             reasoningEffort: String? = "low",
             timeout: Duration = .seconds(60),
             maxRetainedImages: Int = 3,
+            onAttempt: (@Sendable (Bool, GlideResponseUsage?) -> Void)? = nil,
             tokenProvider: @escaping @Sendable () async throws -> String
         ) {
             self.endpoint = endpoint
@@ -34,6 +38,7 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider {
             self.reasoningEffort = reasoningEffort
             self.timeout = timeout
             self.maxRetainedImages = maxRetainedImages
+            self.onAttempt = onAttempt
             self.tokenProvider = tokenProvider
         }
     }
@@ -140,11 +145,14 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider {
 
             let task = socket ?? openSocket(token: token)
             var receivedAnyOutput = false
+            var receipt: GlideResponseUsage?
+            defer { config.onAttempt?(attempt > 0, receipt) }
 
             do {
                 let turn = try await performExchange(
                     task: task,
                     payload: payload,
+                    onReceipt: { receipt = $0 },
                     onAnyOutput: { receivedAnyOutput = true },
                     onToolCall: onToolCall,
                     onTextDelta: onTextDelta,
@@ -183,6 +191,7 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider {
     private func performExchange(
         task: URLSessionWebSocketTask,
         payload: String,
+        onReceipt: (GlideResponseUsage) -> Void,
         onAnyOutput: () -> Void,
         onToolCall: @escaping @Sendable (GlideToolCall) async -> Void,
         onTextDelta: @escaping @Sendable (String) async -> Void,
@@ -270,6 +279,7 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider {
                     previousResponseID = responseID
                     let usage = (response["usage"] is [String: Any]) ? GlideResponseUsage(response: response) : nil
 
+                    if let usage { onReceipt(usage) }
                     // Backfill final text or any calls that were only present in the terminal object.
                     if let output = response["output"] as? [[String: Any]] {
                         var finalText = ""
@@ -300,6 +310,9 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider {
                     return GlideProviderTurn(text: textBuffer, toolCalls: calls, usage: usage)
 
                 case "error", "response.failed", "response.incomplete", "response.refusal.done":
+                    if let response = event["response"] as? [String: Any], response["usage"] is [String: Any] {
+                        onReceipt(GlideResponseUsage(response: response))
+                    }
                     let rejection = GlideProviderRejection.classify(type, event)
                     let errObj = (event["error"] ?? (event["response"] as? [String: Any])?["error"]) as? [String: Any]
                     let detail = errObj?["message"] as? String ?? ""
