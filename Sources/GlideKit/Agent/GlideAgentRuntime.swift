@@ -10,8 +10,10 @@ public actor GlideAgentRuntime {
     public struct Options: Sendable {
         public let maxStepsPerTurn: Int
         public let instructions: String
+        public let repairsPerProgress: Int
 
-        public init(instructions: String, maxStepsPerTurn: Int = 25) {
+        public init(instructions: String, maxStepsPerTurn: Int = 25, repairsPerProgress: Int = 1) {
+            self.repairsPerProgress = max(1, repairsPerProgress)
             self.instructions = instructions
             self.maxStepsPerTurn = maxStepsPerTurn
         }
@@ -139,7 +141,7 @@ public actor GlideAgentRuntime {
         let verifier = executor as? any GlideTurnVerifier
         await verifier?.beginTurn(goal: goal, steering: steering)
         var totalToolCalls = 0
-        var verification = GlideCompletionCheck()
+        var verification = GlideCompletionCheck(repairsPerProgress: options.repairsPerProgress)
         let catalog = executor.tools
         var requested = Set<String>()
 
@@ -232,7 +234,7 @@ public actor GlideAgentRuntime {
                 // No tool calls means the model produced its final answer or question.
                 if turn.toolCalls.isEmpty {
                     let reply = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let assessment = await verifier?.assessment() ?? .complete
+                    let assessment = await verifier?.assessment(reply: reply) ?? .complete
                     guard !Task.isCancelled, (try? ticket.check()) != nil else { return }
                     let hostReason: String?
                     let pending: Set<String>
@@ -458,9 +460,13 @@ struct GlideCompletionCheck {
     private enum Obligation: Hashable {
         case effect(String), barrier(String), host(String)
     }
-    private var progress = GlideRecoveryProgress<Obligation>()
+    private var progress: GlideRecoveryProgress<Obligation>
 
-    /// One initial correction. Subsequent corrections require a distinct,
+    init(repairsPerProgress: Int = 1) {
+        progress = .init(attemptsPerProgress: repairsPerProgress)
+    }
+
+    /// After the initial allowance, more corrections require a distinct,
     /// resolved outcome. Reopening the same blocker cannot buy another retry.
     mutating func allowRepair(pending: Set<String> = []) -> Bool {
         let targets = Set(outstanding.keys.map(Obligation.effect)
@@ -500,19 +506,29 @@ struct GlideCompletionCheck {
     }
 }
 
-/// One chance to correct, then only on distinct progress. Keep a separate
+/// Replenish the correction allowance only on distinct progress. Keep a separate
 /// instance per decision point and reset it when the user changes goals.
 public struct GlideRecoveryProgress<ID: Hashable & Sendable>: Sendable {
     private var previous: Set<ID>?
     private var credited = Set<ID>()
-    public init() {}
+    private let attemptsPerProgress: Int
+    private var remaining = 0
+
+    public init(attemptsPerProgress: Int = 1) {
+        self.attemptsPerProgress = max(1, attemptsPerProgress)
+    }
 
     public mutating func advance(pending: Set<ID>) -> Bool {
         if let previous {
             let resolved = previous.subtracting(pending).subtracting(credited)
-            guard !resolved.isEmpty else { return false }
+            guard !resolved.isEmpty else {
+                guard remaining > 0 else { return false }
+                remaining -= 1
+                return true
+            }
             credited.formUnion(resolved)
         }
+        remaining = attemptsPerProgress - 1
         previous = pending
         return true
     }

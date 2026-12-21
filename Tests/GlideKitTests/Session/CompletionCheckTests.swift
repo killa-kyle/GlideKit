@@ -404,3 +404,16 @@ extension CompletionCheckTests {
         XCTAssertEqual(GlideOutcomeAssessment.evaluate(.init(goal: scratchGoal, unsavedEdits: [doc])), .complete)
     }
 }
+
+extension CompletionCheckTests {
+    func testSecondRouteAndOnlyVerifiedProgressRefillsBudget() {
+        var check = GlideCompletionCheck(repairsPerProgress: 2)
+        XCTAssertTrue(check.allowRepair(pending: ["source", "output"]))
+        XCTAssertTrue(check.allowRepair(pending: ["source", "output", "noise"]))
+        XCTAssertFalse(check.allowRepair(pending: ["source", "output"]))
+        XCTAssertTrue(check.allowRepair(pending: ["output"]))
+        XCTAssertTrue(check.allowRepair(pending: ["output"]))
+        XCTAssertFalse(check.allowRepair(pending: ["source", "output"]))
+        XCTAssertFalse(check.allowRepair(pending: ["output"]))
+    }
+}

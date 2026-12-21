@@ -7,6 +7,7 @@ public protocol GlideTurnVerifier: GlideToolExecutor {
     func resetSession() async
     func completionConcern() async -> String?
     func assessment() async -> GlideTurnAssessment
+    func assessment(reply: String) async -> GlideTurnAssessment
     func requiredUserDecision() async -> String?
 }
 
@@ -20,6 +21,7 @@ public enum GlideTurnAssessment: Sendable, Equatable {
 
 public extension GlideTurnVerifier {
     func resetSession() async {}
+    func assessment(reply: String) async -> GlideTurnAssessment { await assessment() }
     func requiredUserDecision() async -> String? { nil }
     func assessment() async -> GlideTurnAssessment {
         guard let reason = await completionConcern() else { return .complete }
