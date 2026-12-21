@@ -69,11 +69,38 @@ public struct GlidePathGrant: Sendable {
         return Self.regularID(url) == id
     }
 
+    public func allowsHandoff(from folder: URL, to file: URL) -> Bool {
+        file.deletingLastPathComponent().path == folder.path && allowsRead(file)
+    }
+
     /// Existing output is permitted only for an idempotent receipt check.
     /// Actual delivery remains exclusive and verifies the created file identity.
     public func namesOutput(_ url: URL) -> Bool {
         let folder = url.deletingLastPathComponent()
         guard allowedDestinations.contains(url), let id = parents[folder], Self.safe(url) else { return false }
         return Self.directoryID(folder) == id
+    }
+}
+
+extension GlidePathGrant {
+    /// Observation only. A different URL does not establish ownership or grant writes.
+    public func copyStatus(original: URL, active: URL?, panel: String?, writableName: String?) -> String {
+        var facts = ["Copy transition pending."]
+        if let panel { facts.append("Focused panel \(panel).") }
+        if let writableName {
+            facts.append("Focused writable Name field \(String(reflecting: String(writableName.prefix(255)))).")
+        }
+        if let active {
+            let identity = active == original ? "original" :
+                (FileManager.default.fileExists(atPath: active.path) ? "different file on disk" : "different URL, file unconfirmed")
+            facts.append("Active document \(String(reflecting: active.lastPathComponent)) (\(identity)).")
+        } else {
+            facts.append("No active document URL. Save unconfirmed.")
+        }
+        for url in allowedDestinations.sorted(by: { $0.path < $1.path }).prefix(5) where namesOutput(url) {
+            let state = FileManager.default.fileExists(atPath: url.path) ? "exists" : "not observed"
+            facts.append("Destination \(String(reflecting: url.path)) \(state).")
+        }
+        return facts.joined(separator: " ")
     }
 }

@@ -264,3 +264,19 @@ public extension GlidePathGrant {
         return Self(read: sources, create: GlideFileDelivery.explicitMissingDestinations(in: request), folders: folders)
     }
 }
+
+public extension GlidePathGrant {
+    /// Scope metadata only. The host rechecks permissions and identity at use.
+    func capabilitySummary(delivered: Set<URL> = []) -> String {
+        let inputs = allowedReadFiles.keys.map(\.path).sorted()
+        let outputs = allowedDestinations.subtracting(delivered).map(\.path).sorted()
+        let completed = allowedDestinations.intersection(delivered).map(\.path).sorted()
+        var lines = [String]()
+        for (label, paths) in [("Named inputs (inspect_files for plain text)", inputs),
+                               ("Output paths (deliver_file)", outputs),
+                               ("Previously delivered", completed)] where !paths.isEmpty {
+            lines.append(label + " " + String(reflecting: Array(paths.prefix(20))))
+        }
+        return lines.joined(separator: "\n")
+    }
+}

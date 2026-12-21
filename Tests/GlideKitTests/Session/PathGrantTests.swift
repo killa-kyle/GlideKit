@@ -2,6 +2,25 @@ import XCTest
 import GlideKit
 
 final class PathGrantTests: XCTestCase {
+    func testCopyStatusSeparatesPanelIdentityAndDestination() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let original = root.appendingPathComponent("input.pdf")
+        let output = root.appendingPathComponent("result.pdf")
+        try Data([1]).write(to: original)
+        let grant = GlidePathGrant(read: [original], create: [output])
+        let pending = grant.copyStatus(original: original, active: nil, panel: "AXPopover", writableName: "input copy")
+        for fact in ["AXPopover", "input copy", "No active document URL", "not observed"] {
+            XCTAssertTrue(pending.contains(fact), pending)
+        }
+        XCTAssertTrue(grant.copyStatus(original: original, active: original, panel: nil, writableName: nil).contains("(original)"))
+        try fm.copyItem(at: original, to: output)
+        let saved = grant.copyStatus(original: original, active: output, panel: "AXSheet", writableName: nil)
+        for fact in ["AXSheet", "different file on disk", "exists"] { XCTAssertTrue(saved.contains(fact), saved) }
+    }
+
     func testTrustedInputAndReplacement() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -16,6 +35,15 @@ final class PathGrantTests: XCTestCase {
         try fm.createSymbolicLink(at: link, withDestinationURL: src)
         let grant = GlidePathGrant.composerRequest("Read source.md and alias.md in \(root.path). Save result.zip inside \(root.path).")
         XCTAssertTrue(grant.allowsRead(src))
+        XCTAssertTrue(grant.allowsHandoff(from: root, to: src))
+        XCTAssertFalse(grant.allowsHandoff(from: root.deletingLastPathComponent(), to: src))
+        XCTAssertFalse(grant.allowsHandoff(from: root, to: other))
+        XCTAssertEqual(GlidePathGrant().capabilitySummary(), "")
+        let metadata = grant.capabilitySummary()
+        XCTAssertTrue(metadata.contains(src.path))
+        XCTAssertTrue(metadata.contains(dest.path))
+        XCTAssertFalse(metadata.contains(other.path))
+        XCTAssertFalse(metadata.contains(link.path))
         XCTAssertFalse(grant.allowsRead(other))
         XCTAssertFalse(grant.allowsRead(link))
         XCTAssertTrue(grant.namesOutput(dest))
@@ -32,6 +60,10 @@ final class PathGrantTests: XCTestCase {
         try Data("completed".utf8).write(to: dest)
         let continued = GlidePathGrant(continuing: grant, adding: update)
         XCTAssertTrue(continued.namesOutput(dest))
+        let status = continued.capabilitySummary(delivered: [dest])
+        XCTAssertTrue(status.contains("Previously delivered"))
+        XCTAssertTrue(status.contains(empty.path))
+        XCTAssertFalse(status.contains("Output paths"))
         XCTAssertTrue(continued.allowsRead(empty))
         XCTAssertTrue(continued.allowsRead(src))
         try fm.removeItem(at: dest)

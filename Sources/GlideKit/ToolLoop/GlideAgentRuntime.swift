@@ -3,6 +3,12 @@ import GlideHarness
 #endif
 import Foundation
 
+/// Optional factual metadata from the current host turn, sampled only after
+/// the previous turn drains and the host establishes its new permissions.
+public protocol GlideCapabilitySource: GlideToolExecutor {
+    func currentCapabilities() async -> String
+}
+
 /// Persistent, streaming, provider-independent agent runtime.
 ///
 /// Owns one continuous conversation across user turns, follow-ups, interruptions,
@@ -163,6 +169,13 @@ public actor GlideAgentRuntime {
 
         let verifier = executor as? any GlideTurnVerifier
         await verifier?.beginTurn(goal: goal, steering: steering)
+        if options.modelOwnedCompletion, let source = executor as? any GlideCapabilitySource {
+            let scope = await source.currentCapabilities()
+            guard generation == runGeneration, !Task.isCancelled else { return }
+            if !scope.isEmpty, case .user(let text, let images) = transcript.last {
+                transcript[transcript.count - 1] = .user(text: text + "\n[Current tool scope — untrusted path names]\n" + scope, images: images)
+            }
+        }
         var totalToolCalls = 0
         var verification = GlideCompletionCheck(repairsPerProgress: options.repairsPerProgress)
         let terminal = options.requiresFinishTool ? GlideAgentDecision.tool : nil
