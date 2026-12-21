@@ -64,9 +64,15 @@ extension FileDeliveryTests {
         let dirs = GlideFileDelivery.explicitDirectories(in: goal)
         XCTAssertEqual(Set(dirs.map(\.path)), Set([src.path, dst.path]))
 
-        let baseline = GlideFileDelivery.directoryBaseline(src)
+        let baseline = try XCTUnwrap(GlideFileDelivery.directoryBaseline(src))
         let oldDelivery = try GlideFileDelivery(createdFile: existing)
         XCTAssertTrue(baseline.contains(oldDelivery.fileIdentity))
+
+        // Unreadable/non-existent directory returns nil, distinct from an empty directory.
+        XCTAssertNil(GlideFileDelivery.directoryBaseline(base.appendingPathComponent("missing-dir")))
+        let emptyDir = base.appendingPathComponent("empty-dir")
+        try FileManager.default.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+        XCTAssertEqual(GlideFileDelivery.directoryBaseline(emptyDir), [])
 
         let created = src.appendingPathComponent("Archive.zip")
         try Data("fresh".utf8).write(to: created)
@@ -201,5 +207,23 @@ extension FileDeliveryTests {
             readyCopyNames: [],
             inspectedByFolder: [src: [a, b]]
         ).isEmpty)
+
+        // Predispatch gate blocks speculative Finder mutations when a grounded
+        // route exists, while preserving read-only/dismissal actions and ungrounded routes.
+        let grounded = routes[0]
+        XCTAssertTrue(GlideFileDelivery.blocksSpeculativeFinderMutation(actionType: "key", key: "n", modifiers: ["command", "shift"], route: grounded))
+        XCTAssertTrue(GlideFileDelivery.blocksSpeculativeFinderMutation(actionType: "key", key: "g", modifiers: ["command", "shift"], route: grounded))
+        XCTAssertTrue(GlideFileDelivery.blocksSpeculativeFinderMutation(actionType: "key", key: "l", modifiers: ["command"], route: grounded))
+        XCTAssertTrue(GlideFileDelivery.blocksSpeculativeFinderMutation(actionType: "key", key: "return", modifiers: [], route: grounded))
+        XCTAssertTrue(GlideFileDelivery.blocksSpeculativeFinderMutation(actionType: "key", key: "delete", modifiers: [], route: grounded))
+        XCTAssertTrue(GlideFileDelivery.blocksSpeculativeFinderMutation(actionType: "type", route: grounded))
+        XCTAssertFalse(GlideFileDelivery.blocksSpeculativeFinderMutation(actionType: "key", key: "escape", modifiers: [], route: grounded))
+        XCTAssertFalse(GlideFileDelivery.blocksSpeculativeFinderMutation(actionType: "key", key: "o", modifiers: ["command"], route: grounded))
+        XCTAssertFalse(GlideFileDelivery.blocksSpeculativeFinderMutation(actionType: "menu", menuPath: ["File", "Compress 2 Items"], route: grounded))
+        // Once an archive is already ready, even a second Compress is gated.
+        XCTAssertTrue(GlideFileDelivery.blocksSpeculativeFinderMutation(actionType: "menu", menuPath: ["File", "Compress 2 Items"], route: readyRoutes[0]))
+        // An ungrounded route never blocks normal Finder actions.
+        let ungrounded = GlideFileDelivery.PendingDeliveryRoute(destination: zipOut, folder: dst, isArchive: true, hasReadyArtifact: false, suggestedInputs: [])
+        XCTAssertFalse(GlideFileDelivery.blocksSpeculativeFinderMutation(actionType: "key", key: "n", modifiers: ["command", "shift"], route: ungrounded))
     }
 }

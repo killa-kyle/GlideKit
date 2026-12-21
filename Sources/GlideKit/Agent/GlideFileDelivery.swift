@@ -55,11 +55,13 @@ public struct GlideFileDelivery: Sendable {
 
     /// Snapshot regular-file identities already present in an explicitly named
     /// directory before a turn mutates anything, so pre-existing files are never
-    /// mistaken for turn-created artifacts.
-    public static func directoryBaseline(_ folder: URL) -> Set<FileIdentity> {
-        guard let dir = try? directory(folder) else { return [] }
+    /// mistaken for turn-created artifacts. Returns `nil` when the directory
+    /// cannot be read cleanly, distinguishing an unreadable baseline from an
+    /// empty directory.
+    public static func directoryBaseline(_ folder: URL) -> Set<FileIdentity>? {
+        guard let dir = try? directory(folder) else { return nil }
         defer { close(dir.fd) }
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return [] }
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return nil }
         var result = Set<FileIdentity>()
         for name in names {
             if let id = regular(dir.fd, name) { result.insert(id) }
@@ -446,5 +448,45 @@ public extension GlideFileDelivery {
             ))
         }
         return routes
+    }
+
+    /// Gate speculative mutating/navigation Finder UI commands at shared
+    /// predispatch before posting events when a fully grounded, authorized
+    /// `deliver_file` route already exists for that folder. Retains read-only
+    /// actions, panel dismissal, and a first-time reconciled `Compress`.
+    static func blocksSpeculativeFinderMutation(
+        actionType: String,
+        key: String? = nil,
+        modifiers: [String]? = nil,
+        menuPath: [String]? = nil,
+        route: PendingDeliveryRoute
+    ) -> Bool {
+        guard route.hasReadyArtifact || !route.suggestedInputs.isEmpty else { return false }
+        let mods = Set((modifiers ?? []).map { $0.lowercased() })
+        switch actionType {
+        case "type":
+            return true
+        case "key":
+            guard let k = key?.lowercased() else { return false }
+            if k == "escape" || k == "space" { return false }
+            if k == "o", mods == ["command"] { return false }
+            if k == "return", mods.isEmpty { return true }
+            if k == "delete" || k == "backspace" { return true }
+            if mods.contains("command") {
+                if ["c", "v", "x", "d", "l", "n", "g"].contains(k) { return true }
+            }
+            return false
+        case "menu":
+            let leaf = (menuPath?.last ?? "")
+                .trimmingCharacters(in: CharacterSet(charactersIn: ".… "))
+                .lowercased()
+            if leaf.hasPrefix("compress") {
+                return route.hasReadyArtifact
+            }
+            return ["new folder", "duplicate", "make alias", "move to trash", "rename",
+                    "go to folder", "paste", "move item here", "copy"].contains(leaf)
+        default:
+            return false
+        }
     }
 }
