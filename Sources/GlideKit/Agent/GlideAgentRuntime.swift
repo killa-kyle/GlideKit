@@ -353,13 +353,11 @@ public actor GlideAgentRuntime {
             } catch is CancellationError {
                 await reconcilePartialTurn(pipeline: pipeline)
                 return
-            } catch let error as GlideAgentError {
-                await reconcilePartialTurn(pipeline: pipeline)
-                if case .cancelled = error { return }
-                onEvent(.failed(error.localizedDescription))
-                return
             } catch {
                 await reconcilePartialTurn(pipeline: pipeline)
+                if case GlideAgentError.cancelled = error { return }
+                // URLSession can report a socket error when steering cancels a stream.
+                guard !Task.isCancelled, (try? ticket.check()) != nil else { return }
                 onEvent(.failed(error.localizedDescription))
                 return
             }

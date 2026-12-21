@@ -7,6 +7,7 @@ final class AgentRuntimeTests: XCTestCase {
         struct ScriptedTurn: Sendable {
             let emitCalls: [@Sendable () async -> GlideToolCall]
             let delayAfterCallsMS: UInt64
+            var socketErrorOnCancel = false
             let text: String
         }
 
@@ -45,7 +46,11 @@ final class AgentRuntimeTests: XCTestCase {
                 await onToolCall(call)
             }
             if next.delayAfterCallsMS > 0 {
-                try await Task.sleep(for: .milliseconds(next.delayAfterCallsMS))
+                do { try await Task.sleep(for: .milliseconds(next.delayAfterCallsMS)) }
+                catch {
+                    if next.socketErrorOnCancel { throw URLError(.networkConnectionLost) }
+                    throw error
+                }
             }
             if !next.text.isEmpty {
                 await onTextDelta(next.text)
@@ -373,7 +378,7 @@ extension AgentRuntimeTests {
         for stop in [false, true] {
             let provider = MockProvider(turns: [
                 .init(emitCalls: [{ .init(id: "edit", name: "act", arguments: Data()) }],
-                      delayAfterCallsMS: stop ? 0 : 2000, text: ""),
+                      delayAfterCallsMS: stop ? 0 : 2000, socketErrorOnCancel: true, text: ""),
                 .init(emitCalls: [], delayAfterCallsMS: 0, text: "Confirmed")
             ])
             let started = XCTestExpectation(description: "dispatched")
@@ -384,7 +389,9 @@ extension AgentRuntimeTests {
                 order.withLock { $0.append("drained") }
                 return .init(callID: call.id, output: "Dispatched edit", isError: true, interrupted: true)
             }
-            let runtime = GlideAgentRuntime(provider: provider, executor: executor, options: .init(instructions: ""))
+            let runtime = GlideAgentRuntime(provider: provider, executor: executor, options: .init(instructions: "")) { event in
+                if case .failed(let message) = event { XCTFail("Cancelled stream emitted failure: \(message)") }
+            }
             let first = Task { await runtime.submit("Edit") }
             await fulfillment(of: [started], timeout: 2)
             if stop { await runtime.stop() }
