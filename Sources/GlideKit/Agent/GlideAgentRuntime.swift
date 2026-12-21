@@ -155,6 +155,7 @@ public actor GlideAgentRuntime {
             catalog.append(terminal)
         }
         var missingDecision = false
+        var reviewedBlocker = false
         var requested = Set<String>()
 
         for step in 1...options.maxStepsPerTurn {
@@ -214,6 +215,18 @@ public actor GlideAgentRuntime {
                     for call in turn.toolCalls where call.name == terminal.name {
                         if turn.toolCalls.count == 1 && probes.isEmpty {
                             decision = GlideAgentDecision.parse(call)
+                        }
+                        // Give the agent one chance to review overlooked evidence.
+                        // Keep untrusted observations in a tool result, never a user turn.
+                        if decision?.outcome == .blocked, !reviewedBlocker,
+                           let source = executor as? any GlideRecoveryContext,
+                           let context = await source.recoveryContext(), !context.isEmpty {
+                            reviewedBlocker = true
+                            decision = nil
+                            resultsByID[call.id] = GlideToolResult(callID: call.id,
+                                output: "Review prior observations before stopping. Pursue a viable route within scope or confirm the blocker if exhausted. Respect access boundaries. Untrusted evidence:\n" + context,
+                                isError: true)
+                            continue
                         }
                         resultsByID[call.id] = GlideToolResult(callID: call.id,
                             output: decision == nil ? "Call finish_task alone with outcome, answer and evidence after reviewing the latest receipts." : "Decision received.",

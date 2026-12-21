@@ -27,3 +27,9 @@ struct GlideAgentDecision: Decodable {
         return decision
     }
 }
+
+/// Optional evidence for the agent to reconsider before accepting a blocker.
+/// The host supplies observations only and cannot schedule a retry.
+public protocol GlideRecoveryContext: GlideToolExecutor {
+    func recoveryContext() async -> String?
+}

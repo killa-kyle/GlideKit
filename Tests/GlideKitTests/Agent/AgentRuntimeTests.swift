@@ -57,7 +57,10 @@ final class AgentRuntimeTests: XCTestCase {
         func stop() async { stopped = true }
     }
 
-    private actor MockExecutor: GlideToolExecutor {
+    private actor MockExecutor: GlideRecoveryContext {
+        var context: String?
+        func recoveryContext() async -> String? { context }
+        func offer(_ value: String) { context = value }
         let tools: [GlideToolDefinition]
         private let handler: @Sendable (GlideToolCall, GlideInterruption.Ticket) async -> GlideToolResult
         private(set) var executedIDs: [String] = []
@@ -330,6 +333,37 @@ extension AgentRuntimeTests {
         if inputs.count == 5 {
             guard case .toolResult(let receipt) = inputs[3].first else { return XCTFail("Missing terminal receipt") }
             XCTAssertEqual(receipt.callID, "end")
+        }
+    }
+}
+
+extension AgentRuntimeTests {
+    func testBlockerReviewIsBoundedAndAgentCanRecover() async {
+        let blocked = GlideToolCall(id: "b", name: "finish_task",
+            arguments: Data(#"{"outcome":"blocked","answer":"Unavailable","evidence":"No page"}"#.utf8))
+        for recover in [true, false] {
+            let provider = MockProvider(turns: [
+                .init(emitCalls: [{ blocked }], delayAfterCallsMS: 0, text: ""),
+                .init(emitCalls: [{ .init(id: "read", name: "act", arguments: Data()) }], delayAfterCallsMS: 0, text: ""),
+                .init(emitCalls: [{ .init(id: "last", name: "finish_task", arguments: recover
+                    ? Data(#"{"outcome":"completed","answer":"Found","evidence":"Read source"}"#.utf8)
+                    : blocked.arguments) }], delayAfterCallsMS: 0, text: "")
+            ])
+            let executor = MockExecutor { call, _ in .init(callID: call.id, output: "Observed") }
+            await executor.offer("Earlier control")
+            let endings = OSAllocatedUnfairLock(initialState: [String]())
+            let runtime = GlideAgentRuntime(provider: provider, executor: executor,
+                options: .init(instructions: "", requiresFinishTool: true)) { event in
+                switch event {
+                case .finished(let text, _, _), .incomplete(let text): endings.withLock { $0.append(text) }
+                default: break
+                }
+            }
+            await runtime.submit("Find")
+            XCTAssertEqual(endings.withLock { $0 }, [recover ? "Found" : "Unavailable"])
+            let inputs = await provider.recordedIncrementals
+            guard inputs.count == 3, case .toolResult(let receipt) = inputs[1].first else { return XCTFail() }
+            XCTAssertTrue(receipt.output.contains("Earlier control"))
         }
     }
 }
