@@ -31,7 +31,7 @@ public enum GlideTranscriptItem: Sendable, Equatable {
                     result[index] = .toolResult(GlideToolResult(
                         callID: r.callID, output: r.output, images: [],
                         isError: r.isError, interrupted: r.interrupted, effects: r.effects, recoveries: r.recoveries,
-                        requiresReplan: r.requiresReplan, nextObservations: r.nextObservations, facts: r.facts))
+                        requiresReplan: r.requiresReplan, nextObservations: r.nextObservations, facts: r.facts, skipped: r.skipped))
                 } else if r.images.count <= remaining {
                     remaining -= r.images.count
                 } else {
@@ -39,7 +39,7 @@ public enum GlideTranscriptItem: Sendable, Equatable {
                         callID: r.callID, output: r.output,
                         images: Array(r.images.suffix(remaining)),
                         isError: r.isError, interrupted: r.interrupted, effects: r.effects, recoveries: r.recoveries,
-                        requiresReplan: r.requiresReplan, nextObservations: r.nextObservations, facts: r.facts))
+                        requiresReplan: r.requiresReplan, nextObservations: r.nextObservations, facts: r.facts, skipped: r.skipped))
                     remaining = 0
                 }
             default:
@@ -170,5 +170,32 @@ public extension GlideToolChoiceProvider {
     ) async throws -> GlideProviderTurn {
         try await runTurn(toolChoice: .auto, instructions: instructions, tools: tools, transcript: transcript, incremental: incremental,
                           onToolCall: onToolCall, onTextDelta: onTextDelta, onFirstToken: onFirstToken)
+    }
+}
+
+extension GlideToolResult {
+    /// Share only control state. Local identities, scope strings, reasons and raw
+    /// verification facts may contain private data. The tool body remains verbatim.
+    public var providerOutput: String {
+        var fields: [String] = []
+        if skipped { fields.append("dispatch=skipped") }
+        if interrupted { fields.append("status=interrupted") }
+        else if isError && !skipped { fields.append("status=error") }
+        if requiresReplan { fields.append("plan=invalidated") }
+        for effect in effects {
+            switch effect {
+            case .pending: fields.append("effect=pending")
+            case .verified: fields.append("effect=verified")
+            }
+        }
+        for recovery in recoveries {
+            switch recovery {
+            case .blocked: fields.append("input=blocked")
+            case .uncovered: fields.append("input=uncovered_unfinished")
+            case .resumed: fields.append("input=resumed")
+            }
+        }
+        guard !fields.isEmpty else { return output }
+        return "[execution " + fields.joined(separator: " ") + "]\n" + output
     }
 }

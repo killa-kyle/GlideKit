@@ -188,7 +188,7 @@ public actor GlideChatAgentProvider: GlideToolChoiceProvider {
                 }
                 messages.append(msg)
             case .toolResult(let r):
-                messages.append(["role": "tool", "tool_call_id": r.callID, "content": r.output])
+                messages.append(["role": "tool", "tool_call_id": r.callID, "content": r.providerOutput])
                 if !r.images.isEmpty {
                     var parts: [[String: Any]] = [["type": "text", "text": "Observed images from tool result \(r.callID):"]]
                     for img in r.images {

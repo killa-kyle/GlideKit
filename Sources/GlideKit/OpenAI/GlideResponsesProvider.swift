@@ -404,10 +404,10 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider {
                     result.append([
                         "type": "function_call_output",
                         "call_id": r.callID,
-                        "output": r.output
+                        "output": r.providerOutput
                     ])
                 } else {
-                    var content: [[String: Any]] = [["type": "input_text", "text": r.output]]
+                    var content: [[String: Any]] = [["type": "input_text", "text": r.providerOutput]]
                     for img in r.images {
                         if !img.label.isEmpty {
                             content.append(["type": "input_text", "text": img.label])

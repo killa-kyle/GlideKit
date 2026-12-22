@@ -94,6 +94,8 @@ public struct GlideToolResult: Sendable, Equatable {
     public let images: [GlideImageAttachment]
     public let isError: Bool
     public let interrupted: Bool
+    /// True only when the harness knows this call never reached the executor.
+    public let skipped: Bool
     public let facts: [GlideFactualReceipt]
     public let effects: [GlideEffectReceipt]
     /// Fresh evidence invalidated the current plan. Preserve independent
@@ -107,7 +109,8 @@ public struct GlideToolResult: Sendable, Equatable {
     public init(callID: String, output: String, images: [GlideImageAttachment] = [],
                 isError: Bool = false, interrupted: Bool = false, effect: GlideEffectReceipt? = nil, effects: [GlideEffectReceipt] = [],
                 recovery: GlideInputRecovery? = nil, recoveries: [GlideInputRecovery] = [], requiresReplan: Bool = false,
-                nextObservations: Set<String> = [], facts: [GlideFactualReceipt] = []) {
+                nextObservations: Set<String> = [], facts: [GlideFactualReceipt] = [], skipped: Bool = false) {
+        self.skipped = skipped
         self.facts = facts
         self.nextObservations = nextObservations
         self.requiresReplan = requiresReplan
@@ -130,4 +133,29 @@ public enum GlideToolError: Error { case invalidParameters }
 public protocol GlideToolExecutor: Sendable {
     var tools: [GlideToolDefinition] { get }
     func execute(_ call: GlideToolCall, ticket: GlideInterruption.Ticket) async -> GlideToolResult
+}
+
+/// Sequential batch progress. Returning from dispatch does not verify a UI effect.
+/// At most one action can be in flight. The remaining suffix never ran.
+public struct GlideActionProgress {
+    private let total: Int
+    public private(set) var dispatched = 0
+    private var inFlight = false
+
+    public init(total: Int) { self.total = total }
+
+    public mutating func begin() { inFlight = true }
+    public mutating func returned() {
+        dispatched += 1
+        inFlight = false
+    }
+
+    public var receipt: String {
+        var text = "Dispatch returned for \(dispatched)/\(total) actions."
+        if inFlight { text += " Action \(dispatched + 1) may have taken effect." }
+        let firstSkipped = dispatched + (inFlight ? 2 : 1)
+        if firstSkipped == total { text += " Action \(total) skipped." }
+        if firstSkipped < total { text += " Actions \(firstSkipped)-\(total) skipped." }
+        return text
+    }
 }

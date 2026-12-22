@@ -63,6 +63,14 @@ public actor GlideExecutionBatch {
     private var seen = Set<String>()
     private var results: [String: GlideToolResult] = [:]
     private var executedPairs: [(GlideToolCall, GlideToolResult)] = []
+    private var orderedCalls: [GlideToolCall] = []
+
+    /// Unlike the executed-only drain, a replay must also account for withheld
+    /// calls. Preserve input order even when concurrent reads finish out of order.
+    public func replayReceipts() -> [(GlideToolCall, GlideToolResult)] {
+        orderedCalls.compactMap { call in results[call.id].map { (call, $0) } }
+    }
+
     private var inFlightReads: [Task<Void, Never>] = []
     private var continuation: AsyncStream<GlideToolCall>.Continuation?
     private var pendingStream: AsyncStream<GlideToolCall>?
@@ -125,6 +133,7 @@ public actor GlideExecutionBatch {
             halted = true
             return
         }
+        orderedCalls.append(call)
         let interruptedNow = Task.isCancelled || (try? ticket.check()) == nil
         // An ordinary input failure invalidates dependent mutations, but
         // independent observations still give the next decision fresh evidence.
@@ -137,7 +146,7 @@ public actor GlideExecutionBatch {
                     ? "Interrupted before execution."
                     : "Skipped. Reassess earlier results before issuing more input.",
                 isError: true,
-                interrupted: halted
+                interrupted: halted, skipped: true
             )
             return
         }
@@ -163,7 +172,7 @@ public actor GlideExecutionBatch {
         await drainReads()
         if writesBlocked && !halted && !Task.isCancelled && (try? ticket.check()) != nil {
             results[call.id] = GlideToolResult(callID: call.id,
-                output: "Skipped. Reassess the fresh observation before issuing more input.", isError: true)
+                output: "Skipped. Reassess the fresh observation before issuing more input.", isError: true, skipped: true)
             return
         }
         if halted || Task.isCancelled || (try? ticket.check()) == nil {
@@ -172,7 +181,7 @@ public actor GlideExecutionBatch {
                 callID: call.id,
                 output: "Interrupted before execution.",
                 isError: true,
-                interrupted: true
+                interrupted: true, skipped: true
             )
             return
         }

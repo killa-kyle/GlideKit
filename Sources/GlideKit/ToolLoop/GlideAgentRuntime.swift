@@ -395,7 +395,8 @@ public actor GlideAgentRuntime {
     }
 
     private func reconcilePartialTurn(pipeline: GlideExecutionBatch) async {
-        let completed = await execution.drain(pipeline)
+        _ = await execution.drain(pipeline)
+        let completed = await pipeline.replayReceipts()
         if !completed.isEmpty {
             transcript.append(.assistant(text: "", toolCalls: completed.map(\.0)))
             for (_, result) in completed {

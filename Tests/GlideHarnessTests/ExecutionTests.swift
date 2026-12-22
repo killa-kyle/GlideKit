@@ -56,11 +56,33 @@ extension ExecutionTests {
         XCTAssertEqual(peak, 2)
         XCTAssertEqual(receipts.map { $0.1.callID }.sorted(), ["0", "1", "2"])
         XCTAssertEqual(receipts.last?.1.output, "issued")
+        let replay = await batch.replayReceipts()
+        XCTAssertEqual(replay.map { $0.0.id }, ["0", "1", "2", "3"])
+        XCTAssertEqual(replay.map { $0.1.skipped }, [false, false, false, true])
+        XCTAssertEqual(replay.last?.1.interrupted, true)
+        let executed = await probe.calls
+        XCTAssertFalse(executed.contains("3"))
         XCTAssertTrue(session.interruptedMutation)
         XCTAssertNotNil(session.settleUntil)
         XCTAssertThrowsError(try batch.ticket.check())
         session.clearInterruption()
         XCTAssertNil(session.settleUntil)
         XCTAssertNoThrow(try session.begin().ticket.check())
+    }
+}
+
+extension ExecutionTests {
+    func testBatchBoundariesDoNotClaimAnEffect() {
+        var batch = GlideActionProgress(total: 3)
+        XCTAssertTrue(batch.receipt.contains("Actions 1-3 skipped"))
+        batch.begin()
+        batch.returned()
+        XCTAssertEqual(batch.receipt, "Dispatch returned for 1/3 actions. Actions 2-3 skipped.")
+        batch.begin()
+        XCTAssertEqual(batch.receipt, "Dispatch returned for 1/3 actions. Action 2 may have taken effect. Action 3 skipped.")
+        batch.returned()
+        batch.begin()
+        batch.returned()
+        XCTAssertEqual(batch.receipt, "Dispatch returned for 3/3 actions.")
     }
 }
