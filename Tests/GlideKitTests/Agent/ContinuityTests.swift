@@ -1,6 +1,7 @@
 import XCTest
 import GlideHarness
 import GlideToolLoop
+@testable import GlideOpenAI
 
 private actor Surface: GlideObservationSource {
     let tools = [try! GlideToolDefinition(name: "act", description: "", parameters: [:])]
@@ -149,7 +150,9 @@ private actor PairedWindows: GlideObservationBatchSource {
     }
 }
 
-private actor PairReader: GlideAgentProvider {
+private actor PairReader: GlideSubmissionAwareProvider {
+    private(set) var submissions = [Bool]()
+    func beginSubmission(steering: Bool) { submissions.append(steering) }
     private(set) var inputs: [[GlideTranscriptItem]] = []
     func resetConnection() async {}
     func stop() async {}
@@ -236,6 +239,21 @@ extension ContinuityTests {
         await runtime.submit("unrelated")
         let after = await surface.resumed
         XCTAssertEqual(count, after)
+        let boundaries = await provider.submissions
+        XCTAssertEqual(boundaries, [false, true, false])
+    }
+
+    func testProviderResetsEffortOnFreshSubmission() async {
+        for override in [nil, "medium"] as [String?] {
+            let provider = GlideResponsesProvider(config: .init(model: "test", reasoningEffort: "low",
+                steeringEffort: override, tokenProvider: { "unused" }))
+            await provider.beginSubmission(steering: true)
+            let steering = await provider.submissionEffort
+            XCTAssertEqual(steering, override ?? "low")
+            await provider.beginSubmission(steering: false)
+            let fresh = await provider.submissionEffort
+            XCTAssertEqual(fresh, "low")
+        }
     }
 
     func testCancellationDuringBatchRefreshKeepsBothReceipts() async throws {

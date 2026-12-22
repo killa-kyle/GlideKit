@@ -12,11 +12,12 @@ import Foundation
 /// - Reuses one warm WebSocket with `previous_response_id` across turns.
 /// - Transparently reconnects and replays the image-pruned local transcript on
 ///   socket drop or token refresh (without ever replaying committed side effects).
-public actor GlideResponsesProvider: GlideToolChoiceProvider {
+public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwareProvider {
     public struct Configuration: Sendable {
         public let endpoint: URL
         public let model: String
         public let reasoningEffort: String?
+        public let steeringEffort: String?
         public let timeout: Duration
         public let maxRetainedImages: Int
         /// One sample per transport attempt, including silent retries and interruptions.
@@ -28,6 +29,7 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider {
             endpoint: URL = URL(string: "wss://api.openai.com/v1/responses")!,
             model: String,
             reasoningEffort: String? = "low",
+            steeringEffort: String? = nil,
             timeout: Duration = .seconds(60),
             maxRetainedImages: Int = 3,
             onAttempt: (@Sendable (Bool, GlideResponseUsage?) -> Void)? = nil,
@@ -36,6 +38,7 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider {
             self.endpoint = endpoint
             self.model = model
             self.reasoningEffort = reasoningEffort
+            self.steeringEffort = steeringEffort
             self.timeout = timeout
             self.maxRetainedImages = maxRetainedImages
             self.onAttempt = onAttempt
@@ -49,6 +52,15 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider {
     private var socketToken: String?
     private var previousResponseID: String?
     private var stopped = false
+    private var steering = false
+
+    public func beginSubmission(steering: Bool) {
+        self.steering = steering
+    }
+
+    var submissionEffort: String? {
+        steering ? (config.steeringEffort ?? config.reasoningEffort) : config.reasoningEffort
+    }
 
     public init(config: Configuration, session: URLSession? = nil) {
         self.config = config
@@ -135,7 +147,7 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider {
                 : GlideTranscriptItem.pruningImages(transcript, keepingLatest: config.maxRetainedImages)
             let payload = try Self.buildCreateEvent(
                 model: config.model,
-                reasoningEffort: config.reasoningEffort,
+                reasoningEffort: submissionEffort,
                 instructions: instructions,
                 tools: tools,
                 items: itemsToSend,

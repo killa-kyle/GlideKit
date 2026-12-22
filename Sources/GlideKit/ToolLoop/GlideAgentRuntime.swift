@@ -3,6 +3,12 @@ import GlideHarness
 #endif
 import Foundation
 
+/// Receives the submission boundary once, after prior execution has drained.
+/// Providers may adjust inference settings without parsing user text.
+public protocol GlideSubmissionAwareProvider: GlideAgentProvider {
+    func beginSubmission(steering: Bool) async
+}
+
 /// Optional factual metadata from the current host turn, sampled only after
 /// the previous turn drains and the host establishes its new permissions.
 public protocol GlideCapabilitySource: GlideToolExecutor {
@@ -247,6 +253,11 @@ public actor GlideAgentRuntime {
 
         let verifier = executor as? any GlideTurnVerifier
         await verifier?.beginTurn(goal: goal, steering: steering)
+        if let aware = provider as? any GlideSubmissionAwareProvider {
+            guard generation == runGeneration, !Task.isCancelled else { return }
+            await aware.beginSubmission(steering: steering)
+            guard generation == runGeneration, !Task.isCancelled else { return }
+        }
         if options.modelOwnedCompletion, let source = executor as? any GlideCapabilitySource {
             let scope = await source.currentCapabilities()
             guard generation == runGeneration, !Task.isCancelled else { return }
