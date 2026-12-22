@@ -51,6 +51,8 @@ public actor GlideAgentRuntime {
     private let executor: any GlideToolExecutor
     // Indexes are local to this submission. Keep the initial receipt once,
     // replacing superseded refreshes without parsing untrusted tool text.
+    // A user correction replaces the inference, not the live observation set.
+    private var observationStart = 0
     private var originalOutputs: [Int: String] = [:]
 
     // Reconcile by the originating call, never by the newest tool or the
@@ -172,6 +174,10 @@ public actor GlideAgentRuntime {
         if let context = fresh ?? context, !context.isEmpty {
             composed += "\n\n" + context
         }
+        if !steering {
+            observationStart = transcript.count
+            originalOutputs.removeAll()
+        }
         transcript.append(.user(text: composed, images: images))
 
         runGeneration &+= 1
@@ -249,8 +255,7 @@ public actor GlideAgentRuntime {
             }
         }
         var reviewedChange = false
-        originalOutputs.removeAll()
-        let turnStart = transcript.count
+        let turnStart = observationStart
         var totalToolCalls = 0
         var verification = GlideCompletionCheck(repairsPerProgress: options.repairsPerProgress)
         let terminal = options.requiresFinishTool ? GlideAgentDecision.tool : nil
@@ -271,10 +276,6 @@ public actor GlideAgentRuntime {
             let requestStart = ContinuousClock.now
             onEvent(.modelRequest(step: step))
 
-            let incremental = providerSyncedCount <= transcript.count
-                ? Array(transcript[providerSyncedCount...])
-                : transcript
-
             // Stream-execute tool calls as they arrive: concurrent for adjacent read-only
             // tools, strictly serial for mutating tools.
             // A deferred question gets one observation turn. Restore all tools
@@ -291,6 +292,17 @@ public actor GlideAgentRuntime {
                     onEvent(.toolFinished(call, result, elapsed))
                 }
             }
+
+            if step == 1, steering, options.modelOwnedCompletion, executor is any GlideObservationBatchSource {
+                // Rebind to the replacement ticket before constructing the first
+                // provider delta. No input is replayed and no extra turn is needed.
+                _ = await refreshObservations(since: turnStart, confirming: true,
+                                              ticket: pipeline.ticket, generation: generation)
+                guard generation == runGeneration, !Task.isCancelled else { return }
+            }
+            let incremental = providerSyncedCount <= transcript.count
+                ? Array(transcript[providerSyncedCount...])
+                : transcript
 
             do {
                 let choice: GlideToolChoice = options.modelOwnedCompletion ? .auto : .legacy(tools: tools, items: transcript)

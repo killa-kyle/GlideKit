@@ -119,6 +119,7 @@ private actor PairedWindows: GlideObservationBatchSource {
     let repeatUpdate: Bool
     let delay: Bool
     private(set) var waiting = false
+    private(set) var resumed = 0
     init(late: Bool, repeatUpdate: Bool = false, delay: Bool = false) {
         self.late = late
         self.repeatUpdate = repeatUpdate
@@ -131,6 +132,11 @@ private actor PairedWindows: GlideObservationBatchSource {
     }
     func changedObservations(for ids: Set<String>, confirming: Bool,
                              ticket: GlideInterruption.Ticket) async -> [GlideToolResult] {
+        if delay && waiting && confirming && ids == ["A","B"] {
+            resumed += 1
+            guard resumed == 1 else { return [] }
+            return ["A","B"].map { .init(callID: $0, output: "live " + $0) }
+        }
         guard ids == ["A","B"], confirming == late || repeatUpdate else { return [] }
         if delay {
             waiting = true
@@ -206,6 +212,30 @@ extension ContinuityTests {
         XCTAssertEqual(outputs.last, "original B")
         let inputs = await provider.inputs
         XCTAssertEqual(inputs.count, 4)
+    }
+
+    func testSteeringRefreshesBothWindowsBeforeNextInferenceWithoutReplayingInput() async throws {
+        let provider = PairReader()
+        let surface = PairedWindows(late: false, delay: true)
+        let runtime = GlideAgentRuntime(provider: provider, executor: surface,
+                                        options: .init(instructions: "", modelOwnedCompletion: true))
+        let task = Task { await runtime.submit("compare") }
+        for _ in 0..<100 where await !surface.waiting { try await Task.sleep(for: .milliseconds(10)) }
+        await runtime.submit("use the newer values")
+        await task.value
+        let inputs = await provider.inputs
+        XCTAssertEqual(inputs.count, 3)
+        let outputs = inputs.last?.compactMap { item -> String? in
+            guard case .toolResult(let r) = item else { return nil }
+            return r.output.components(separatedBy: "\n").last
+        }
+        XCTAssertEqual(outputs, ["live A", "live B"])
+        let actions = await surface.actions
+        XCTAssertEqual(actions, ["A", "B"])
+        let count = await surface.resumed
+        await runtime.submit("unrelated")
+        let after = await surface.resumed
+        XCTAssertEqual(count, after)
     }
 
     func testCancellationDuringBatchRefreshKeepsBothReceipts() async throws {
