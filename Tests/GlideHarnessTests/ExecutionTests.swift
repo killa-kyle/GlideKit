@@ -72,6 +72,15 @@ extension ExecutionTests {
 }
 
 extension ExecutionTests {
+    func testRejectedResolutionPreservesPreviousDispatches() {
+        var batch = GlideActionProgress(total: 3)
+        batch.begin()
+        batch.returned()
+        batch.begin()
+        batch.rejectedBeforeDispatch()
+        XCTAssertEqual(batch.receipt, "Dispatch returned for 1/3 actions. Actions 2-3 skipped.")
+    }
+
     func testBatchBoundariesDoNotClaimAnEffect() {
         var batch = GlideActionProgress(total: 3)
         XCTAssertTrue(batch.receipt.contains("Actions 1-3 skipped"))

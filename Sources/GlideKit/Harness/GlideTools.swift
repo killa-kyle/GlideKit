@@ -145,6 +145,11 @@ public struct GlideActionProgress {
     public init(total: Int) { self.total = total }
 
     public mutating func begin() { inFlight = true }
+
+    /// Only for a proven rejection before any input. Unknown dispatch
+    /// and cancellation must retain the in-flight warning.
+    public mutating func rejectedBeforeDispatch() { inFlight = false }
+
     public mutating func returned() {
         dispatched += 1
         inFlight = false
