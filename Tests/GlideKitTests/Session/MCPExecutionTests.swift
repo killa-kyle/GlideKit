@@ -31,3 +31,20 @@ final class MCPExecutionTests: XCTestCase {
         XCTAssertEqual(next.state, "ok")
     }
 }
+
+extension MCPExecutionTests {
+    func testReviewEndDistinguishesTimeoutFromCloseAndPreservesPartialInput() throws {
+        let empty = GlideReviewEnd.expired.receipt()
+        XCTAssertEqual(empty.reason, "approval_timeout")
+        XCTAssertNil(empty.observations)
+        XCTAssertNil(empty.pictures)
+        XCTAssertEqual(GlideReviewEnd.dismissed.receipt().reason, "user_dismissed")
+        let action = GlideCommandResult(id: UUID(), completed: false, inputIssued: true,
+                                        captureToReadyMS: nil, readyToStartMS: 0, executionMS: 1)
+        let partial = GlideReviewEnd.expired.receipt(total: 2, commands: [action])
+        XCTAssertEqual(partial.commands?.first?.id, action.id)
+        XCTAssertEqual(partial.completed, 0)
+        XCTAssertEqual(partial.total, 2)
+        XCTAssertFalse(partial.message.contains("No input"))
+    }
+}

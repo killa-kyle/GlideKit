@@ -468,3 +468,19 @@ public extension GlideDriver {
         await withCheckedContinuation { done in writer.async {done.resume()} }
     }
 }
+
+/// A local review can also happen partway through a batch. Keep the exact
+/// dispatch history without including any unapproved window observations.
+public enum GlideReviewEnd: String, Error {
+    case expired = "approval_timeout"
+    case dismissed = "user_dismissed"
+
+    public func receipt(completed:Int = 0, total:Int = 0, commands:[GlideCommandResult]? = nil) -> GlideReceipt {
+        let sent = completed > 0 || commands?.contains(where: { $0.inputIssued }) == true
+        let cause = self == .expired ? "Local review in Glide timed out." : "Local review in Glide was closed."
+        let effect = sent ? "Some input was issued. Verify its effects before continuing." : "No input was issued."
+        return .init("stopped",cause+" "+effect,completed:completed,total:total,commands:commands,
+                     nextStep:self == .expired ? "Wait until the user is ready for a new local review. Do not replay input." : "Wait for a new user request.",
+                     reason:rawValue)
+    }
+}
