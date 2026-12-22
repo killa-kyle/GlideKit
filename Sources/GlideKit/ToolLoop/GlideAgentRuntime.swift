@@ -15,6 +15,14 @@ public protocol GlideObservationSource: GlideToolExecutor {
     func changedObservation(for callIDs: Set<String>, ticket: GlideInterruption.Ticket) async -> GlideToolResult?
 }
 
+/// Changes to previously authorized surfaces in this submission. A batch
+/// boundary drains confirmed notifications. A final check can also sample
+/// surfaces whose apps did not deliver notifications.
+public protocol GlideObservationBatchSource: GlideToolExecutor {
+    func changedObservations(for callIDs: Set<String>, confirming: Bool,
+                             ticket: GlideInterruption.Ticket) async -> [GlideToolResult]
+}
+
 /// Persistent, streaming, provider-independent agent runtime.
 ///
 /// Owns one continuous conversation across user turns, follow-ups, interruptions,
@@ -41,6 +49,62 @@ public actor GlideAgentRuntime {
 
     private let provider: any GlideAgentProvider
     private let executor: any GlideToolExecutor
+    // Indexes are local to this submission. Keep the initial receipt once,
+    // replacing superseded refreshes without parsing untrusted tool text.
+    private var originalOutputs: [Int: String] = [:]
+
+    // Reconcile by the originating call, never by the newest tool or the
+    // foreground app. Only replay transcript context, never previous input.
+    private func refreshObservations(since start: Int, confirming: Bool,
+                                     ticket: GlideInterruption.Ticket, generation: UInt64) async -> Bool {
+        guard !Task.isCancelled, runGeneration == generation, (try? ticket.check()) != nil,
+              start < transcript.count else { return false }
+        let batch = executor as? any GlideObservationBatchSource
+        guard batch != nil || confirming else { return false }
+        var positions: [String: Int] = [:]
+        for index in (start..<transcript.count).reversed() {
+            guard case .toolResult(let result) = transcript[index] else {
+                if batch == nil { break }
+                continue
+            }
+            if !result.interrupted && !result.skipped && positions[result.callID] == nil {
+                positions[result.callID] = index
+            }
+        }
+        guard !positions.isEmpty else { return false }
+        let ids = Set(positions.keys)
+        let updates: [GlideToolResult]
+        if let batch {
+            updates = await batch.changedObservations(for: ids, confirming: confirming, ticket: ticket)
+        } else if let source = executor as? any GlideObservationSource,
+                  let update = await source.changedObservation(for: ids, ticket: ticket) {
+            updates = [update]
+        } else { return false }
+        guard runGeneration == generation, !Task.isCancelled, (try? ticket.check()) != nil else { return false }
+        var replay = false
+        var changed = false
+        for update in updates where !update.interrupted && !update.skipped && !update.isError && !update.output.isEmpty {
+            guard let index = positions.removeValue(forKey: update.callID), transcript.indices.contains(index),
+                  case .toolResult(let old) = transcript[index], old.callID == update.callID,
+                  old.images.count == update.images.count ||
+                    (update.requiresReplan && update.images.isEmpty) else { continue }
+            if originalOutputs[index] == nil { originalOutputs[index] = old.output }
+            transcript[index] = .toolResult(GlideToolResult(
+                callID: old.callID,
+                output: (originalOutputs[index] ?? old.output) + "\n[Later observation of the same window. Earlier frame superseded.]\n" + update.output,
+                images: update.images, isError: old.isError, effects: old.effects,
+                recoveries: old.recoveries, requiresReplan: true,
+                nextObservations: old.nextObservations, facts: old.facts))
+            changed = true
+            replay = replay || index < providerSyncedCount
+        }
+        if replay || (confirming && changed) {
+            providerSyncedCount = 0
+            await provider.resetConnection()
+        }
+        return changed
+    }
+
     private let execution: GlideExecutionSession
     private let options: Options
     private let onEvent: @Sendable (GlideAgentEvent) -> Void
@@ -141,6 +205,7 @@ public actor GlideAgentRuntime {
         guard request == intent else { return }
         needsReconnect = false
         execution.clearInterruption()
+        originalOutputs.removeAll()
         transcript.removeAll()
         providerSyncedCount = 0
         await (executor as? any GlideTurnVerifier)?.resetSession()
@@ -168,6 +233,7 @@ public actor GlideAgentRuntime {
         defer {
             if Task.isCancelled && mutated { execution.noteInterruptedMutation(settle: false) }
             if runGeneration == generation {
+                originalOutputs.removeAll()
                 isRunning = false
                 activeTask = nil
             }
@@ -183,6 +249,7 @@ public actor GlideAgentRuntime {
             }
         }
         var reviewedChange = false
+        originalOutputs.removeAll()
         let turnStart = transcript.count
         var totalToolCalls = 0
         var verification = GlideCompletionCheck(repairsPerProgress: options.repairsPerProgress)
@@ -285,43 +352,12 @@ public actor GlideAgentRuntime {
                     onEvent(.usage(usage))
                 }
 
-                // A tool-free answer may have been generated while the view was
-                // changing. Supersede the stale picture once, before publishing
-                // the answer. Replay context only, never dispatch prior calls.
                 if options.modelOwnedCompletion, turn.toolCalls.isEmpty, !dispatched,
                    !reviewedChange, step < options.maxStepsPerTurn,
-                   let source = executor as? any GlideObservationSource {
-                    let recent = transcript.indices.reversed().prefix { index in
-                        guard index >= turnStart, case .toolResult = transcript[index] else { return false }
-                        return true
-                    }
-                    let ids = Set(recent.compactMap { index -> String? in
-                        guard case .toolResult(let r) = transcript[index], !r.interrupted,
-                              !r.skipped else { return nil }
-                        return r.callID
-                    })
-                    if !ids.isEmpty, !Task.isCancelled, (try? pipeline.ticket.check()) != nil,
-                       let update = await source.changedObservation(for: ids, ticket: pipeline.ticket),
-                       !update.interrupted, !update.isError, !update.output.isEmpty,
-                       ids.contains(update.callID),
-                       let index = recent.first(where: {
-                           if case .toolResult(let r) = transcript[$0] { return r.callID == update.callID }
-                           return false
-                       }), case .toolResult(let old) = transcript[index],
-                       old.images.isEmpty == update.images.isEmpty {
-                        guard generation == runGeneration, !Task.isCancelled,
-                              (try? pipeline.ticket.check()) != nil else { return }
-                        transcript[index] = .toolResult(GlideToolResult(
-                            callID: old.callID,
-                            output: old.output + "\n[Later observation of the same window. Earlier frame superseded.]\n" + update.output,
-                            images: update.images, isError: old.isError, effects: old.effects,
-                            recoveries: old.recoveries, requiresReplan: true,
-                            nextObservations: old.nextObservations, facts: old.facts))
-                        reviewedChange = true
-                        providerSyncedCount = 0
-                        await provider.resetConnection()
-                        continue
-                    }
+                   await refreshObservations(since: turnStart, confirming: true,
+                                             ticket: pipeline.ticket, generation: generation) {
+                    reviewedChange = true
+                    continue
                 }
 
                 if turn.toolCalls.isEmpty && (Task.isCancelled || generation != runGeneration) { return }
@@ -360,7 +396,11 @@ public actor GlideAgentRuntime {
                 }
 
                 if options.modelOwnedCompletion {
-                    guard turn.toolCalls.isEmpty else { continue }
+                    if !turn.toolCalls.isEmpty {
+                        _ = await refreshObservations(since: turnStart, confirming: false,
+                                                      ticket: pipeline.ticket, generation: generation)
+                        continue
+                    }
                     let answer = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if answer.isEmpty {
                         onEvent(.incomplete("The model returned an empty response."))

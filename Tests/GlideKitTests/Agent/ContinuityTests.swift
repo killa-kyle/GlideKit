@@ -111,3 +111,119 @@ extension ContinuityTests {
         }
     }
 }
+
+private actor PairedWindows: GlideObservationBatchSource {
+    let tools = [try! GlideToolDefinition(name: "act", description: "", parameters: [:])]
+    private(set) var actions: [String] = []
+    let late: Bool
+    let repeatUpdate: Bool
+    let delay: Bool
+    private(set) var waiting = false
+    init(late: Bool, repeatUpdate: Bool = false, delay: Bool = false) {
+        self.late = late
+        self.repeatUpdate = repeatUpdate
+        self.delay = delay
+    }
+    func execute(_ call: GlideToolCall, ticket: GlideInterruption.Ticket) async -> GlideToolResult {
+        actions.append(call.id)
+        return .init(callID: call.id, output: "original " + call.id,
+                     effect: .pending(target: call.id, reason: "pending"))
+    }
+    func changedObservations(for ids: Set<String>, confirming: Bool,
+                             ticket: GlideInterruption.Ticket) async -> [GlideToolResult] {
+        guard ids == ["A","B"], confirming == late || repeatUpdate else { return [] }
+        if delay {
+            waiting = true
+            try? await Task.sleep(for: .seconds(3))
+        }
+        if repeatUpdate {
+            return [.init(callID: "A", output: confirming ? "newest" : "intermediate")]
+        }
+        return ["B","unknown","A","A"].map { .init(callID: $0, output: "updated " + $0) }
+    }
+}
+
+private actor PairReader: GlideAgentProvider {
+    private(set) var inputs: [[GlideTranscriptItem]] = []
+    func resetConnection() async {}
+    func stop() async {}
+    func runTurn(instructions: String, tools: [GlideToolDefinition], transcript: [GlideTranscriptItem],
+                 incremental: [GlideTranscriptItem], onToolCall: @escaping @Sendable (GlideToolCall) async -> Void,
+                 onTextDelta: @escaping @Sendable (String) async -> Void,
+                 onFirstToken: @escaping @Sendable () async -> Void) async throws -> GlideProviderTurn {
+        inputs.append(incremental)
+        if inputs.count <= 2 {
+            let call = GlideToolCall(id: inputs.count == 1 ? "A" : "B", name: "act", arguments: Data("{}".utf8))
+            await onToolCall(call)
+            return .init(text: "", toolCalls: [call])
+        }
+        return .init(text: "result", toolCalls: [])
+    }
+}
+
+extension ContinuityTests {
+    func testSeparateBatchesReconcileTogetherWithNoRepeatedActions() async {
+        for late in [false, true] {
+            let provider = PairReader()
+            let surface = PairedWindows(late: late)
+            let runtime = GlideAgentRuntime(provider: provider, executor: surface,
+                                            options: .init(instructions: "", modelOwnedCompletion: true))
+            await runtime.submit("compare")
+            let actions = await surface.actions
+            let inputs = await provider.inputs
+            XCTAssertEqual(actions, ["A", "B"])
+            XCTAssertEqual(inputs.count, late ? 4 : 3)
+            let results = inputs.last?.compactMap { item -> GlideToolResult? in
+                if case .toolResult(let r) = item { return r }
+                return nil
+            } ?? []
+            XCTAssertEqual(results.map(\.callID), actions)
+            for result in results {
+                XCTAssertTrue(result.output.contains("original " + result.callID))
+                XCTAssertEqual(result.output.components(separatedBy: "updated " + result.callID).count, 2)
+                XCTAssertEqual(result.effects.count, 1)
+            }
+        }
+    }
+}
+
+extension ContinuityTests {
+    func testRepeatedUpdatesReplaceOnlyTheRefreshAndKeepTheReceipt() async {
+        let provider = PairReader()
+        let surface = PairedWindows(late: false, repeatUpdate: true)
+        let runtime = GlideAgentRuntime(provider: provider, executor: surface,
+                                        options: .init(instructions: "", modelOwnedCompletion: true))
+        await runtime.submit("compare")
+        let history = await runtime.transcript
+        let outputs = history.compactMap { item -> String? in
+            guard case .toolResult(let r) = item else { return nil }
+            return r.output
+        }
+        XCTAssertEqual(outputs.count, 2)
+        XCTAssertTrue(outputs.first?.contains("original A") == true)
+        XCTAssertTrue(outputs.first?.contains("newest") == true)
+        XCTAssertFalse(outputs.first?.contains("intermediate") == true)
+        XCTAssertEqual(outputs.last, "original B")
+        let inputs = await provider.inputs
+        XCTAssertEqual(inputs.count, 4)
+    }
+
+    func testCancellationDuringBatchRefreshKeepsBothReceipts() async throws {
+        let provider = PairReader()
+        let surface = PairedWindows(late: false, delay: true)
+        let runtime = GlideAgentRuntime(provider: provider, executor: surface,
+                                        options: .init(instructions: "", modelOwnedCompletion: true))
+        let task = Task { await runtime.submit("compare") }
+        for _ in 0..<100 where await !surface.waiting { try await Task.sleep(for: .milliseconds(10)) }
+        await runtime.stop()
+        await task.value
+        let history = await runtime.transcript
+        let outputs = history.compactMap { item -> String? in
+            guard case .toolResult(let r) = item else { return nil }
+            return r.output
+        }
+        XCTAssertEqual(outputs, ["original A", "original B"])
+        let inputs = await provider.inputs
+        XCTAssertEqual(inputs.count, 2)
+    }
+}
