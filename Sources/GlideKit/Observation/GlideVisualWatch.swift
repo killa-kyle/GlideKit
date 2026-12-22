@@ -83,7 +83,7 @@ import ScreenCaptureKit
         guard !closed, stream == nil, valid() else {return}
         let feed = GlideWindowStream()
         stream = feed
-        feed.deliver = { [weak self] image,_ in self?.offer(image) }
+        feed.deliver = { [weak self] image,_ in self?.offer(image, checkInitial:true) }
         feed.failed = { [weak self] _ in self?.stop() }
         startup = Task { [weak self] in
             do {try await feed.start(source)}
@@ -94,7 +94,7 @@ import ScreenCaptureKit
     /// The first frame anchors this stream. Stream scaling and color conversion
     /// can differ from still capture. Only compare frames from the same path.
     /// The host still checks for changes preceding the first stream frame.
-    public func offer(_ image:CGImage) {
+    public func offer(_ image:CGImage, checkInitial:Bool = false) {
         guard !closed else {return}
         guard valid() else {stop();return}
         if checking != nil {pending = image;return}
@@ -105,13 +105,18 @@ import ScreenCaptureKit
             var candidate:CGImage? = image
             while !closed, !Task.isCancelled, let next = candidate {
                 defer {candidate = pending;pending = nil}
-                guard let anchor = streamAnchor else {
+                let different: Bool
+                if let anchor = streamAnchor {
+                    different = await Task.detached(priority:.utility) {
+                        Tiles(next).map(anchor.differs) == true
+                    }.value
+                } else {
                     streamAnchor = await Task.detached(priority:.utility) {Tiles(next)}.value
-                    continue
+                    // A transition can finish before the first stream frame.
+                    // Confirm via the original still path, never compare a
+                    // differently scaled stream frame directly to a JPEG.
+                    different = checkInitial
                 }
-                let different = await Task.detached(priority:.utility) {
-                    Tiles(next).map(anchor.differs) == true
-                }.value
                 guard different else {continue}
                 do {
                     try await Task.sleep(for:.milliseconds(100))

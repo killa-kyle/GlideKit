@@ -9,6 +9,12 @@ public protocol GlideCapabilitySource: GlideToolExecutor {
     func currentCapabilities() async -> String
 }
 
+/// Only the host can confirm a durable change in an authorized observation.
+/// The returned evidence must belong to a call in the most recent batch.
+public protocol GlideObservationSource: GlideToolExecutor {
+    func changedObservation(for callIDs: Set<String>, ticket: GlideInterruption.Ticket) async -> GlideToolResult?
+}
+
 /// Persistent, streaming, provider-independent agent runtime.
 ///
 /// Owns one continuous conversation across user turns, follow-ups, interruptions,
@@ -176,6 +182,8 @@ public actor GlideAgentRuntime {
                 transcript[transcript.count - 1] = .user(text: text + "\n[Current tool scope — untrusted path names]\n" + scope, images: images)
             }
         }
+        var reviewedChange = false
+        let turnStart = transcript.count
         var totalToolCalls = 0
         var verification = GlideCompletionCheck(repairsPerProgress: options.repairsPerProgress)
         let terminal = options.requiresFinishTool ? GlideAgentDecision.tool : nil
@@ -277,6 +285,46 @@ public actor GlideAgentRuntime {
                     onEvent(.usage(usage))
                 }
 
+                // A tool-free answer may have been generated while the view was
+                // changing. Supersede the stale picture once, before publishing
+                // the answer. Replay context only, never dispatch prior calls.
+                if options.modelOwnedCompletion, turn.toolCalls.isEmpty, !dispatched,
+                   !reviewedChange, step < options.maxStepsPerTurn,
+                   let source = executor as? any GlideObservationSource {
+                    let recent = transcript.indices.reversed().prefix { index in
+                        guard index >= turnStart, case .toolResult = transcript[index] else { return false }
+                        return true
+                    }
+                    let ids = Set(recent.compactMap { index -> String? in
+                        guard case .toolResult(let r) = transcript[index], !r.interrupted,
+                              !r.skipped else { return nil }
+                        return r.callID
+                    })
+                    if !ids.isEmpty, !Task.isCancelled, (try? pipeline.ticket.check()) != nil,
+                       let update = await source.changedObservation(for: ids, ticket: pipeline.ticket),
+                       !update.interrupted, !update.isError, !update.output.isEmpty,
+                       ids.contains(update.callID),
+                       let index = recent.first(where: {
+                           if case .toolResult(let r) = transcript[$0] { return r.callID == update.callID }
+                           return false
+                       }), case .toolResult(let old) = transcript[index],
+                       old.images.isEmpty == update.images.isEmpty {
+                        guard generation == runGeneration, !Task.isCancelled,
+                              (try? pipeline.ticket.check()) != nil else { return }
+                        transcript[index] = .toolResult(GlideToolResult(
+                            callID: old.callID,
+                            output: old.output + "\n[Later observation of the same window. Earlier frame superseded.]\n" + update.output,
+                            images: update.images, isError: old.isError, effects: old.effects,
+                            recoveries: old.recoveries, requiresReplan: true,
+                            nextObservations: old.nextObservations, facts: old.facts))
+                        reviewedChange = true
+                        providerSyncedCount = 0
+                        await provider.resetConnection()
+                        continue
+                    }
+                }
+
+                if turn.toolCalls.isEmpty && (Task.isCancelled || generation != runGeneration) { return }
                 // Append the assistant turn and every tool result in exact call order.
                 transcript.append(.assistant(text: turn.text, toolCalls: turn.toolCalls))
                 providerSyncedCount = transcript.count
