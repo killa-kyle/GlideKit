@@ -133,6 +133,18 @@ import ScreenCaptureKit
         }
     }
 
+    /// Recheck a still during a decision when stream delivery may lag.
+    /// A revoked, retired or unreadable surface is never evidence of equality.
+    public func changedSinceCapture() async -> Bool? {
+        guard !closed, valid(), let reference = await baseline.value,
+              !closed, valid(), !Task.isCancelled, let jpeg = try? await confirm() else { return nil }
+        let result = await Task.detached(priority: .utility) {
+            Tiles(jpeg).map(reference.differs)
+        }.value
+        guard !closed, valid(), !Task.isCancelled else { return nil }
+        return result
+    }
+
     public func stop() {
         closed = true
         startup?.cancel()

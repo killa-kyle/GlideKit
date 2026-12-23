@@ -17,6 +17,13 @@ final class VisualWatchTests:XCTestCase {
         }
         let dark = try image(0), light = try image(1)
         let baseline = try encode(dark), replacement = try encode(light)
+        let bright = try encode(light)
+        let probe = GlideVisualWatch(jpeg: baseline, valid: { true }, confirm: { bright }, changed: {})
+        let detected = await probe.changedSinceCapture()
+        XCTAssertEqual(detected, true)
+        probe.stop()
+        let retired = await probe.changedSinceCapture()
+        XCTAssertNil(retired)
         var checks = 0, signals = 0
         let watch = GlideVisualWatch(jpeg:baseline,valid:{true},confirm:{
             checks += 1
