@@ -165,6 +165,10 @@ public struct GlideOutcomeAssessment: Sendable {
         return false
     }
 
+    public static func missingOutputFeedback(_ url: URL) -> String {
+        "No verified file at the requested destination \(url.path). Earlier actions may have taken effect elsewhere. Check open documents and saved copies before retrying."
+    }
+
     public static func evaluate(_ input: Input) -> GlideTurnAssessment {
         let missing = input.destinations.filter { url in
             guard url.resolvingSymlinksInPath().path == url.path,
@@ -175,7 +179,7 @@ public struct GlideOutcomeAssessment: Sendable {
         var pending = Set(missing.map { "output:" + $0.path })
         if let url = missing.sorted(by: { $0.path < $1.path }).first {
             return .incomplete(
-                reason: "No verified file at the requested destination \(url.path). Use deliver_file for the saved duplicate or named archive inputs. Do not duplicate or overwrite.",
+                reason: missingOutputFeedback(url),
                 pending: pending
             )
         }

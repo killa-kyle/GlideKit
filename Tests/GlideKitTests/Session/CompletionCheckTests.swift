@@ -382,8 +382,10 @@ extension CompletionCheckTests {
         let zipGoal = "Make a ZIP and put it in \(dst.path) as Handoff.zip."
         let seeded = GlideFileDelivery.explicitMissingDestinations(in: zipGoal)
         XCTAssertEqual(seeded, [missingZip.standardizedFileURL])
-        if case .incomplete = GlideOutcomeAssessment.evaluate(.init(goal: zipGoal, destinations: seeded)) {
-            // expected
+        if case let .incomplete(reason, pending) = GlideOutcomeAssessment.evaluate(.init(goal: zipGoal, destinations: seeded)) {
+            XCTAssertTrue(pending.contains("output:" + missingZip.standardizedFileURL.path))
+            XCTAssertTrue(reason.contains("before retrying"))
+            XCTAssertFalse(reason.contains("Do not duplicate"))
         } else {
             XCTFail("Expected incomplete for missing requested ZIP")
         }

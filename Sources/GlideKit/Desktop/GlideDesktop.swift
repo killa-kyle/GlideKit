@@ -72,6 +72,35 @@ public enum GlideAccessibility {
         return text
     }
 
+    /// Surface visible collection captions even if the main AX summary is
+    /// truncated. A caption identifies a possible selection, never a saved file.
+    public static func collectionCaptions(in window: AXUIElement, root: AXUIElement) -> [String] {
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(100))
+        var queue = [(window, false)]
+        var captions = [String]()
+        var index = 0
+        while index < queue.count, captions.count < 12, ContinuousClock.now < deadline {
+            let (node, inside) = queue[index]
+            index += 1
+            guard let role = attribute(node, kAXRoleAttribute) as? String else { continue }
+            if inside, role == "AXStaticText" {
+                var hit: AXUIElement?
+                guard let rect = bounds(of: node), !rect.isEmpty,
+                      AXUIElementCopyElementAtPosition(root, Float(rect.midX), Float(rect.midY), &hit) == .success,
+                      let hit, CFEqual(hit, node), let text = staticEvidence(node, in: window),
+                      !text.isEmpty, text.count <= 255 else { continue }
+                captions.append(text)
+                continue
+            }
+            guard ["AXWindow", "AXSplitGroup", "AXScrollArea", "AXGroup", "AXList"].contains(role),
+                  queue.count < 192,
+                  let children = attribute(node, kAXChildrenAttribute) as? [AXUIElement] else { continue }
+            let collection = inside || (role == "AXList" && attribute(node, kAXSubroleAttribute) as? String == "AXCollectionList")
+            for child in children.prefix(192 - queue.count) { queue.append((child, collection)) }
+        }
+        return captions
+    }
+
     /// One fresh AX request per candidate. Only static, non-secure labels
     /// can contribute an AXValue. Never retain this result across a move.
     public static func matchesPointerLabel(_ name:String, element:AXUIElement, window:AXUIElement) -> Bool {
