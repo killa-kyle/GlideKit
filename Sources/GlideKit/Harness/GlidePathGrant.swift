@@ -113,3 +113,21 @@ extension GlidePathGrant {
         return facts.joined(separator: " ")
     }
 }
+
+extension GlidePathGrant {
+    /// Resolve only a host-observed, turn-created duplicate. Never discover
+    /// a source by scanning the destination directory or matching a suffix.
+    public func renamedDuplicate(to output: URL, copies: Set<URL>, original: URL,
+                                 identity: GlideFileDelivery.FileIdentity,
+                                 since start: Date) -> GlideFileDelivery? {
+        guard namesOutput(output), copies.count == 1, let copy = copies.first,
+              copy != original, copy != output, Self.safe(copy),
+              !protectedOriginals.contains(copy), !allowedDestinations.contains(copy),
+              copy.pathExtension.lowercased() == output.pathExtension.lowercased(),
+              let sourceID = Self.regularID(original), sourceID != identity,
+              let birth = try? copy.resourceValues(forKeys: [.creationDateKey]).creationDate, birth >= start,
+              let transfer = try? GlideFileDelivery(createdFile: copy),
+              transfer.fileIdentity == identity else { return nil }
+        return transfer
+    }
+}

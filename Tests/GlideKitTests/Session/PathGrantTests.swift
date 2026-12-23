@@ -82,3 +82,40 @@ final class PathGrantTests: XCTestCase {
         XCTAssertFalse(grant.namesOutput(dest))
     }
 }
+
+extension PathGrantTests {
+    func testRenameOnlyOneNewBoundDuplicate() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("document.pdf")
+        let copy = root.appendingPathComponent("document copy.pdf")
+        let target = root.appendingPathComponent("final.pdf")
+        let other = root.appendingPathComponent("other.pdf")
+        try Data([1]).write(to: source)
+        let grant = GlidePathGrant(read: [source], create: [target])
+        let start = Date().addingTimeInterval(-1)
+        try Data([2]).write(to: copy)
+        let id = try GlideFileDelivery(createdFile: copy).fileIdentity
+        func select(_ copies: Set<URL>, _ scope: GlidePathGrant, _ date: Date) -> GlideFileDelivery? {
+            scope.renamedDuplicate(to: target, copies: copies, original: source, identity: id, since: date)
+        }
+        XCTAssertNil(select([source], grant, start))
+        XCTAssertNil(select([copy, other], grant, start))
+        XCTAssertNotNil(select([copy], GlidePathGrant(create: [target, other]), start))
+        XCTAssertNil(select([copy], GlidePathGrant(create: [other]), start))
+        XCTAssertNil(select([copy], grant, Date.distantFuture))
+        let transfer = try XCTUnwrap(select([copy], grant, start))
+        try Data([3]).write(to: target)
+        XCTAssertThrowsError(try transfer.deliver(to: target))
+        XCTAssertEqual(try Data(contentsOf: target), Data([3]))
+        try fm.removeItem(at: target)
+        try transfer.deliver(to: target)
+        try transfer.deliver(to: target)
+        XCTAssertEqual(try Data(contentsOf: target), Data([2]))
+        XCTAssertEqual(try Data(contentsOf: source), Data([1]))
+        try Data([4]).write(to: copy)
+        XCTAssertNil(select([copy], grant, start))
+    }
+}
