@@ -35,3 +35,33 @@ public struct GlideTextMutation: Sendable {
         return expected == after ? .applied : .different
     }
 }
+
+/// The minimal contiguous span outside the common prefix and suffix.
+/// This measures net change, without assigning intent to the edit.
+public struct GlideEditSpan: Equatable, Sendable {
+    public let offset: Int
+    public let originalLength: Int
+    public let removed: Int
+    public let inserted: Int
+
+    public init(original: String, current: String) {
+        let old = original.utf16, new = current.utf16
+        originalLength = old.count
+        let shared = min(old.count, new.count)
+        var prefix = 0
+        for (a, b) in zip(old, new) {
+            guard a == b else { break }
+            prefix += 1
+        }
+        var suffix = 0
+        if prefix < shared {
+            for (a, b) in zip(old.reversed(), new.reversed()) {
+                guard suffix < shared - prefix, a == b else { break }
+                suffix += 1
+            }
+        }
+        offset = prefix
+        removed = old.count - prefix - suffix
+        inserted = new.count - prefix - suffix
+    }
+}

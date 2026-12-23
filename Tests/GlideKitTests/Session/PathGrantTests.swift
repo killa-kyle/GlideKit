@@ -18,6 +18,13 @@ final class PathGrantTests: XCTestCase {
         XCTAssertTrue(grant.copyStatus(original: original, active: original, panel: nil, writableName: nil).contains("(original)"))
         try fm.copyItem(at: original, to: output)
         let saved = grant.copyStatus(original: original, active: output, panel: "AXSheet", writableName: nil)
+        XCTAssertFalse(saved.contains("transition pending"))
+        XCTAssertTrue(saved.contains("on disk at the requested destination"))
+        let alias = root.appendingPathComponent("alias.pdf")
+        try fm.linkItem(at: original, to: alias)
+        let linked = grant.copyStatus(original: original, active: alias, panel: "AXPopover", writableName: nil)
+        XCTAssertTrue(linked.contains("file unconfirmed"))
+        XCTAssertFalse(linked.contains("different file"))
         for fact in ["AXSheet", "different file on disk", "exists"] { XCTAssertTrue(saved.contains(fact), saved) }
     }
 

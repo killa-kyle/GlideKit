@@ -85,14 +85,23 @@ public struct GlidePathGrant: Sendable {
 extension GlidePathGrant {
     /// Observation only. A different URL does not establish ownership or grant writes.
     public func copyStatus(original: URL, active: URL?, panel: String?, writableName: String?) -> String {
-        var facts = ["Copy transition pending."]
+        var facts: [String] = []
         if let panel { facts.append("Focused panel \(panel).") }
         if let writableName {
             facts.append("Focused writable Name field \(String(reflecting: String(writableName.prefix(255)))).")
         }
         if let active {
-            let identity = active == original ? "original" :
-                (FileManager.default.fileExists(atPath: active.path) ? "different file on disk" : "different URL, file unconfirmed")
+            let identity: String
+            if active == original {
+                identity = "original"
+            } else if let source = Self.regularID(original), let file = Self.regularID(active) {
+                identity = source == file ? "same file as original" : "different file on disk"
+                if source != file, namesOutput(active) {
+                    facts.append("Active document is on disk at the requested destination. Content changes unverified.")
+                }
+            } else {
+                identity = "different URL, file unconfirmed"
+            }
             facts.append("Active document \(String(reflecting: active.lastPathComponent)) (\(identity)).")
         } else {
             facts.append("No active document URL. Save unconfirmed.")

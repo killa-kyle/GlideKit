@@ -26,3 +26,23 @@ final class MutationEvidenceTests: XCTestCase {
         XCTAssertNil(GlideTextMutation(before: "a", selection: NSRange(location: NSNotFound, length: 1), input: "x"))
     }
 }
+
+extension MutationEvidenceTests {
+    func testEditSpanPreservesOffsetsAcrossMultipleOperations() {
+        let span = GlideEditSpan(original: "🌎\nold\nend", current: "🌎\none\ntwo\nend")
+        XCTAssertEqual([span.offset, span.removed, span.inserted], [4, 2, 6])
+        let all = GlideEditSpan(original: "start\nold\nend", current: "new")
+        XCTAssertEqual(all.removed, all.originalLength)
+        XCTAssertEqual(all.inserted, 3)
+    }
+
+    func testRepeatedPrefixAndSuffixNeverOverlap() {
+        for (a, b, removed, inserted) in [("", "", 0, 0), ("aaa", "aaaa", 0, 1),
+                                          ("aaaa", "aaa", 1, 0), ("aba", "abba", 0, 1),
+                                          ("same", "same", 0, 0)] {
+            let span = GlideEditSpan(original: a, current: b)
+            XCTAssertEqual(span.removed, removed)
+            XCTAssertEqual(span.inserted, inserted)
+        }
+    }
+}
