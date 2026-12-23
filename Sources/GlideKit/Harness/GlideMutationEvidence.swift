@@ -20,7 +20,9 @@ public struct GlideTextMutation: Sendable {
         guard !input.isEmpty, selection.location >= 0, selection.length >= 0,
               selection.location <= before.utf16.count,
               selection.length <= before.utf16.count - selection.location,
-              let range = Range(selection, in: before) else { return nil }
+              let range = Range(selection, in: before),
+              range.lowerBound.samePosition(in: before) != nil,
+              range.upperBound.samePosition(in: before) != nil else { return nil }
         self.before = before
         expected = before.replacingCharacters(in: range, with: input)
         self.selection = selection
