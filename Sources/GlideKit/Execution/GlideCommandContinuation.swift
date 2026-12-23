@@ -59,7 +59,7 @@ import Foundation
             throw Rejection.targetChanged
         }
         guard !actions.isEmpty, actions.count <= GlideDecision.planLimit,
-              actions.allSatisfy({(1...500).contains($0.count)}),
+              actions.allSatisfy(GlideEngineCommand.fitsAction),
               let plan = try? GlideDesktopPrompt.expandedPlan(.init(operation:.act,app:app,
                   window:receipt.decision.window,actions:actions)) else {throw Rejection.invalidPlan}
         return plan

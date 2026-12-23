@@ -298,12 +298,19 @@ public struct GlideEngineCommand: Decodable {
         return action
     }
 
+    /// Keep ordinary control commands compact. Only a parsed, quoted
+    /// literal can use the full action budget.
+    static func fitsAction(_ action:String) -> Bool {
+        guard !action.isEmpty, action.utf8.count <= GlideRequest.actionByteLimit else {return false}
+        return action.count <= 500 || textLiteral(action) != nil
+    }
+
     private static func textLiteral(_ action:String) -> String? {
         guard action.hasPrefix("type \""), action.hasSuffix("\"") else {return nil}
         let value = String(action.dropFirst(6).dropLast())
         let forbidden = CharacterSet.controlCharacters.union(.newlines)
             .union(CharacterSet(charactersIn:"\"“”")).subtracting(CharacterSet(charactersIn:"\n"))
-        guard value.utf16.count <= 400, !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+        guard action.utf8.count <= GlideRequest.actionByteLimit, !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
               value.rangeOfCharacter(from:forbidden) == nil else {return nil}
         return value
     }
@@ -313,7 +320,7 @@ public struct GlideEngineCommand: Decodable {
         let answer = summary.trimmingCharacters(in:.whitespacesAndNewlines)
         guard summary.count <= 1200, window.count <= 300, destination.count <= 120,
               steps.count <= GlideDecision.planLimit,
-              steps.allSatisfy({ !$0.isEmpty && $0.count <= 500 && ($0.rangeOfCharacter(from:.newlines) == nil ||
+              steps.allSatisfy({ Self.fitsAction($0) && ($0.rangeOfCharacter(from:.newlines) == nil ||
                   (command == .act && Self.multilineLiteral($0) != nil)) })
         else {throw invalid}
         if command != .done && command != .blocked {

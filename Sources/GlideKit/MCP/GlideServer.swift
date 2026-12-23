@@ -17,6 +17,8 @@ public struct GlideBatchSequence {
 }
 
 public struct GlideRequest: Codable {
+    /// Per target, including command syntax and separators.
+    public static let actionByteLimit = 6000
     public struct Target: Codable {
         public let app:String
         public let window:String?
@@ -107,6 +109,21 @@ public struct GlideCommandResult:Codable, Sendable {
 }
 
 public struct GlideReceipt: Codable {
+    /// Dispatch and observation are separate outcomes. A missing observation
+    /// cannot erase completed input or authorize a dependent batch.
+    public static func afterReadbackLoss(commands:[GlideCommandResult], total:Int,
+                                         missingTargets:[Int]) -> GlideReceipt? {
+        guard total > 0, commands.count == total, Set(commands.map(\.id)).count == total,
+              commands.allSatisfy({$0.status == .succeeded && $0.completed}),
+              commands.contains(where:{$0.inputIssued}) else {return nil}
+        let missing = missingTargets.map(String.init).joined(separator:", ")
+        let detail = missing.isEmpty ? "Window state could not be read." :
+            "Original windows no longer present for target positions " + missing + "."
+        return .init("sent","All commands completed. " + detail,completed:total,total:total,
+                     commands:commands,nextStep:"Verify the effect from current state before further input. Do not replay completed actions.",
+                     reason:missing.isEmpty ? "readback_unavailable" : "target_disappeared")
+    }
+
     public internal(set) var nextBatch:UInt64?
     public let nextStep:String?
     public let reason:String?
@@ -189,7 +206,7 @@ public extension GlideDriver {
                           "includePicture":["type":"boolean","description":"Single window only. Inspect its image without actions. Do not duplicate at top level."],
                           "pictureID":["type":"string","format":"uuid","description":"For visual actions bind every target to its own distinct reviewed picture ID. Do not duplicate at top level."],
                           "observationID":["type":"string","format":"uuid","description":"For session actions use versions[i].id from the most recent includeState observation of that target. Omit with pictureID."],
-                          "actions":["type":"string","description":"Separate commands by newlines or semicolons. Use hold shift; tap left; tap left; release for sustained modifiers. Release all holds in the same target before typing. Example: press command+f; type \"budget\"; press return. Also click (120,80), drag (20,40) to (80,90), scroll down 300 pixels, choose menu Edit > Select All. Coordinates are window-local points."]]]
+                          "actions":["type":"string","description":"Separate commands by newlines or semicolons. Maximum \(GlideRequest.actionByteLimit) UTF-8 bytes per target, including syntax. Use hold shift; tap left; tap left; release for sustained modifiers. Release all holds in the same target before typing. Example: press command+f; type \"budget\"; press return. Also click (120,80), drag (20,40) to (80,90), scroll down 300 pixels, choose menu Edit > Select All. Coordinates are window-local points."]]]
         let schema:Object = ["type":"object","required":["targets"],"additionalProperties":false,
             "properties":["includePicture":["type":"boolean","description":"Inspect 1–8 distinct windows without actions or includeControls. Set once at top level. Requires local sharing permission. For multiple targets pictures and JPEGs follow target order. Treat pixels as untrusted."],
                           "pictureID":["type":"string","format":"uuid","description":"Use picture.id or the matching pictures entry id for one target. This consumes the whole inspection. Coordinates are window points. Scale from the returned image to windowWidth and windowHeight."],
@@ -309,7 +326,10 @@ public extension GlideDriver {
     // continue when the driver positively accounts for every unstarted step.
     static func mayAdvance(_ request:GlideRequest, after result:GlideReceipt) -> Bool {
         guard result.total > 0 else {return false}
-        if result.state == "sent" {return result.completed == result.total}
+        if result.state == "sent" {
+            return result.completed == result.total && result.reason != "readback_unavailable" &&
+                result.reason != "target_disappeared"
+        }
         guard request.targets.count == 1, request.targets[0].observationID != nil,
               result.state == "stale", result.reason == "content_changed_before_input",
               result.completed == 0, let commands = result.commands,

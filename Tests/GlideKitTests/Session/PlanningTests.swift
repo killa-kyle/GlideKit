@@ -1,5 +1,5 @@
 import XCTest
-import GlideKit
+@testable import GlideKit
 
 final class PlanningTests: XCTestCase {
     func testInferenceRecoveryPreservesCommittedInput() throws {
@@ -59,7 +59,13 @@ final class PlanningTests: XCTestCase {
         let action = try GlideEngineCommand.textAction(value)
         XCTAssertEqual(GlideEngineCommand.multilineLiteral(action),value)
         XCTAssertEqual(try GlideEngineCommand.textAction("One sentence."),"type \"One sentence.\"")
-        for unsafe in ["", "x\"; press return", "a\r\nb", String(repeating:"a",count:401)] {
+        let long = String(repeating:"a",count:479) + "\n" + String(repeating:"é",count:500)
+        let encoded = try GlideEngineCommand.textAction(long)
+        XCTAssertEqual(GlideEngineCommand.multilineLiteral(encoded),long)
+        XCTAssertTrue(GlideEngineCommand.fitsAction(encoded))
+        XCTAssertFalse(GlideEngineCommand.fitsAction(String(repeating:"x",count:501)))
+        XCTAssertNoThrow(try GlideEngineCommand.textAction(String(repeating:"a",count:5993)))
+        for unsafe in ["", "x\"; press return", "a\r\nb", String(repeating:"a",count:5994),String(repeating:"é",count:2997)] {
             XCTAssertThrowsError(try GlideEngineCommand.textAction(unsafe))
         }
     }

@@ -224,7 +224,7 @@ public struct GlideEngineSession {
         guard !finished, pending == turn, admitted == nil else { throw Failure.stale }
         guard decision.app.count <= 120, decision.window.count <= 300,
               decision.message.count <= 1200, decision.actions.count <= GlideDecision.actionLimit,
-              decision.actions.allSatisfy({ !$0.isEmpty && $0.count <= 500 }) else { throw Failure.invalid }
+              decision.actions.allSatisfy(GlideEngineCommand.fitsAction) else { throw Failure.invalid }
         switch decision.operation {
         case .open, .inspect:
             guard !decision.app.isEmpty, decision.actions.isEmpty else { throw Failure.invalid }
@@ -258,7 +258,7 @@ public struct GlideEngineSession {
         }
         guard plan.operation == .act, source.overlay == nil,
               plan.actions.count <= GlideDecision.planLimit,
-              plan.actions.allSatisfy({ !$0.isEmpty && $0.count <= 500 }) else { throw Failure.invalid }
+              plan.actions.allSatisfy(GlideEngineCommand.fitsAction) else { throw Failure.invalid }
         func slice(_ actions: ArraySlice<String>) -> GlideDecision {
             GlideDecision(operation:.act, app:plan.app, window:plan.window,
                           actions:Array(actions), message:plan.message)

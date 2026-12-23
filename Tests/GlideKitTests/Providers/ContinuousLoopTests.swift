@@ -47,7 +47,7 @@ final class ContinuousLoopTests: XCTestCase {
         XCTAssertEqual(try decision(step).actions,[step])
         XCTAssertEqual(GlideEngineCommand.multilineLiteral(step),"Title\npress return; then click Send")
         for bad in ["press a\npress b","type \"a\"\npress return","type \"a\"\ntype \"b\"",
-                    "type \"a\r\nb\"","type \"a\n\tb\"","type \"\n\"","type \"a\n" + String(repeating:"x",count:399) + "\""] {
+                    "type \"a\r\nb\"","type \"a\n\tb\"","type \"\n\"","type \"a\n" + String(repeating:"x",count:5992) + "\""] {
             XCTAssertThrowsError(try decision(bad))
         }
     }
