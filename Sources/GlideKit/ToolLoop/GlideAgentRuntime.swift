@@ -96,10 +96,14 @@ public actor GlideAgentRuntime {
                   case .toolResult(let old) = transcript[index], old.callID == update.callID,
                   old.images.count == update.images.count ||
                     (update.requiresReplan && update.images.isEmpty) else { continue }
+            // Recheck every proposed answer. An identical refresh is not progress.
+            let replacement = (originalOutputs[index] ?? old.output) + "\n[Later observation of the same window. Earlier frame superseded.]\n" + update.output
+            if old.images == update.images && (old.output == replacement ||
+                (originalOutputs[index] == nil && old.output == update.output && !update.requiresReplan)) { continue }
             if originalOutputs[index] == nil { originalOutputs[index] = old.output }
             transcript[index] = .toolResult(GlideToolResult(
                 callID: old.callID,
-                output: (originalOutputs[index] ?? old.output) + "\n[Later observation of the same window. Earlier frame superseded.]\n" + update.output,
+                output: replacement,
                 images: update.images, isError: old.isError, effects: old.effects,
                 recoveries: old.recoveries, requiresReplan: true,
                 nextObservations: old.nextObservations, facts: old.facts))
@@ -265,7 +269,6 @@ public actor GlideAgentRuntime {
                 transcript[transcript.count - 1] = .user(text: text + "\n[Current tool scope — untrusted path names]\n" + scope, images: images)
             }
         }
-        var reviewedChange = false
         let turnStart = observationStart
         var totalToolCalls = 0
         var verification = GlideCompletionCheck(repairsPerProgress: options.repairsPerProgress)
@@ -376,10 +379,8 @@ public actor GlideAgentRuntime {
                 }
 
                 if options.modelOwnedCompletion, turn.toolCalls.isEmpty, !dispatched,
-                   !reviewedChange, step < options.maxStepsPerTurn,
                    await refreshObservations(since: turnStart, confirming: true,
                                              ticket: pipeline.ticket, generation: generation) {
-                    reviewedChange = true
                     continue
                 }
 

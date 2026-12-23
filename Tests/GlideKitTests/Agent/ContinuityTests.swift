@@ -8,6 +8,8 @@ private actor Surface: GlideObservationSource {
     let updateID: String?
     let initialImage: Bool
     let updateImage: Bool
+    var revisions = [String]()
+    func sequence(_ values: [String]) { revisions = values }
     let delayed: Bool
     private(set) var actions = 0
     private(set) var checks = 0
@@ -29,7 +31,7 @@ private actor Surface: GlideObservationSource {
         checks += 1
         guard let updateID else { return nil }
         if delayed { try? await Task.sleep(for: .seconds(3)) }
-        return .init(callID: updateID, output: "updated", images: updateImage ? [picture("after")] : [])
+        return .init(callID: updateID, output: revisions.isEmpty ? "updated" : revisions.removeFirst(), images: updateImage ? [picture("after")] : [])
     }
 }
 
@@ -63,7 +65,7 @@ final class ContinuityTests: XCTestCase {
             let actions = await surface.actions
             let checks = await surface.checks
             XCTAssertEqual(actions, 1)
-            XCTAssertEqual(checks, 1)
+            XCTAssertEqual(checks, id == "current" ? 2 : 1)
             XCTAssertEqual(inputs.count, id == "current" ? 3 : 2)
             let history = await runtime.transcript
             XCTAssertEqual(history.count, 4)
@@ -273,5 +275,58 @@ extension ContinuityTests {
         XCTAssertEqual(outputs, ["original A", "original B"])
         let inputs = await provider.inputs
         XCTAssertEqual(inputs.count, 2)
+    }
+}
+
+extension ContinuityTests {
+    func testSecondChangeSupersedesFirstWithoutRepeatingMutation() async {
+        let surface = Surface("current")
+        await surface.sequence(["one", "two", "two"])
+        let provider = Reader()
+        let runtime = GlideAgentRuntime(provider: provider, executor: surface,
+                                        options: .init(instructions: "", modelOwnedCompletion: true))
+        await runtime.submit("run")
+        let inputs = await provider.inputs
+        let actions = await surface.actions
+        XCTAssertEqual(actions, 1)
+        XCTAssertEqual(inputs.count, 4)
+        guard case .toolResult(let result) = inputs.last?.last else { return XCTFail() }
+        XCTAssertTrue(result.output.hasSuffix("two"))
+        XCTAssertFalse(result.output.contains("one"))
+    }
+
+    @MainActor func testIndependentReadOrderAndInterrupt() async throws {
+        let signal = GlideInterruption()
+        var finished: [Int] = []
+        let result = try await GlideObservationGroup.read(count: 3, ticket: signal.ticket()) { i in
+            if i == 0 { try await Task.sleep(for: .milliseconds(60)) }
+            finished.append(i)
+            return i
+        }
+        XCTAssertEqual(result, [0,1,2])
+        XCTAssertEqual(finished.first, 1)
+        do {
+            _ = try await GlideObservationGroup.read(count: 2, ticket: signal.ticket()) { i in
+                signal.interrupt()
+                return i
+            }
+            XCTFail("Published an interrupted observation")
+        } catch is CancellationError {}
+    }
+}
+
+extension ContinuityTests {
+    func testNeverPublishSupersededAnswerAtBudgetLimit() async {
+        let surface = Surface("current")
+        await surface.sequence(["first revision", "second revision"])
+        let provider = Reader()
+        let runtime = GlideAgentRuntime(provider: provider, executor: surface,
+            options: .init(instructions: "", maxStepsPerTurn: 3, modelOwnedCompletion: true))
+        await runtime.submit("run")
+        let transcript = await runtime.transcript
+        let actions = await surface.actions
+        XCTAssertEqual(actions, 1)
+        guard case .toolResult(let result) = transcript.last else { return XCTFail("Published stale answer") }
+        XCTAssertTrue(result.output.hasSuffix("second revision"))
     }
 }
