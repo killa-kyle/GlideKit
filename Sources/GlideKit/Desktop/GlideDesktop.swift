@@ -101,6 +101,45 @@ public enum GlideAccessibility {
         return captions
     }
 
+    /// AppKit often reports the document's edit indicator on its close button.
+    public static func editedState(of window: AXUIElement) -> Bool? {
+        if let value = attribute(window, "AXDocumentEdited") as? Bool { return value }
+        if let value = attribute(window, "AXEdited") as? Bool { return value }
+        guard let close = attribute(window, kAXCloseButtonAttribute),
+              CFGetTypeID(close) == AXUIElementGetTypeID() else { return nil }
+        return attribute(close as! AXUIElement, "AXEdited") as? Bool
+    }
+
+    /// Keep presentation and fresh label resolution on the same row identity.
+    public static func nativeRow(of element: AXUIElement) -> AXUIElement? {
+        var node = element
+        for _ in 0..<10 {
+            guard let role = attribute(node, kAXRoleAttribute) as? String else { return nil }
+            if role == "AXRow" { return node }
+            guard ["AXGroup", "AXCell", "AXStaticText", "AXTextField", "AXCheckBox"].contains(role),
+                  let parent = attribute(node, kAXParentAttribute),
+                  CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
+            node = parent as! AXUIElement
+        }
+        return nil
+    }
+
+    public static func toggleLabel(_ element: AXUIElement, in window: AXUIElement) -> String? {
+        guard attribute(element, kAXRoleAttribute) as? String == "AXCheckBox",
+              let owner = attribute(element, kAXWindowAttribute), CFEqual(owner, window),
+              nativeRow(of: element) != nil,
+              let parent = attribute(element, kAXParentAttribute),
+              CFGetTypeID(parent) == AXUIElementGetTypeID(),
+              let context = attribute(parent as! AXUIElement, kAXDescriptionAttribute) as? String,
+              !context.isEmpty else { return nil }
+        let title = attribute(element, kAXTitleAttribute) as? String ?? ""
+        let parts = [title, context].filter { !$0.isEmpty }
+        let name = "Checkbox · " + parts.joined(separator: " · ")
+        // The resolver still requires exactly one live match, including
+        // when two long labels would share a displayed prefix.
+        return name.count <= 80 ? name : String(name.prefix(79)) + "…"
+    }
+
     /// One fresh AX request per candidate. Only static, non-secure labels
     /// can contribute an AXValue. Never retain this result across a move.
     public static func matchesPointerLabel(_ name:String, element:AXUIElement, window:AXUIElement) -> Bool {

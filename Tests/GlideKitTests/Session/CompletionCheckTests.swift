@@ -422,3 +422,19 @@ extension CompletionCheckTests {
         XCTAssertFalse(check.allowRepair(pending: ["output"]))
     }
 }
+
+extension CompletionCheckTests {
+    func testDispatchHistorySeparatesTargetsAndSameLengthInput() {
+        var history = GlideDispatchHistory<Int>()
+        history.record("menu", fingerprint: 1, in: 1)
+        history.record("other", fingerprint: 1, in: 2)
+        history.record("menu", fingerprint: 1, in: 1)
+        history.record("type", fingerprint: 2, in: 1)
+        history.record("type", fingerprint: 3, in: 1)
+        XCTAssertEqual(history.summary(in: 1), "menu ×2 → type → type")
+        XCTAssertEqual(history.summary(in: 2), "other")
+        for _ in 0..<65 { history.record("click", fingerprint: 4, in: 1) }
+        XCTAssertEqual(history.summary(in: 1), "click ×12")
+        XCTAssertEqual(history.summary(in: 2), "")
+    }
+}

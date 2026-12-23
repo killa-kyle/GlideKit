@@ -65,3 +65,28 @@ public struct GlideEditSpan: Equatable, Sendable {
         inserted = new.count - prefix - suffix
     }
 }
+
+/// Recent successful dispatches, not an assertion about their effects.
+/// A fingerprint is local to this process and never included in feedback.
+public struct GlideDispatchHistory<Scope: Hashable> {
+    private var events: [(scope: Scope, fingerprint: Int, label: String)] = []
+    public init() {}
+
+    public mutating func record(_ label: String, fingerprint: Int, in scope: Scope) {
+        if events.count == 64 { events.removeFirst() }
+        events.append((scope, fingerprint, String(label.prefix(100))))
+    }
+
+    public func summary(in scope: Scope) -> String {
+        let recent = events.filter { $0.scope == scope }.suffix(12)
+        var runs: [(id: Int, name: String, count: Int)] = []
+        for event in recent {
+            if runs.last?.id == event.fingerprint {
+                runs[runs.count - 1].count += 1
+            } else {
+                runs.append((event.fingerprint, event.label, 1))
+            }
+        }
+        return runs.map { $0.count == 1 ? $0.name : "\($0.name) ×\($0.count)" }.joined(separator: " → ")
+    }
+}
