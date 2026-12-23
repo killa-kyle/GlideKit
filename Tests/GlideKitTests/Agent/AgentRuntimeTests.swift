@@ -7,6 +7,7 @@ final class AgentRuntimeTests: XCTestCase {
         struct ScriptedTurn: Sendable {
             let emitCalls: [@Sendable () async -> GlideToolCall]
             let delayAfterCallsMS: UInt64
+            var rejection: GlideProviderRejection? = nil
             var socketErrorOnCancel = false
             let text: String
         }
@@ -37,6 +38,7 @@ final class AgentRuntimeTests: XCTestCase {
                 return GlideProviderTurn(text: "Done.", toolCalls: [])
             }
             let next = turns.removeFirst()
+            if let rejection = next.rejection { throw GlideAgentError.providerRejected(rejection, "private detail") }
             await onFirstToken()
             var emitted: [GlideToolCall] = []
             for makeCall in next.emitCalls {
@@ -131,6 +133,31 @@ final class AgentRuntimeTests: XCTestCase {
         let transcript = await runtime.transcript
         guard case .assistant(let reply, _) = transcript.last else { return XCTFail("Missing response") }
         XCTAssertEqual(reply, "Resumed")
+    }
+
+    func testPlanCreditLimitIsActionableAndTerminal() async {
+        let code = "subscription_sharing_usage_limit_exceeded"
+        for key in ["code", "type"] {
+            XCTAssertEqual(GlideProviderRejection.classify("error", ["error":[key:code], "status":429]), .planUsageLimit)
+        }
+        XCTAssertEqual(GlideProviderRejection.classify("response.failed", ["response":["error":["code":code]]]), .planUsageLimit)
+        XCTAssertEqual(GlideProviderRejection.classify("error", ["status":429]), .limit)
+        XCTAssertEqual(GlideProviderRejection.classify("error", ["error":["code":"insufficient_quota"]]), .limit)
+        let provider = MockProvider(turns:[.init(emitCalls:[], delayAfterCallsMS:0, rejection:.planUsageLimit, text:"")])
+        let executor = MockExecutor { call,_ in XCTFail("unexpected execution"); return GlideToolResult(callID:call.id, output:"") }
+        let seen = expectation(description:"typed limit")
+        let runtime = GlideAgentRuntime(provider:provider, executor:executor, options:.init(instructions:"test"),
+            onPlanUsageLimit: { message in
+                XCTAssertTrue(message.contains("Connected App Limits"))
+                XCTAssertFalse(message.contains("private detail"))
+                seen.fulfill()
+            }, onEvent: { event in
+                if case .failed = event { XCTFail("duplicate terminal event") }
+            })
+        await runtime.submit("Check")
+        await fulfillment(of:[seen],timeout:1)
+        let calls = await provider.recordedTranscripts.count
+        XCTAssertEqual(calls,1)
     }
 
     func testStreamingToolExecutionAndFollowUpContinuity() async throws {

@@ -11,7 +11,8 @@ extension GlideProviderRejection {
         let code = failure?["code"] as? String ?? failure?["type"] as? String
         let status = event["status"] as? Int
         switch code {
-        case "subscription_sharing_usage_limit_exceeded","usage_limit_reached","rate_limit_exceeded","insufficient_quota","rate_limit_error":return .limit
+        case "subscription_sharing_usage_limit_exceeded":return .planUsageLimit
+        case "usage_limit_reached","rate_limit_exceeded","insufficient_quota","rate_limit_error":return .limit
         case "invalid_api_key","invalid_token","authentication_error","permission_denied":return .access
         case "server_error","overloaded_error","service_unavailable":return .unavailable
         case "invalid_request_error","invalid_request","invalid_json_schema":return .invalidRequest

@@ -96,7 +96,7 @@ public protocol GlideAgentProvider: Sendable {
 }
 
 public enum GlideProviderRejection: String, Sendable {
-    case limit, access, unavailable, invalidRequest, refused, incomplete, failed
+    case planUsageLimit, limit, access, unavailable, invalidRequest, refused, incomplete, failed
 }
 
 public enum GlideAgentError: LocalizedError, Sendable {
@@ -112,6 +112,8 @@ public enum GlideAgentError: LocalizedError, Sendable {
         case .invalidConfiguration(let msg): return msg
         case .providerRejected(let kind, let detail):
             switch kind {
+            case .planUsageLimit:
+                return "ChatGPT paused plan usage for this app. Check Connected App Limits and whether approved apps can use credits after reaching your usage limit."
             case .limit: return "Usage or rate limit reached."
             case .access: return "Authentication or model permission denied."
             case .unavailable: return "Model service is temporarily unavailable."

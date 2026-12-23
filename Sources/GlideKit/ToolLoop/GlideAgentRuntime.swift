@@ -119,6 +119,8 @@ public actor GlideAgentRuntime {
 
     private let execution: GlideExecutionSession
     private let options: Options
+    /// Optional terminal callback instead of a string-only failed event.
+    private let onPlanUsageLimit: (@Sendable (String) -> Void)?
     private let onEvent: @Sendable (GlideAgentEvent) -> Void
 
     public private(set) var transcript: [GlideTranscriptItem] = []
@@ -137,12 +139,14 @@ public actor GlideAgentRuntime {
         executor: any GlideToolExecutor,
         interruption: GlideInterruption = GlideInterruption(),
         options: Options,
+        onPlanUsageLimit: (@Sendable (String) -> Void)? = nil,
         onEvent: @escaping @Sendable (GlideAgentEvent) -> Void = { _ in }
     ) {
         self.provider = provider
         self.executor = executor
         self.execution = GlideExecutionSession(executor: executor, interruption: interruption)
         self.options = options
+        self.onPlanUsageLimit = onPlanUsageLimit
         self.onEvent = onEvent
     }
 
@@ -498,7 +502,11 @@ public actor GlideAgentRuntime {
                 if case GlideAgentError.cancelled = error { return }
                 // URLSession can report a socket error when steering cancels a stream.
                 guard !Task.isCancelled, (try? pipeline.ticket.check()) != nil else { return }
-                onEvent(.failed(error.localizedDescription))
+                if case GlideAgentError.providerRejected(.planUsageLimit, _) = error, let onPlanUsageLimit {
+                    onPlanUsageLimit(error.localizedDescription)
+                } else {
+                    onEvent(.failed(error.localizedDescription))
+                }
                 return
             }
         }
