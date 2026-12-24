@@ -169,3 +169,30 @@ extension PathGrantTests {
         XCTAssertFalse(fm.fileExists(atPath: spare.path))
     }
 }
+
+extension PathGrantTests {
+    func testObservedCopyRemainsScopedAcrossFoldersAndReplacement() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = root.appendingPathComponent("outputs", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let input = root.appendingPathComponent("June report.txt")
+        let output = folder.appendingPathComponent("edition.txt")
+        let other = folder.appendingPathComponent(input.lastPathComponent)
+        let bytes = Data("example".utf8)
+        try bytes.write(to: input)
+        let grant = GlidePathGrant(create: [output])
+        let request = "Copy June report.txt to \(output.path)"
+        XCTAssertNil(grant.observedCopy(input, request: "Copy /elsewhere/June report.txt", documents: [input]))
+        XCTAssertNil(grant.observedCopy(input, request: request, documents: [input,other]))
+        let ticket = try XCTUnwrap(grant.observedCopy(input, request: request, documents: [input]))
+        XCTAssertFalse(grant.allowsRead(input))
+        XCTAssertThrowsError(try ticket.duplicate(input, documents: [input,other], to: output))
+        XCTAssertThrowsError(try ticket.duplicate(input, documents: [input], to: other))
+        _ = try ticket.duplicate(input, documents: [input], to: output)
+        XCTAssertEqual(try Data(contentsOf: output), bytes)
+        try Data("replacement".utf8).write(to: input, options: .atomic)
+        XCTAssertFalse(ticket.matches(input, documents: [input]))
+    }
+}

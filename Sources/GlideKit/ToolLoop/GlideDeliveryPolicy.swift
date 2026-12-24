@@ -335,3 +335,42 @@ public extension GlidePathGrant {
         return lines.joined(separator: "\n")
     }
 }
+
+public extension GlidePathGrant {
+    /// A named foreground document may be outside the destination directory.
+    /// This ticket cannot be used to inspect files or authorize other paths.
+    struct ObservedCopy: Sendable {
+        private let source: URL
+        private let grant: GlidePathGrant
+
+        fileprivate init?(grant: GlidePathGrant, source: URL, request: String, documents: Set<URL>) {
+            let name = source.lastPathComponent
+            let token = #"(?<![\w./-])"# + NSRegularExpression.escapedPattern(for: name) + #"(?![\w/-]|\.[\w])"#
+            guard !source.pathExtension.isEmpty, !name.contains(where: \.isNewline),
+                  request.range(of: token, options: .regularExpression) != nil,
+                  !grant.allowedReadFiles.keys.contains(where: { $0.lastPathComponent == name }),
+                  !grant.allowedDestinations.contains(source),
+                  grant.allowedDestinations.contains(where: { $0.pathExtension.lowercased() == source.pathExtension.lowercased() }),
+                  documents.filter({ $0.lastPathComponent == name }) == [source] else { return nil }
+            self.source = source
+            self.grant = GlidePathGrant(continuing: grant, adding: GlidePathGrant(read: [source]))
+            guard self.grant.allowsRead(source) else { return nil }
+        }
+
+        public func matches(_ live: URL, documents: Set<URL>) -> Bool {
+            live == source && documents.filter { $0.lastPathComponent == source.lastPathComponent } == [source]
+                && grant.allowsRead(source)
+        }
+
+        public func duplicate(_ live: URL, documents: Set<URL>, to output: URL) throws -> GlideFileDelivery {
+            guard matches(live, documents: documents), grant.namesOutput(output),
+                  output.pathExtension.lowercased() == source.pathExtension.lowercased()
+            else { throw GlideFileDelivery.Failure.invalidSource }
+            return try grant.duplicate(source, to: output)
+        }
+    }
+
+    func observedCopy(_ live: URL, request: String, documents: Set<URL>) -> ObservedCopy? {
+        ObservedCopy(grant: self, source: live, request: request, documents: documents)
+    }
+}
