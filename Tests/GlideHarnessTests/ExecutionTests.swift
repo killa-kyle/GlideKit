@@ -81,6 +81,22 @@ extension ExecutionTests {
         XCTAssertEqual(batch.receipt, "Dispatch returned for 1/3 actions. Actions 2-3 skipped.")
     }
 
+    func testPartialDispatchDistinguishesRejectedAndUncertainInput() {
+        var batch = GlideActionProgress(total: 2)
+        batch.begin()
+        XCTAssertTrue(batch.partialDispatch)
+        batch.rejectedBeforeDispatch()
+        XCTAssertFalse(batch.partialDispatch)
+        batch.begin()
+        batch.returned()
+        batch.begin()
+        batch.rejectedBeforeDispatch()
+        XCTAssertTrue(batch.partialDispatch)
+        batch.begin()
+        batch.returned()
+        XCTAssertFalse(batch.partialDispatch)
+    }
+
     func testBatchBoundariesDoNotClaimAnEffect() {
         var batch = GlideActionProgress(total: 3)
         XCTAssertTrue(batch.receipt.contains("Actions 1-3 skipped"))

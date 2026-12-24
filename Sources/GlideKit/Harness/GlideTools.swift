@@ -155,6 +155,10 @@ public struct GlideActionProgress {
         inFlight = false
     }
 
+    /// A suffix was skipped after input, or the last dispatch is uncertain.
+    /// A consumer must reconsider queued actions against the resulting state.
+    public var partialDispatch: Bool { inFlight || (dispatched > 0 && dispatched < total) }
+
     public var receipt: String {
         var text = "Dispatch returned for \(dispatched)/\(total) actions."
         if inFlight { text += " Action \(dispatched + 1) may have taken effect." }
