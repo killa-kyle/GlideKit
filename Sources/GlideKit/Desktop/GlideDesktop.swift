@@ -14,7 +14,14 @@ public enum GlideAccessibility {
         return id
     }
 
+    // Messaging timeouts apply to individual AX references. Children do
+    // not inherit the timeout of the application returned by the host.
+    public static func boundRead(_ element: AXUIElement) {
+        AXUIElementSetMessagingTimeout(element, 0.12)
+    }
+
     public static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+        boundRead(element)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
         return value
@@ -23,6 +30,7 @@ public enum GlideAccessibility {
     /// Read related attributes in a single AX round trip. Missing attributes
     /// and AX errors fail the group so callers can use their normal slow path.
     public static func attributes(_ element: AXUIElement, _ keys: [String]) -> [AnyObject]? {
+        boundRead(element)
         var raw: CFArray?
         guard !keys.isEmpty,
               AXUIElementCopyMultipleAttributeValues(element,keys as CFArray,
@@ -155,9 +163,13 @@ public enum GlideAccessibility {
     }
 
     private static func metadata(_ element:AXUIElement,_ keys:[String]) -> [String:AnyObject] {
+        boundRead(element)
         var raw: CFArray?
         var result: [String:AnyObject] = [:]
-        guard AXUIElementCopyMultipleAttributeValues(element,keys as CFArray,[],&raw) == .success,
+        let status = AXUIElementCopyMultipleAttributeValues(element,keys as CFArray,[],&raw)
+        // A timeout is not an unsupported key. Avoid seven serial retries.
+        guard status != .cannotComplete, status != .invalidUIElement else {return [:]}
+        guard status == .success,
               let raw, CFArrayGetCount(raw) == keys.count else {
             for key in keys {result[key] = attribute(element,key)}
             return result
