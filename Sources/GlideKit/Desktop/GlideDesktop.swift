@@ -224,12 +224,20 @@ public enum GlideAccessibility {
     }
 
     public static func focusedWindow(in app: AXUIElement, among windows: [AXUIElement]) -> AXUIElement? {
-        for key in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
-            if let raw = attribute(app, key), let match = windows.first(where: { CFEqual($0, raw) }) {
-                return match
+        if let raw = attribute(app,kAXFocusedWindowAttribute),
+           CFGetTypeID(raw) == AXUIElementGetTypeID() {
+            var node = raw as! AXUIElement
+            for _ in 0..<16 {
+                if let match = windows.first(where:{CFEqual($0,node)}) {return match}
+                guard let role = attribute(node,kAXRoleAttribute) as? String,
+                      role == "AXSheet" || role == "AXPopover",
+                      let parent = attribute(node,kAXParentAttribute),
+                      CFGetTypeID(parent) == AXUIElementGetTypeID() else {break}
+                node = parent as! AXUIElement
             }
         }
-        return nil
+        guard let main = attribute(app,kAXMainWindowAttribute) else {return nil}
+        return windows.first {CFEqual($0,main)}
     }
 
     public static func bounds(of element: AXUIElement) -> CGRect? {
