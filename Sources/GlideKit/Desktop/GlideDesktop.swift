@@ -52,6 +52,51 @@ public enum GlideAccessibility {
         return metadata(element,keys)
     }
 
+    /// Discover peer views outside the active document without reading their
+    /// contents. Some apps represent tabs as radio buttons in an opaque group.
+    public static func windowNavigation(in window: AXUIElement, bounds: CGRect,
+                                        imageSize: CGSize, budget: Duration = .milliseconds(100)) -> [String] {
+        guard bounds.width > 0, bounds.height > 0 else { return [] }
+        let deadline = ContinuousClock.now.advanced(by: budget)
+        var queue = [(window, 0)]
+        var cursor = 0
+        var labels = [String]()
+        while cursor < queue.count, labels.count < 16, ContinuousClock.now < deadline {
+            let (node, depth) = queue[cursor]
+            cursor += 1
+            // Read structure together. Never request a text field’s value or
+            // descend into the document or another window during this pass.
+            let structure = metadata(node, [kAXRoleAttribute, kAXChildrenAttribute])
+            guard let role = structure[kAXRoleAttribute] as? String else { continue }
+            if ["AXRadioButton", "AXTab"].contains(role) {
+                let info = metadata(node, [kAXTitleAttribute, kAXDescriptionAttribute,
+                                           kAXSelectedAttribute, kAXEnabledAttribute, kAXValueAttribute])
+                guard info[kAXEnabledAttribute] as? Bool != false,
+                      let name = [kAXTitleAttribute, kAXDescriptionAttribute].compactMap({ info[$0] as? String })
+                        .first(where: { !$0.isEmpty }),
+                      let frame = self.bounds(of: node), frame.width > 2, frame.height > 2,
+                      bounds.contains(CGPoint(x: frame.midX, y: frame.midY)) else { continue }
+                let selected = info[kAXSelectedAttribute] as? Bool == true ||
+                    (info[kAXValueAttribute] as? NSNumber)?.boolValue == true
+                let x = Int(((frame.midX - bounds.minX) * imageSize.width / bounds.width).rounded())
+                let y = Int(((frame.midY - bounds.minY) * imageSize.height / bounds.height).rounded())
+                labels.append("\(role) \(String(reflecting: String(name.prefix(100)))) @ (\(x),\(y))" + (selected ? " [selected]" : ""))
+                continue
+            }
+            guard depth < 4, queue.count < 56,
+                  depth == 0 || ["AXTabGroup", "AXGroup", "AXOpaqueProviderGroup", "AXToolbar",
+                                  "AXSplitGroup", "AXScrollArea"].contains(role),
+                  let children = structure[kAXChildrenAttribute] as? [AXUIElement] else { continue }
+            let next = children.prefix(56 - queue.count).map { ($0, depth + 1) }
+            if role == "AXOpaqueProviderGroup" || role == "AXTabGroup" {
+                queue.insert(contentsOf: next, at: cursor)
+            } else {
+                queue += next
+            }
+        }
+        return labels
+    }
+
     /// Preserve the label of a displayed value when moving between apps.
     /// Never read a parent field's contents or walk outside the selected window.
     public static func containerLabel(forStaticText element:AXUIElement, in window:AXUIElement) -> String? {
