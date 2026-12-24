@@ -87,7 +87,8 @@ public struct GlideEditorSnapshot:Equatable {
         guard let role = GlideAccessibility.attribute(field,kAXRoleAttribute) as? String,
               role == "AXTextArea" || (includeTextFields && ["AXTextField","AXComboBox","AXSearchField"].contains(role)),
               GlideAccessibility.attribute(field,kAXSubroleAttribute) as? String != "AXSecureTextField",
-              let owner = GlideAccessibility.attribute(field,kAXWindowAttribute), CFEqual(owner,window),
+              GlideAccessibility.attribute(field,kAXWindowAttribute).map({CFEqual($0,window)}) ??
+                (includeTextFields && GlideAccessibility.focusedPanel(in:app,document:window).map({CFEqual($0.field,field)}) == true),
               let info = GlideAccessibility.attributes(field,[kAXValueAttribute,kAXSelectedTextRangeAttribute]),
               let text = info[0] as? String, text.utf8.count <= 1_048_576,
               CFGetTypeID(info[1]) == AXValueGetTypeID() else {return nil}

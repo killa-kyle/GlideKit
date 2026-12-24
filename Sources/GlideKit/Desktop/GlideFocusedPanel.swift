@@ -18,7 +18,15 @@ extension GlideAccessibility {
         for _ in 0..<16 {
             if CFEqual(current,front) {frontSeen = true}
             if CFEqual(current,document) {
-                guard let panel, frontSeen else {return nil}
+                guard let panel else {return nil}
+                // AXFocusedWindow can name an older sibling sheet. Require
+                // independent field and document focus on this exact chain.
+                if !frontSeen {
+                    guard CFGetTypeID(front) == AXUIElementGetTypeID(),
+                          attribute(front as! AXUIElement,kAXRoleAttribute) as? String == "AXSheet",
+                          attribute(document,kAXMainAttribute) as? Bool == true,
+                          attribute(field,kAXFocusedAttribute) as? Bool == true else {return nil}
+                }
                 return (panel,field)
             }
             guard let kind = attribute(current,kAXRoleAttribute) as? String,
