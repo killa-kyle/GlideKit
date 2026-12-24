@@ -286,6 +286,7 @@ public actor GlideAgentRuntime {
             catalog.append(terminal)
         }
         var missingDecision = false
+        var failureReview = ActionFailureReview()
         var reviewedBlocker = false
         var requested = Set<String>()
 
@@ -404,7 +405,10 @@ public actor GlideAgentRuntime {
                         )
                         if !options.modelOwnedCompletion {
                             requested.formUnion(result.nextObservations)
-                            verification.record(result)
+                        }
+                        verification.record(result)
+                        if options.modelOwnedCompletion {
+                            failureReview.record(call.name, result)
                         }
                         transcript.append(.toolResult(result))
                     }
@@ -432,9 +436,37 @@ public actor GlideAgentRuntime {
                     let answer = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if answer.isEmpty {
                         onEvent(.incomplete("The model returned an empty response."))
-                    } else {
-                        onEvent(.finished(reply: answer, steps: step, toolCalls: totalToolCalls))
+                        return
                     }
+                    // The model owns semantic completion, but objective host
+                    // evidence (missing requested outputs, unsaved edits, source
+                    // or copy continuity gaps) still gets one bounded review so
+                    // a recoverable failure does not end the turn prematurely.
+                    if let verifier {
+                        let assessment = await verifier.assessment(reply: answer)
+                        guard !Task.isCancelled, (try? pipeline.ticket.check()) != nil else { return }
+                        switch assessment {
+                        case .complete:
+                            break
+                        case .needsUser(let question):
+                            onEvent(.needsUser(question))
+                            return
+                        case .incomplete(let reason, let pending):
+                            if step < options.maxStepsPerTurn, verification.allowRepair(pending: pending) {
+                                _ = failureReview.consume()
+                                transcript.append(.user(text: "[Execution feedback] Your last answer was premature. " + reason +
+                                    " Use the latest observations. Take a different route to complete only outstanding work. Do not repeat completed actions.", images: []))
+                                continue
+                            }
+                            onEvent(.incomplete(reason))
+                            return
+                        }
+                    }
+                    if step < options.maxStepsPerTurn, failureReview.consume() {
+                        transcript.append(.user(text: "[Execution feedback] The last action batch failed. No later action batch confirmed recovery. You may continue or finish.", images: []))
+                        continue
+                    }
+                    onEvent(.finished(reply: answer, steps: step, toolCalls: totalToolCalls))
                     return
                 }
 
@@ -632,5 +664,35 @@ private extension GlideAgentProvider {
         }
         return try await runTurn(instructions: instructions, tools: tools, transcript: transcript, incremental: incremental,
                           onToolCall: onToolCall, onTextDelta: onTextDelta, onFirstToken: onFirstToken)
+    }
+}
+
+/// One optional recovery opportunity per submission. No task interpretation.
+struct ActionFailureReview {
+    private var pending = false
+    private var closed = false
+
+    mutating func record(_ name: String, _ result: GlideToolResult) {
+        guard !closed else { return }
+        if result.interrupted || name == "needs_user" {
+            closed = true
+            return
+        }
+        guard !result.skipped else { return }
+        if result.isError {
+            let status = result.output.prefix(512).lowercased()
+            if ["permission", "denied", "access settings changed", "enable accessibility",
+                "not authorized", "approval required", "secure password field"].contains(where: status.contains) {
+                closed = true
+                return
+            }
+        }
+        if name == "perform_actions" { pending = result.isError }
+    }
+
+    mutating func consume() -> Bool {
+        guard pending, !closed else { return false }
+        closed = true
+        return true
     }
 }

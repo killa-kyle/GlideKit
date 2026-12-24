@@ -4,10 +4,13 @@ import Darwin
 /// Issued by the host, never decoded from a tool call. Recheck identity at use.
 public struct GlidePathGrant: Sendable {
     public let allowedReadFiles: [URL: GlideFileDelivery.FileIdentity]
-    public let allowedDestinations: Set<URL>
+    public private(set) var allowedDestinations: Set<URL>
     public let protectedOriginals: Set<URL>
     public let baselineFolders: Set<URL>
-    private let parents: [URL: GlideFileDelivery.FileIdentity]
+    private var parents: [URL: GlideFileDelivery.FileIdentity]
+    private var folderIdentities: [URL: GlideFileDelivery.FileIdentity]
+    private var pendingOutputs: Set<URL>
+    private var pendingRoots: [URL: URL]
 
     public init(read: Set<URL> = [], create: Set<URL> = [], folders: Set<URL> = []) {
         var files = [URL: GlideFileDelivery.FileIdentity]()
@@ -16,17 +19,44 @@ public struct GlidePathGrant: Sendable {
         }
         allowedReadFiles = files
         protectedOriginals = Set(files.keys)
-        baselineFolders = folders.filter { Self.safe($0) && Self.directoryID($0) != nil }
+        let explicitFolders = folders.filter { Self.safe($0) && Self.directoryID($0) != nil }
+        baselineFolders = explicitFolders
+        var folderIDs = [URL: GlideFileDelivery.FileIdentity]()
+        for folder in explicitFolders {
+            if let id = Self.directoryID(folder) { folderIDs[folder] = id }
+        }
         var outputs = Set<URL>()
         var identities = [URL: GlideFileDelivery.FileIdentity]()
-        for url in create where Self.safe(url) && !read.contains(url) {
+        var pending = Set<URL>()
+        var roots = [URL: URL]()
+        for url in create where Self.safe(url) && !read.contains(url) && Self.absent(url) {
             let parent = url.deletingLastPathComponent()
-            guard let id = Self.directoryID(parent), Self.absent(url) else { continue }
-            outputs.insert(url)
-            identities[parent] = id
+            if let id = Self.directoryID(parent) {
+                outputs.insert(url)
+                identities[parent] = id
+                folderIDs[parent] = id
+            } else if let root = Self.nearestGrantedAncestor(of: parent, in: explicitFolders),
+                      let rootID = Self.directoryID(root), folderIDs[root] == rootID {
+                pending.insert(url)
+                roots[url] = root
+            }
         }
         allowedDestinations = outputs
         parents = identities
+        folderIdentities = folderIDs
+        pendingOutputs = pending
+        pendingRoots = roots
+    }
+
+    private static func nearestGrantedAncestor(of folder: URL, in granted: Set<URL>) -> URL? {
+        var candidate = folder
+        while candidate.path != "/" {
+            if granted.contains(candidate) { return candidate }
+            let next = candidate.deletingLastPathComponent()
+            if next.path == candidate.path { break }
+            candidate = next
+        }
+        return nil
     }
 
     private static func safe(_ url: URL) -> Bool {
@@ -51,6 +81,11 @@ public struct GlidePathGrant: Sendable {
         allowedDestinations = prior.allowedDestinations.union(update.allowedDestinations)
             .subtracting(prior.protectedOriginals)
         parents = prior.parents.merging(update.parents) { original, _ in original }
+        folderIdentities = prior.folderIdentities.merging(update.folderIdentities) { original, _ in original }
+        let pending = prior.pendingOutputs.union(update.pendingOutputs).subtracting(allowedDestinations)
+        pendingOutputs = pending
+        pendingRoots = prior.pendingRoots.merging(update.pendingRoots) { original, _ in original }
+            .filter { pending.contains($0.key) }
     }
 
     private static func absent(_ url: URL) -> Bool {
@@ -77,8 +112,46 @@ public struct GlidePathGrant: Sendable {
     /// Actual delivery remains exclusive and verifies the created file identity.
     public func namesOutput(_ url: URL) -> Bool {
         let folder = url.deletingLastPathComponent()
-        guard allowedDestinations.contains(url), let id = parents[folder], Self.safe(url) else { return false }
+        guard allowedDestinations.contains(url), let id = parents[folder] ?? folderIdentities[folder],
+              Self.safe(url) else { return false }
         return Self.directoryID(folder) == id
+    }
+
+    /// Bind an explicitly requested output whose parent folders were created
+    /// during the turn under a granted folder. Every intermediate directory is
+    /// identity-checked; symlinks, replacements, and pre-existing outputs fail.
+    @discardableResult
+    public mutating func bindPendingOutput(_ search: URL) -> Bool {
+        let output = search.standardizedFileURL
+        guard pendingOutputs.contains(output), let root = pendingRoots[output],
+              let rootID = folderIdentities[root], Self.directoryID(root) == rootID,
+              Self.safe(output), Self.absent(output) else { return false }
+        let parent = output.deletingLastPathComponent()
+        var chain = [URL]()
+        var cursor = parent
+        while cursor != root {
+            guard cursor.path.hasPrefix(root.path + "/"), Self.safe(cursor) else { return false }
+            chain.append(cursor)
+            let next = cursor.deletingLastPathComponent()
+            if next.path == cursor.path { return false }
+            cursor = next
+        }
+        for directory in chain.reversed() {
+            guard let id = Self.directoryID(directory) else { return false }
+            folderIdentities[directory] = id
+        }
+        guard let parentID = folderIdentities[parent], Self.directoryID(parent) == parentID,
+              !protectedOriginals.contains(output), !allowedReadFiles.keys.contains(output) else { return false }
+        allowedDestinations.insert(output)
+        parents[parent] = parentID
+        pendingOutputs.remove(output)
+        pendingRoots.removeValue(forKey: output)
+        return true
+    }
+
+    /// True when an explicitly requested output is still awaiting folder creation.
+    public func hasPendingOutput(_ search: URL) -> Bool {
+        pendingOutputs.contains(search.standardizedFileURL)
     }
 }
 
@@ -129,5 +202,41 @@ extension GlidePathGrant {
               let transfer = try? GlideFileDelivery(createdFile: copy),
               transfer.fileIdentity == identity else { return nil }
         return transfer
+    }
+}
+
+extension GlidePathGrant {
+    /// Create an independent file from an already bound input. Both descriptor
+    /// identities are checked before the exclusive, same-volume clone.
+    public func duplicate(_ source: URL, to output: URL) throws -> GlideFileDelivery {
+        guard allowsRead(source), let expected = allowedReadFiles[source],
+              source.pathExtension.lowercased() == output.pathExtension.lowercased(),
+              namesOutput(output), Self.absent(output) else {
+            throw GlideFileDelivery.Failure.destinationUnavailable
+        }
+        let parent = output.deletingLastPathComponent()
+        let input = open(source.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard input >= 0 else { throw GlideFileDelivery.Failure.invalidSource }
+        defer { close(input) }
+        let dir = open(parent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard dir >= 0 else { throw GlideFileDelivery.Failure.destinationUnavailable }
+        defer { close(dir) }
+        var file = stat(), folder = stat()
+        guard fstat(input, &file) == 0, fstat(dir, &folder) == 0,
+              file.st_nlink == 1, file.st_size > 0, file.st_mode & S_IFMT == S_IFREG,
+              GlideFileDelivery.FileIdentity(file) == expected,
+              GlideFileDelivery.FileIdentity(folder) == parents[parent] else {
+            throw GlideFileDelivery.Failure.changed
+        }
+        guard fclonefileat(input, dir, output.lastPathComponent, 0) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        var clone = stat()
+        guard fstatat(dir, output.lastPathComponent, &clone, AT_SYMLINK_NOFOLLOW) == 0,
+              clone.st_size == file.st_size, namesOutput(output), allowsRead(source),
+              let receipt = try? GlideFileDelivery(createdFile: output),
+              receipt.fileIdentity == GlideFileDelivery.FileIdentity(clone),
+              receipt.fileIdentity != expected else { throw GlideFileDelivery.Failure.unverified }
+        return receipt
     }
 }

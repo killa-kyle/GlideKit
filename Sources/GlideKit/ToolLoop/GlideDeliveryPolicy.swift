@@ -97,9 +97,39 @@ public extension GlideFileDelivery {
     /// Extract confirmed user-supplied output paths (existing real directory +
     /// explicitly paired filename) that do not yet exist on disk. Ignores
     /// explicitly negated destinations (e.g. "do not save X in /dir").
+    /// Nearest existing safe ancestor folder for each absolute output path.
+    /// This permits an explicitly named output whose intermediate folder will
+    /// be created during the turn without granting unrelated writes.
+    static func explicitOutputAncestors(in goal: String) -> [URL] {
+        guard let regex = try? NSRegularExpression(pattern: #"(?<![\w./-])(?:/[^\s"'“”‘’\x60,;!?()<>]+)+\.[A-Za-z0-9]{1,10}"#) else {
+            return []
+        }
+        var found = [URL]()
+        var seen = Set<String>()
+        for match in regex.matches(in: goal, range: NSRange(goal.startIndex..., in: goal)) {
+            guard let range = Range(match.range, in: goal) else { continue }
+            let candidate = String(goal[range]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;!)]"))
+            let output = URL(fileURLWithPath: candidate, isDirectory: false).standardizedFileURL
+            guard output.path == candidate, !output.pathComponents.contains(where: { $0.hasPrefix(".") }) else { continue }
+            var parent = output.deletingLastPathComponent()
+            while parent.path != "/" {
+                if parent.resolvingSymlinksInPath().path == parent.path,
+                   (try? parent.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    if seen.insert(parent.path).inserted { found.append(parent) }
+                    break
+                }
+                let next = parent.deletingLastPathComponent()
+                if next.path == parent.path { break }
+                parent = next
+            }
+        }
+        return found
+    }
+
     static func explicitMissingDestinations(in goal: String) -> Set<URL> {
         let dirs = Set(explicitDirectories(in: goal) + absoluteParents(in: goal))
-        guard !dirs.isEmpty else { return [] }
+        let nestedRoots = Set(explicitOutputAncestors(in: goal))
+        guard !dirs.isEmpty || !nestedRoots.isEmpty else { return [] }
         let namePattern = #"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.[A-Za-z0-9]{1,10}"#
         let space = #"[\s"'“”‘’\x60]+"#
         let negation = try? NSRegularExpression(pattern: #"(?i)\b(?:don['’]?t|do\s+not|never|without)\b[^.!?\n]{0,40}$"#)
@@ -130,6 +160,30 @@ public extension GlideFileDelivery {
                           !FileManager.default.fileExists(atPath: output.path) else { continue }
                     found.insert(output)
                 }
+            }
+        }
+        // Absolute output paths whose parent or ancestor folders do not exist yet.
+        if let regex = try? NSRegularExpression(pattern: #"(?<![\w./-])(?:/[^\s"'“”‘’\x60,;!?()<>]+)+\.[A-Za-z0-9]{1,10}"#),
+           let rootList = nestedRoots as Set<URL>? {
+            for match in regex.matches(in: goal, range: NSRange(goal.startIndex..., in: goal)) {
+                guard let fullRange = Range(match.range, in: goal) else { continue }
+                let candidate = String(goal[fullRange]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;!)]"))
+                let output = URL(fileURLWithPath: candidate, isDirectory: false).standardizedFileURL
+                guard output.path == candidate, !output.pathComponents.contains(where: { $0.hasPrefix(".") }),
+                      namesDestination(output, in: goal), !FileManager.default.fileExists(atPath: output.path) else { continue }
+                let prefixStart = goal.index(fullRange.lowerBound, offsetBy: -48, limitedBy: goal.startIndex) ?? goal.startIndex
+                let preceding = String(goal[prefixStart..<fullRange.lowerBound])
+                if let negation,
+                   negation.firstMatch(in: preceding, range: NSRange(preceding.startIndex..., in: preceding)) != nil { continue }
+                var parent = output.deletingLastPathComponent()
+                var reachesRoot = false
+                while parent.path != "/" {
+                    if rootList.contains(parent) { reachesRoot = true; break }
+                    let next = parent.deletingLastPathComponent()
+                    if next.path == parent.path { break }
+                    parent = next
+                }
+                if reachesRoot { found.insert(output) }
             }
         }
         return found
@@ -250,7 +304,8 @@ public extension GlideFileDelivery {
 public extension GlidePathGrant {
     /// Derive the scope once from trusted input before any tool runs.
     static func composerRequest(_ request: String) -> Self {
-        let folders = Set(GlideFileDelivery.explicitDirectories(in: request))
+        let folders = Set(GlideFileDelivery.explicitDirectories(in: request)
+            + GlideFileDelivery.explicitOutputAncestors(in: request))
         var sources = Set(GlideFileDelivery.explicitExistingFiles(in: request))
         for folder in folders {
             guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { continue }

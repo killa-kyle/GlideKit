@@ -119,3 +119,53 @@ extension PathGrantTests {
         XCTAssertNil(select([copy], grant, start))
     }
 }
+
+extension PathGrantTests {
+    func testPendingNestedOutputRequiresCreatedFolderIdentity() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let folder = root.appendingPathComponent("NewDir")
+        let output = folder.appendingPathComponent("result.txt")
+        var grant = GlidePathGrant.composerRequest("Save \(output.path).")
+        XCTAssertTrue(grant.hasPendingOutput(output))
+        XCTAssertFalse(grant.namesOutput(output))
+        XCTAssertFalse(grant.bindPendingOutput(output))
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        XCTAssertTrue(grant.bindPendingOutput(output))
+        XCTAssertTrue(grant.namesOutput(output))
+        XCTAssertFalse(grant.hasPendingOutput(output))
+        try fm.moveItem(at: folder, to: root.appendingPathComponent("old.txt"))
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        XCTAssertFalse(grant.namesOutput(output))
+    }
+}
+
+extension PathGrantTests {
+    func testDuplicateUsesBoundInputAndExclusiveOutput() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let input = dir.appendingPathComponent("source.txt")
+        let copy = dir.appendingPathComponent("other.txt")
+        let spare = dir.appendingPathComponent("spare.txt")
+        let foreign = dir.appendingPathComponent("other.png")
+        try Data([1]).write(to: input)
+        let grant = GlidePathGrant(read: [input], create: [copy, spare, foreign])
+        XCTAssertThrowsError(try grant.duplicate(input, to: foreign))
+        XCTAssertThrowsError(try grant.duplicate(input, to: dir.appendingPathComponent("unrequested.txt")))
+        let receipt = try grant.duplicate(input, to: copy)
+        XCTAssertNotEqual(receipt.fileIdentity, grant.allowedReadFiles[input])
+        XCTAssertEqual(try Data(contentsOf: copy), Data([1]))
+        try Data([2]).write(to: copy)
+        XCTAssertThrowsError(try grant.duplicate(input, to: copy))
+        XCTAssertEqual(try Data(contentsOf: copy), Data([2]))
+        XCTAssertEqual(try Data(contentsOf: input), Data([1]))
+        try fm.moveItem(at: input, to: dir.appendingPathComponent("old.txt"))
+        try Data([3]).write(to: input)
+        XCTAssertThrowsError(try grant.duplicate(input, to: spare))
+        XCTAssertFalse(fm.fileExists(atPath: spare.path))
+    }
+}
