@@ -2,6 +2,28 @@ import XCTest
 import GlideKit
 
 final class PathGrantTests: XCTestCase {
+    func testNamedDocumentRequiresCurrentInputIdentity() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("item 1.pdf")
+        let other = folder.appendingPathComponent("other.pdf")
+        try Data([1]).write(to: file)
+        try Data([2]).write(to: other)
+        let grant = GlidePathGrant.composerRequest("Open 'item 1.pdf' in the folder " + folder.path)
+        XCTAssertEqual(grant.namedDocument(file.path), file)
+        XCTAssertEqual(grant.namedDocument(file.absoluteString), file)
+        for bad in [other.path, "item 1.pdf", "file://remote" + file.path, file.absoluteString + "?query", folder.path] {
+            XCTAssertNil(grant.namedDocument(bad))
+        }
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+        XCTAssertNil(grant.namedDocument(file.path))
+        try fm.moveItem(at: file, to: folder.appendingPathComponent("old.pdf"))
+        try fm.moveItem(at: other, to: file)
+        XCTAssertNil(grant.namedDocument(file.path))
+    }
+
     func testCopyStatusSeparatesPanelIdentityAndDestination() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString, isDirectory: true)

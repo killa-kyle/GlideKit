@@ -99,6 +99,24 @@ public struct GlidePathGrant: Sendable {
         return .init(info)
     }
 
+    /// Resolve only named, identity-bound inputs. Never infer a grant from an
+    /// observed path, a directory grant, or an allowed output destination.
+    public func namedDocument(_ value: String) -> URL? {
+        let path: String
+        if value.hasPrefix("/") {
+            path = value
+        } else {
+            guard let url = URL(string: value), url.isFileURL,
+                  (url.host ?? "").isEmpty, url.user == nil, url.password == nil,
+                  url.port == nil, url.query == nil, url.fragment == nil,
+                  url.path.hasPrefix("/") else { return nil }
+            path = url.path
+        }
+        guard let input = allowedReadFiles.keys.first(where: { $0.path == path }),
+              allowsRead(input), !FileManager.default.isExecutableFile(atPath: path) else { return nil }
+        return input
+    }
+
     public func allowsRead(_ url: URL) -> Bool {
         guard let id = allowedReadFiles[url], Self.safe(url) else { return false }
         return Self.regularID(url) == id
