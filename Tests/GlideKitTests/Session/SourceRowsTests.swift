@@ -1,5 +1,5 @@
 import XCTest
-@testable import GlideKit
+@testable import GlideCore
 
 final class SourceRowsTests: XCTestCase {
     func testOnlyPositiveCrossRowContradictions() {

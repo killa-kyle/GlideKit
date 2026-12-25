@@ -1,5 +1,5 @@
 import XCTest
-@testable import GlideKit
+@testable import GlideCore
 
 final class CommandLinesTests:XCTestCase {
     typealias Object = [String:Any]

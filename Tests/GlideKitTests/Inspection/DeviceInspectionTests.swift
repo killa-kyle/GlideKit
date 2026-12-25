@@ -1,7 +1,7 @@
 #if canImport(FoundationModels)
 import FoundationModels
 import XCTest
-@testable import GlideKit
+@testable import GlideCore
 
 final class DeviceInspectionTests:XCTestCase {
     func testPrefixWaitsForEarlierProperties() throws {

@@ -1,5 +1,5 @@
 import XCTest
-@testable import GlideKit
+@testable import GlideCore
 
 final class CommandArrayTests:XCTestCase {
     let item = ["type":"function_call","id":"i","name":"write","call_id":"c","arguments":""]

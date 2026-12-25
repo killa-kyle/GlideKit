@@ -1,7 +1,7 @@
 @testable import GlideHarness
 @testable import GlideToolLoop
 import XCTest
-@testable import GlideKit
+@testable import GlideCore
 
 final class CompletionCheckTests: XCTestCase {
     func testRequiresReadbackForSameTarget() {

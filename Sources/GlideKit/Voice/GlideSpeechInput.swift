@@ -1,20 +1,37 @@
+#if SWIFT_PACKAGE
+import GlideHarness
+#endif
 import AVFoundation
-import Speech
+@preconcurrency import Speech
 
 public struct GlideSpeechError: LocalizedError {
     public let errorDescription: String?
     init(_ message: String) { errorDescription = message }
 }
 
-/// A single cancellable, on-device recognition session. Only the returned text is final.
+/// One capture can serve multiple isolated, on-device recognition turns. Only the returned text is final.
 @MainActor public final class GlideSpeechInput {
     public nonisolated let interruption = GlideInterruption()
-    public init() {}
-    private let audioDevice = VoiceAudioDevice()
-    private var recognition: SFSpeechRecognitionTask?
+
+    /// Shared with streaming adapters. A VAD event alone has no authority to
+    /// cancel desktop work. The caller owns the once-per-turn boundary.
+    @discardableResult public func confirmSpeech(_ words:String) -> Bool {
+        guard words.contains(where:{ $0.isLetter || $0.isNumber }) else { return false }
+        interruption.interrupt()
+        return true
+    }
+    private let audioDevice: any VoiceDevice
+    private let recognition: any VoiceRecognition
+    private var relay: VoiceBufferRelay?
+    private var owner: UUID?
+    public convenience init() { self.init(device:VoiceAudioDevice(), recognition:LocalVoiceRecognition()) }
+    init(device:any VoiceDevice, recognition:any VoiceRecognition) {
+        self.audioDevice = device
+        self.recognition = recognition
+    }
     private var stream:SFSpeechAudioBufferRecognitionRequest?
     private var transcript = ""
-    private var failure = ""
+    private var failure: VoiceRecognitionFailure?
     private var finished = false
     private var lastChange = ContinuousClock.now
     private var lastVoiced: ContinuousClock.Instant?
@@ -36,79 +53,142 @@ public struct GlideSpeechError: LocalizedError {
     private var events:TurnSignal?
     private var session = VoiceCaptureSessionState()
     private var interrupted = false
-    private var onsetTime:ContinuousClock.Instant?
-
-    public func stop() {
+    private func endRequest(buffering: Bool) {
         events?.signal()
         events = nil
-        if let id = session.end() { audioDevice.stop(id:id) }
+        relay?.detach(buffering:buffering, preservePrefix:transcript.isEmpty && !finished)
         stream?.endAudio()
         stream = nil
-        recognition?.cancel()
-        recognition = nil
+        recognition.cancel()
     }
-    public func hear(file:URL? = nil, continuous:Bool = false, vocabulary:[String] = [], meter:@escaping (Double)->Void = {_ in}, onset:@escaping ()->Void = {}, ready:()->Void = {}, update:@escaping (String)->Void = {_ in}) async throws -> String {
-        stop()
-        let id = session.begin()
+
+    /// Invalidate callbacks and discard any queued input, but keep the tap
+    /// alive during wake-word playback and the speaker drain interval.
+    public func suspendRecognition() {
+        owner = nil
+        endRequest(buffering:false)
+    }
+
+    public func stop() {
+        relay?.stop()
+        relay = nil
+        suspendRecognition()
+        if let id = session.end() { audioDevice.stop(id:id) }
+        interrupted = false
+    }
+
+    /// Only an owner that explicitly stops capture may opt into keepCapture.
+    /// Single-shot dictation and fixture callers retain their original lifetime.
+    public func hear(file:URL? = nil, continuous:Bool = false, keepCapture:Bool = false,
+                     interruptOnSpeech:Bool = true, vocabulary:[String] = [], meter:@escaping (Double)->Void = {_ in},
+                     onset:@escaping ()->Void = {}, ready:()->Void = {},
+                     update:@escaping (String)->Void = {_ in}) async throws -> String {
+        let persistent = continuous && keepCapture && file == nil
+        if !persistent || owner != nil || interrupted { stop() }
+        let token = UUID()
+        owner = token
+        var completed = false
+        defer {
+            if owner == token {
+                owner = nil
+                if !persistent || !completed { stop() }
+            }
+        }
+        if file == nil, relay == nil {
+            try await recognition.authorize()
+            try Task.checkCancellation()
+            guard owner == token else { throw CancellationError() }
+            let id = session.begin()
+            let feed = VoiceBufferRelay()
+            relay = feed
+            try await audioDevice.start(id:id, onBuffer:{ feed.push($0) }, onPCM:nil) { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.session.accepts(id) else { return }
+                    self.interrupted = true
+                    self.events?.signal()
+                }
+            }
+        }
+
+        var retries = 0
+        while true {
+            try Task.checkCancellation()
+            guard owner == token else { throw CancellationError() }
+            if interrupted { throw GlideSpeechError("Microphone changed. Start voice again.") }
+            do {
+                let words = try await recognize(file:file, continuous:continuous, interruptOnSpeech:interruptOnSpeech, vocabulary:vocabulary,
+                                                meter:meter, onset:onset, ready:ready, update:update)
+                try Task.checkCancellation()
+                guard owner == token else { throw CancellationError() }
+                completed = true
+                return words
+            } catch let issue as VoiceRecognitionFailure {
+                guard owner == token else { throw CancellationError() }
+                if case .idle = issue, persistent, transcript.isEmpty {
+                    completed = true
+                    return ""
+                }
+                // Rotate only the recognition request. Stop interrupts backoff
+                // via the listener task and the ownership check above.
+                guard persistent, retries < 3 else {
+                    if case .failed(let reason) = issue { throw GlideSpeechError(reason) }
+                    throw GlideSpeechError("No speech detected.")
+                }
+                if !transcript.isEmpty {
+                    // Never splice the tail of a failed command onto another.
+                    update("")
+                }
+                retries += 1
+                try await Task.sleep(for:.milliseconds(100 << (retries-1)))
+            }
+        }
+    }
+
+    private func recognize(file:URL?, continuous:Bool, interruptOnSpeech:Bool, vocabulary:[String], meter:@escaping (Double)->Void,
+                           onset:@escaping ()->Void, ready:()->Void, update:@escaping (String)->Void) async throws -> String {
         let wake = TurnSignal()
         events = wake
-        defer { if session.accepts(id) { stop() } }
-        guard let recognizer = SFSpeechRecognizer(locale:Locale(identifier:"en-US")),
-              recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
-            throw GlideSpeechError("Install on-device US English dictation to use voice.")
-        }
-        if file == nil {
-            guard await AVCaptureDevice.requestAccess(for:.audio) else {throw GlideSpeechError("Microphone permission needed.")}
-            try Task.checkCancellation()
-            guard session.accepts(id) else {throw CancellationError()}
-            let ok = await withCheckedContinuation { c in
-                SFSpeechRecognizer.requestAuthorization { c.resume(returning:$0 == .authorized) }
-            }
-            guard ok else {throw GlideSpeechError("Speech Recognition permission needed.")}
-        }
-        try Task.checkCancellation()
-        guard session.accepts(id) else {throw CancellationError()}
-        transcript = ""; failure = ""; finished = false; interrupted = false
+        defer { if events === wake { endRequest(buffering:true) } }
+        transcript = ""; failure = nil; finished = false
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = true
         request.contextualStrings = vocabulary
         stream = request
-        recognition = recognizer.recognitionTask(with:request) { [weak self] result,error in
-            let text = result?.bestTranscription.formattedString
-            let final = result?.isFinal == true
-            let issue = error?.localizedDescription
+        try recognition.start(request) { [weak self] text, final, issue in
             Task { @MainActor in
-                guard let self, self.session.accepts(id) else {return}
-                if let text, !text.isEmpty, text != self.transcript {
-                    self.transcript = text
+                guard let self, self.events === wake, !self.finished, self.failure == nil else { return }
+                let trimmed = text?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+                let words = trimmed.contains(where:{ $0.isLetter || $0.isNumber }) ? trimmed : ""
+                if !words.isEmpty, words != self.transcript {
+                    if self.transcript.isEmpty { self.relay?.confirm() }
+                    if continuous && interruptOnSpeech && self.transcript.isEmpty && self.confirmSpeech(words) { onset() }
+                    guard self.events === wake else { return }
+                    self.transcript = words
                     self.lastChange = .now
-                    update(text)
+                    update(words)
                 }
-                if final { self.finished = true }
+                guard self.events === wake else { return }
                 if let issue { self.failure = issue }
+                else if final {
+                    self.transcript = words
+                    self.finished = true
+                }
                 wake.signal()
             }
         }
-        onsetTime = nil
         lastVoiced = nil
-        let barrier = interruption
         let detector = SpeechOnset()
         let inspect: @Sendable (AVAudioPCMBuffer) -> Void = { [weak self] buffer in
             guard continuous else {return}
-            let started = detector.detect(buffer)
-            if started {barrier.interrupt()}
-            guard started || detector.publishLevel || detector.voiced else {return}
-            let reading = started || detector.publishLevel ? detector.level : nil
+            _ = detector.detect(buffer)
+            guard detector.publishLevel || detector.voiced else {return}
+            let reading = detector.publishLevel ? detector.level : nil
             let activity = detector.voiced ? ContinuousClock.now : nil
             Task { @MainActor in
-                guard let self, self.session.accepts(id), self.stream != nil else {return}
+                guard let self, self.events === wake, self.stream != nil else {return}
                 if let activity {self.lastVoiced = max(self.lastVoiced ?? activity,activity)}
                 if let reading {meter(reading)}
-                guard started else {return}
-                self.onsetTime = .now
-                wake.signal()
-                onset()
             }
         }
         if let file {
@@ -118,8 +198,8 @@ public struct GlideSpeechError: LocalizedError {
             let start = CACurrentMediaTime()
             while audio.framePosition < audio.length {
                 try Task.checkCancellation()
-                guard session.accepts(id) else {throw CancellationError()}
-                if finished || !failure.isEmpty {break}
+                guard events === wake else {throw CancellationError()}
+                if finished || failure != nil {break}
                 if continuous && !transcript.isEmpty && ContinuousClock.now >= endpoint(continuous:true) {break}
                 guard let buffer = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:2048) else {throw GlideSpeechError("Audio error")}
                 try audio.read(into:buffer)
@@ -130,57 +210,49 @@ public struct GlideSpeechError: LocalizedError {
                 if wait > 0 {try await Task.sleep(for:.seconds(wait))}
             }
             try Task.checkCancellation()
-            guard session.accepts(id) else {throw CancellationError()}
+            guard events === wake else {throw CancellationError()}
             request.endAudio()
             stream = nil
             meter(0)
         } else {
-            try await audioDevice.start(id:id, request:request,onBuffer:inspect) { [weak self] in
-                Task { @MainActor in
-                    guard let self, self.session.accepts(id), self.stream != nil else {return}
-                    self.interrupted = true
-                    wake.signal()
-                }
+            relay?.attach { buffer in
+                inspect(buffer)
+                request.append(buffer)
             }
-            try Task.checkCancellation()
-            guard session.accepts(id) else {throw CancellationError()}
             ready()
         }
-        let deadline = ContinuousClock.now.advanced(by:.seconds(continuous ? 45:14))
+        var deadline = ContinuousClock.now.advanced(by:.seconds(continuous ? 45:14))
         while true {
             try Task.checkCancellation()
-            guard session.accepts(id) else {throw CancellationError()}
+            guard events === wake else {throw CancellationError()}
             if interrupted {throw GlideSpeechError("Microphone changed. Start voice again.")}
+            if let failure { throw failure }
             if finished { return transcript }
             if ContinuousClock.now >= deadline {break}
-            // Release a review after a noise-only onset. Never restart a
-            // canceled action or dispatch a partial transcript.
             var next = deadline
-            if file == nil, transcript.isEmpty, let onsetTime {
-                next = min(next,onsetTime.advanced(by:.seconds(3)))
-                if ContinuousClock.now >= next {return ""}
-            }
-            if continuous && file == nil && transcript.isEmpty && failure == "No speech detected" {return ""}
-            if !failure.isEmpty { throw GlideSpeechError(failure) }
             if file == nil && stream != nil && !transcript.isEmpty {
                 let end = endpoint(continuous:continuous)
                 if ContinuousClock.now >= end {
-                    audioDevice.stop(id:id); request.endAudio(); stream = nil; meter(0)
+                    relay?.detach(buffering:true)
+                    request.endAudio()
+                    stream = nil
+                    meter(0)
+                    deadline = .now.advanced(by:.seconds(2))
+                    next = deadline
                 } else {next = min(next,end)}
             }
             try await wake.wait(until:next)
         }
         if continuous && file == nil && transcript.isEmpty {return ""}
-        throw GlideSpeechError("No final transcript. Try again.")
+        throw VoiceRecognitionFailure.failed("No final transcript. Try again.")
     }
 }
 
-// One detector per serial tap (or fixture reader). Energy can stop pending
-// automation early, but only a final recognition result can start a task.
+// Acoustic activity drives the meter and endpoint only. Recognized words
+// confirm interruption. Only a final result may start a task.
 public final class SpeechOnset {
     public init() {}
     private let envelope = SpeechEnvelope()
-    private var seconds = 0.0
     private var fired = false
     private var elapsed = 0.0
     public private(set) var voiced = false
@@ -200,17 +272,14 @@ public final class SpeechOnset {
             elapsed = 0
         }
         guard !fired else {return false}
-        var energy:Float = 0
-        for index in 0..<count {energy += samples[index*stride]*samples[index*stride]}
-        seconds = energy > Float(count)*0.0004 ? seconds+Double(count)/buffer.format.sampleRate : 0
-        fired = seconds >= 0.06 || voiced
+        fired = voiced
         return fired
     }
 }
 
 extension GlideSpeechInput {
     /// Start during playback and cancel on completion. Never forwards speech as a command.
-    public func listenForInterruption(phrase: String = "Hey Glide", file: URL? = nil,
+    public func listenForInterruption(phrase: String = "Hey Glide", file: URL? = nil, keepCapture:Bool = false,
                                       interrupt: @escaping @MainActor () -> Void) async throws {
         let wake = GlideWakePhrase(phrase)
         var triggered = false
@@ -218,12 +287,12 @@ extension GlideSpeechInput {
             guard !triggered, !Task.isCancelled, wake.matches(words) else { return }
             triggered = true
             interrupt()
-            stop()
+            if keepCapture { suspendRecognition() } else { stop() }
         }
         repeat {
             try Task.checkCancellation()
             do {
-                let final = try await hear(file:file, continuous:true, vocabulary:[phrase], update:check)
+                let final = try await hear(file:file, continuous:true, keepCapture:keepCapture, interruptOnSpeech:false, vocabulary:[phrase], update:check)
                 check(final)
             } catch {
                 if !triggered { throw error }

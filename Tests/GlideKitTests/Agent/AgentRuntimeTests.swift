@@ -1,6 +1,6 @@
 import XCTest
 import os
-@testable import GlideKit
+@testable import GlideCore
 
 final class AgentRuntimeTests: XCTestCase {
     private actor MockProvider: GlideAgentProvider {

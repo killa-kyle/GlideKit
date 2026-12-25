@@ -1,5 +1,4 @@
 @preconcurrency import AVFoundation
-@preconcurrency import Speech
 import Foundation
 
 enum RealtimeReceiveOwnership {
@@ -53,7 +52,6 @@ final class VoiceAudioDevice: @unchecked Sendable {
 
     @MainActor func start(
         id: UUID,
-        request: SFSpeechAudioBufferRecognitionRequest?,
         onBuffer: (@Sendable (AVAudioPCMBuffer) -> Void)? = nil,
         onPCM: (@Sendable (Data) -> Void)? = nil,
         onConfigurationChange: @escaping @Sendable () -> Void
@@ -77,7 +75,7 @@ final class VoiceAudioDevice: @unchecked Sendable {
             }
             input.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable [weak self] buffer, _ in
                 guard self?.allowsDelivery(id) == true else { return }
-                if let request { onBuffer?(buffer); request.append(buffer) }
+                if let onBuffer { onBuffer(buffer) }
                 else if let pcm = Self.pcm16Mono24k(from:buffer) {onPCM?(pcm)}
             }
             engine.prepare()

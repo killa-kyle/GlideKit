@@ -1,5 +1,6 @@
 import XCTest
-@testable import GlideKit
+@testable import GlideMac
+@testable import GlideCore
 
 final class FileDeliveryTests: XCTestCase {
     func testDeliveryAndLostReceipt() throws {
@@ -111,6 +112,11 @@ extension FileDeliveryTests {
         XCTAssertTrue(GlideFileDelivery.testArchiveIntegrity(exact), "integrity")
         XCTAssertTrue(GlideFileDelivery.verifyArchive(exact, matchesInputs: [a, b]))
 
+        let receipt = try MacAgentHost.archiveReceipt(at: exact, inputs: [a, b])
+        XCTAssertTrue(receipt.contains("Exactly 2"))
+        XCTAssertTrue(receipt.contains("Compression already completed"))
+        XCTAssertThrowsError(try MacAgentHost.archiveReceipt(at: exact, inputs: [a, b, extra]))
+
         // Finder-style archive with __MACOSX metadata (via ditto) also verifies cleanly.
         let finderStyle = base.appendingPathComponent("FinderStyle.zip")
         let ditto = Process()
@@ -132,6 +138,7 @@ extension FileDeliveryTests {
 
         // Modified source bytes after archiving fail CRC/size verification.
         try Data("Tampered Glide\n".utf8).write(to: a)
+        XCTAssertThrowsError(try MacAgentHost.archiveReceipt(at: exact, inputs: [a, b]))
         XCTAssertFalse(GlideFileDelivery.verifyArchive(exact, matchesInputs: [a, b]))
 
         // Corrupt non-ZIP data fails.

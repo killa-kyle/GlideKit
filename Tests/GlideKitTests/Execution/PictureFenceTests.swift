@@ -1,6 +1,6 @@
 import CoreMedia
 import XCTest
-@testable import GlideKit
+@testable import GlideCore
 
 final class PictureFenceTests:XCTestCase {
     private func t(_ n:Int64) -> CMTime {CMTime(value:n,timescale:1000)}

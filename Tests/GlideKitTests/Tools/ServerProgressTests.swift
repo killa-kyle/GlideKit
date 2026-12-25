@@ -1,5 +1,5 @@
 import XCTest
-@testable import GlideKit
+@testable import GlideCore
 
 // Protocol integration with real scheduler events. Hold the first settle
 // open until the client has received its result over the pipe.

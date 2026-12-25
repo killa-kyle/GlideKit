@@ -59,7 +59,7 @@ public final class GlideWindowStream: NSObject, SCStreamOutput, SCStreamDelegate
     @MainActor public var deliver: @MainActor (CGImage,CMTime) -> Void = { _,_ in }
     @MainActor public var inspectionTimedOut: @MainActor () -> Void = {}
     @MainActor public var failed: @MainActor (String) -> Void = { _ in }
-    static func configuration(_ window:SCWindow,filter:SCContentFilter) -> SCStreamConfiguration {
+    public static func configuration(_ window:SCWindow,filter:SCContentFilter) -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
         config.ignoreShadowsSingleWindow = true
         let scale = min(CGFloat(filter.pointPixelScale), 1800 / max(1,window.frame.width))

@@ -105,11 +105,15 @@ public struct GlideToolResult: Sendable, Equatable {
     public let recoveries: [GlideInputRecovery]
     /// Host-requested read-only tools for the next decision only.
     public let nextObservations: Set<String>
+    /// A host-selected, untrusted text section. Never include action receipts or coordinates.
+    public let excerpt: GlideObservationExcerpt?
 
     public init(callID: String, output: String, images: [GlideImageAttachment] = [],
                 isError: Bool = false, interrupted: Bool = false, effect: GlideEffectReceipt? = nil, effects: [GlideEffectReceipt] = [],
                 recovery: GlideInputRecovery? = nil, recoveries: [GlideInputRecovery] = [], requiresReplan: Bool = false,
-                nextObservations: Set<String> = [], facts: [GlideFactualReceipt] = [], skipped: Bool = false) {
+                nextObservations: Set<String> = [], facts: [GlideFactualReceipt] = [], skipped: Bool = false,
+                excerpt: GlideObservationExcerpt? = nil) {
+        self.excerpt = excerpt
         self.skipped = skipped
         self.facts = facts
         self.nextObservations = nextObservations
@@ -166,5 +170,23 @@ public struct GlideActionProgress {
         if firstSkipped == total { text += " Action \(total) skipped." }
         if firstSkipped < total { text += " Actions \(firstSkipped)-\(total) skipped." }
         return text
+    }
+}
+
+/// Only equal scopes in one retained user turn may share a baseline.
+/// Scope components are local metadata and are never sent to the provider.
+public struct GlideObservationExcerpt: Sendable, Equatable {
+    private let scope: [String]
+    public let text: String
+    public let partial: Bool
+
+    public init(scope: [String], text: String, partial: Bool = false) {
+        self.scope = scope
+        self.text = text
+        self.partial = partial
+    }
+
+    public func sharesScope(with other: Self) -> Bool {
+        !scope.isEmpty && scope.elementsEqual(other.scope) { $0.utf8.elementsEqual($1.utf8) }
     }
 }

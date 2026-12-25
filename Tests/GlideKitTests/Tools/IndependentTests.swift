@@ -1,9 +1,10 @@
 import XCTest
-@testable import GlideKit
+@testable import GlideCore
 
 @MainActor private final class PipelineDriver:GlideDriver {
     var holding = true
     var executed = [UInt64]()
+    var delivered = [UInt64]()
     func disconnect() {}
     func chat(_ response:String) async -> GlideReceipt {.init("reply","")}
     func handle(_ request:GlideRequest,validateOnly:Bool) async -> GlideReceipt {
@@ -21,6 +22,7 @@ import XCTest
             return .init("stale","Changed",total:1,commands:[step],reason:"content_changed_before_input")
         }
         if batch == 4 {return .init("stale","Target changed")}
+        delivered.append(batch)
         return .init("sent","",completed:1,total:1)
     }
 }
@@ -46,6 +48,15 @@ final class IndependentTests:XCTestCase {
         }
         func send(_ method:String,_ id:Int,_ params:Object = [:]) throws {
             var bytes = try JSONSerialization.data(withJSONObject:["jsonrpc":"2.0","id":id,"method":method,"params":params] as Object)
+            bytes.append(10)
+            try input.fileHandleForWriting.write(contentsOf:bytes)
+        }
+        func cancel(_ request: Int) throws {
+            // Real notifications carry no JSON-RPC id. Duplicate cancellation
+            // must not leak through to a different request.
+            let message: Object = ["jsonrpc":"2.0", "method":"notifications/cancelled",
+                                   "params":["requestId":request]]
+            var bytes = try JSONSerialization.data(withJSONObject: message)
             bytes.append(10)
             try input.fileHandleForWriting.write(contentsOf:bytes)
         }
@@ -77,7 +88,9 @@ final class IndependentTests:XCTestCase {
             try await expect(91)
             XCTAssertEqual(driver.executed.last,UInt64(first))
             if first == 6 || first == 8 {
-                try send("notifications/cancelled",92,["requestId":first == 6 ? first : first+1])
+                let id = first == 6 ? first : first+1
+                try cancel(id)
+                try cancel(id)
                 if first == 6 {try await expect(first,"stopped")}
                 try await expect(first+1,"skipped")
                 driver.holding = false
@@ -93,6 +106,10 @@ final class IndependentTests:XCTestCase {
             }
         }
         XCTAssertEqual(driver.executed,[0,1,2,4,6,8,10,11,12])
+        XCTAssertEqual(driver.delivered,[0,1,8,11])
+        try cancel(6)
+        try send("ping",93)
+        try await expect(93)
         try input.fileHandleForWriting.close()
         await task.value
     }

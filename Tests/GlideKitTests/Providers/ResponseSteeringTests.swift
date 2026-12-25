@@ -1,5 +1,5 @@
 import XCTest
-@testable import GlideKit
+@testable import GlideCore
 
 final class ResponseSteeringTests:XCTestCase {
     private final class Recorder:@unchecked Sendable {

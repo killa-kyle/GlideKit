@@ -1,6 +1,6 @@
 import XCTest
 import Vision
-@testable import GlideKit
+@testable import GlideCore
 
 final class VideoInferenceTests:XCTestCase {
     typealias Video = GlideVideoInference

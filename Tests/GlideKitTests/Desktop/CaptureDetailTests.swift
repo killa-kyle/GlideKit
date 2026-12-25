@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import GlideKit
+@testable import GlideCore
 
 final class CaptureDetailTests: XCTestCase {
     func testReadableDetailPreservesWideTextAndCapsCost() {

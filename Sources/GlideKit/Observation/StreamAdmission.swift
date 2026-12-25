@@ -16,7 +16,8 @@ struct FrameAdmission {
     }
 }
 
-struct CaptureFocus {
+public struct CaptureFocus {
+    @MainActor public static var isEditing: Bool { shared.editing }
     @MainActor static var shared = CaptureFocus()
     private(set) var editing = false
     private(set) var resume:CMTime?
@@ -25,7 +26,7 @@ struct CaptureFocus {
         editing = focused
         if !focused {resume = time}
     }
-    @MainActor static func composing(_ focused:Bool) {
+    @MainActor public static func composing(_ focused:Bool) {
         shared.change(focused,at:CMClockGetTime(CMClockGetHostTimeClock()))
     }
 }

@@ -2,6 +2,61 @@
 
 A Swift library for connecting a planner to a desktop driver on macOS 15 or later. Requires Swift 6.0 or later. The library uses Apple system frameworks and has no external package dependencies.
 
+## Embed the Mac assistant
+
+GlideKit 0.13.0 adds four SwiftPM products. Import `GlideKit` for all four,
+or select the individual products your app needs.
+
+```swift
+.package(url: "https://github.com/killa-kyle/GlideKit.git", from: "0.13.0")
+```
+
+| Product | Public entry points | Host responsibilities |
+| --- | --- | --- |
+| GlideVoice | `GlideVoiceSession`, `GlideSpeechInput`, `GlideRealtimeSpeechInput`, `GlideSpeechOutput` | Choose local recognition or supply a realtime key. Choose a wake phrase and reply preference. |
+| GlideMac | `MacAgentHost`, `GlideMacDriver`, `GlideAccessPolicy`, `AutoTarget`, `GlideSpeechPreview`, `GlideConversationStore` | Define access, observe changes to settings, choose a history directory and Keychain service. |
+| GlideAssistant | `GlideAssistantSession` | Supply a provider, instructions, approval UI and event handler. |
+| GlideUI | `GlideComposer`, `GlideVoiceControls`, `GlideVoiceCaption`, `VoiceWaveform`, `ComposerActivity`, `GlideActionReview`, `ReplyOverlay` | Own the window, artwork, labels, focus and actions. |
+
+By default, `GlideAssistantSession` abbreviates repeated window text in the
+model's view of a turn. It keeps current controls, images and action receipts.
+An ambiguous match, a new target or a changed partial scan requires a fresh
+excerpt. Long lists of secondary descriptions retain their edges and prioritize
+goal matches. Pass `GlideMacOptions(compactObservations: false)` to disable
+both optimizations. A custom `GlideAgentRuntime` can enable
+`incrementalObservations` and return a `GlideObservationExcerpt` with a
+stable scope and a unique block of untrusted text. Keep coordinates, warnings
+and effect receipts outside that block. The runtime's transcript retains the
+original tool results for verification and replay.
+
+Both Glide apps pass `GlideMacOptions(includeCalculator: true)` to the assistant
+to expose the read-only `calculate` tool for decimal arithmetic. Existing hosts
+and MCP keep their tool list by default. Supply plain decimal strings for
+`left` and `right` and choose `add`, `subtract`, `multiply` or `divide`.
+
+[EmbeddedAssistant.swift](Examples/EmbeddedAssistant.swift) shows the full
+public API for typed and spoken turns. Keep the session on the main actor.
+Call `connectVoice` once for the built-in spoken controls, or route final
+transcripts through your own local command handler as Glide does. A partial
+transcript is suitable for preview only. Call `interruptForSpeech()` on
+confirmed speech when routing it yourself. Call `stop()` to interrupt work,
+`voice.stop()` to release the microphone, and `reset()` to clear provider history.
+
+Use `settingsValid` to check current authorization. A non-nil `sharingReview`
+requests review before collecting the desktop context for that turn. Pass nil
+only for sharing the user has already authorized. Keep the UUID of each review
+and resolve that exact ID from the user's decision. Spoken confirmations
+never authorize actions. Screenshots are off by default. The host must supply
+its own microphone and speech recognition usage descriptions, audio input
+entitlement when hardened, and any necessary macOS Accessibility and screen
+capture permissions. An embedding app cannot inherit Glide's permissions.
+
+For a signed Mac MCP host, `await GlideServer(driver: GlideMacDriver()).serve()`
+uses the native review panel, targeting, input and result checks. Run it on
+the main actor with an AppKit event loop. The external client retains the
+conversation and decides when to finish. The lighter `GlideMCP` product still
+supports custom drivers without importing voice or UI.
+
 ## Who decides when a task is done?
 
 For a function-calling agent, set `requiresFinishTool: true` in
@@ -53,7 +108,7 @@ calls GlideServer instead. [Tests](Tests/GlideKitTests) follow the same group na
 
 ## Install
 
-In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. SwiftPM clients can use the same URL with a version requirement starting at 0.11.0.
+In Xcode, choose File → Add Package Dependencies, paste this repository’s HTTPS clone URL and select the GlideKit library. For the APIs above, use the local checkout until the corresponding version has been published.
 
 ## Run a continuous session
 
@@ -154,7 +209,11 @@ func nextRequest(input: GlideSpeechInput, approvedJPEG: Data?) async throws -> [
 }
 ```
 
-Add microphone and speech recognition usage descriptions to the host app. Use a single `GlideSpeechInput` per conversation. Recognition requires US English on-device dictation. Call `hear` again after each turn. Use onset for cancellation and partial updates for captions. Only a final transcript may submit a goal. Calling `stop()` invalidates the active recognition.
+Add microphone and speech recognition usage descriptions to the host app. Use a single `GlideSpeechInput` per conversation. Recognition requires US English on-device dictation. Call `hear` again after each turn. Use partial updates for captions. Only a nonempty final transcript may submit a goal.
+
+For a listening session, call `hear(continuous: true, keepCapture: true)` in a loop and always call `stop()` when leaving voice mode, including cancellation and dismissal. The same microphone tap feeds successive recognition requests. A 300 ms prefix protects the start of an unconfirmed utterance during recognizer recovery. Up to two seconds of input can bridge a request change. The first recognized words invalidate the interruption ticket and invoke `onset`. Meter activity alone leaves the ticket intact. Recognition failures get up to three retries. End listening immediately on explicit Stop.
+
+Call `suspendRecognition()` before playback to discard queued audio while keeping capture open. During playback use `listenForInterruption(keepCapture: true)` for wake-only listening. Suspend again during speaker drain before resuming normal input. Single-turn callers release capture automatically by default.
 
 During playback run `listenForInterruption(phrase:interrupt:)` in a separate task on that input. Cancel it when playback ends. Stop playback on interruption and wait for speaker echo to drain before listening for a new command. Skip monitoring if the reply itself contains the wake phrase. `GlideWakePhrase` also works with other transcript sources. For custom capture, use `SpeechOnset` with PCM buffers or `SpeechEnvelope` with floating-point samples on one serial audio stream.
 
@@ -507,7 +566,7 @@ same interruption barrier for the microphone and runtime.
    A complete ready packet can execute while other packets are generating.
    Map returned IDs to delivery events. Recheck the target in dispatch,
    post through the supplied ticket and mark delivery at the native boundary.
-4. Invalidate the microphone barrier at speech onset. Call `beginSpeech()`
+4. Use the microphone barrier at confirmed speech onset. Call `beginSpeech()`
    on the main actor and continue media on the returned revision. Use
    `commitSpeech(_:revision:)` when the utterance is committed. An empty
    noise event cannot resume earlier input. Retired revisions can still

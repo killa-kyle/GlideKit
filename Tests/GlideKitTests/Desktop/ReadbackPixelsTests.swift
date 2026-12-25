@@ -1,6 +1,6 @@
 import XCTest
 import CoreGraphics
-@testable import GlideKit
+@testable import GlideCore
 
 final class ReadbackPixelsTests:XCTestCase {
     func testOnlyDistinctExcludedRegionsMayChange() throws {

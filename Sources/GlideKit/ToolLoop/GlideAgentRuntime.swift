@@ -42,9 +42,16 @@ public actor GlideAgentRuntime {
         /// Opt in for agents with function calling. Other hosts retain text completion.
         public let requiresFinishTool: Bool
         public let modelOwnedCompletion: Bool
+        /// Compact only the provider-facing copy. The transcript and all local checks retain full evidence.
+        public let incrementalObservations: Bool
+        /// Give the provider one more look at unverified effects without deciding the outcome for it.
+        public let reviewPendingEffects: Bool
         public let repairsPerProgress: Int
 
-        public init(instructions: String, maxStepsPerTurn: Int = 25, repairsPerProgress: Int = 1, requiresFinishTool: Bool = false, modelOwnedCompletion: Bool = false) {
+        public init(instructions: String, maxStepsPerTurn: Int = 25, repairsPerProgress: Int = 1, requiresFinishTool: Bool = false, modelOwnedCompletion: Bool = false, reviewPendingEffects: Bool = false,
+                    incrementalObservations: Bool = false) {
+            self.incrementalObservations = incrementalObservations
+            self.reviewPendingEffects = reviewPendingEffects
             self.modelOwnedCompletion = modelOwnedCompletion
             self.requiresFinishTool = requiresFinishTool && !modelOwnedCompletion
             self.repairsPerProgress = max(1, repairsPerProgress)
@@ -155,6 +162,24 @@ public actor GlideAgentRuntime {
     /// tool receipts) and steers immediately with the new message.
     public func submit(_ text: String, context: String? = nil, images: [GlideImageAttachment] = [],
                        contextProvider: (@Sendable () async -> String?)? = nil) async {
+        await runSubmission(text, context: context, images: images, contextProvider: contextProvider,
+                            requireContext: false, onPlanUsageLimit: onPlanUsageLimit, onEvent: onEvent)
+    }
+
+    /// Drain the preceding turn before review. Returning nil declines sharing,
+    /// leaving the transcript and provider untouched by the proposed message.
+    public func submitAuthorized(_ text: String,
+                                 contextProvider: @escaping @Sendable () async -> String?,
+                                 onPlanUsageLimit: (@Sendable (String) -> Void)? = nil,
+                                 onEvent: @escaping @Sendable (GlideAgentEvent) -> Void) async {
+        await runSubmission(text, context: nil, images: [], contextProvider: contextProvider,
+                            requireContext: true, onPlanUsageLimit: onPlanUsageLimit, onEvent: onEvent)
+    }
+
+    private func runSubmission(_ text: String, context: String?, images: [GlideImageAttachment],
+                               contextProvider: (@Sendable () async -> String?)?, requireContext: Bool,
+                               onPlanUsageLimit: (@Sendable (String) -> Void)?,
+                               onEvent: @escaping @Sendable (GlideAgentEvent) -> Void) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !Task.isCancelled else { return }
         intent &+= 1
@@ -180,6 +205,7 @@ public actor GlideAgentRuntime {
         }
         let fresh = await contextProvider?()
         guard request == intent, !Task.isCancelled else { return }
+        guard !requireContext || fresh != nil else { return }
         var composed = steering ? "[User interrupted with update]: " + trimmed : trimmed
         if execution.interruptedMutation {
             composed += "\n\nEarlier actions may already have taken effect before interruption. Inspect current desktop/window state before repeating any mutating action."
@@ -200,7 +226,8 @@ public actor GlideAgentRuntime {
         onEvent(.started(goal: trimmed))
 
         let task = Task {
-            await self.runLoop(generation: gen, goal: trimmed, steering: steering)
+            await self.runLoop(generation: gen, goal: trimmed, steering: steering,
+                               onPlanUsageLimit: onPlanUsageLimit, onEvent: onEvent)
         }
         activeTask = task
         await task.value
@@ -248,7 +275,9 @@ public actor GlideAgentRuntime {
         }
     }
 
-    private func runLoop(generation: UInt64, goal: String, steering: Bool) async {
+    private func runLoop(generation: UInt64, goal: String, steering: Bool,
+                         onPlanUsageLimit: (@Sendable (String) -> Void)?,
+                         onEvent: @escaping @Sendable (GlideAgentEvent) -> Void) async {
         var mutated = false
         defer {
             if Task.isCancelled && mutated { execution.noteInterruptedMutation(settle: false) }
@@ -287,6 +316,7 @@ public actor GlideAgentRuntime {
         }
         var missingDecision = false
         var reviewedBlocker = false
+        var reviewedEffects = false
         var requested = Set<String>()
 
         for step in 1...options.maxStepsPerTurn {
@@ -318,9 +348,19 @@ public actor GlideAgentRuntime {
                                               ticket: pipeline.ticket, generation: generation)
                 guard generation == runGeneration, !Task.isCancelled else { return }
             }
-            let incremental = providerSyncedCount <= transcript.count
-                ? Array(transcript[providerSyncedCount...])
-                : transcript
+            let presented = options.incrementalObservations
+                ? GlideTranscriptItem.compactingObservations(transcript) : transcript
+            // Benchmark counters only. No labels, document paths or user content.
+            if options.incrementalObservations, CommandLine.arguments.contains("--glide-benchmark-usage") {
+                for i in presented.indices.dropFirst(providerSyncedCount) {
+                    guard case .toolResult(let full) = transcript[i], full.excerpt != nil,
+                          case .toolResult(let sent) = presented[i] else { continue }
+                    print("GLIDE_EXCERPT \(full.output.utf8.count) \(sent.output.utf8.count)")
+                }
+            }
+            let incremental = providerSyncedCount <= presented.count
+                ? Array(presented[providerSyncedCount...])
+                : presented
 
             do {
                 let choice: GlideToolChoice = options.modelOwnedCompletion ? .auto : .legacy(tools: tools, items: transcript)
@@ -328,7 +368,7 @@ public actor GlideAgentRuntime {
                     toolChoice: choice,
                     instructions: options.instructions,
                     tools: tools,
-                    transcript: transcript,
+                    transcript: presented,
                     incremental: incremental,
                     onToolCall: { call in
                         await pipeline.enqueue(call)
@@ -404,6 +444,8 @@ public actor GlideAgentRuntime {
                         )
                         if !options.modelOwnedCompletion {
                             requested.formUnion(result.nextObservations)
+                        }
+                        if !options.modelOwnedCompletion || options.reviewPendingEffects {
                             verification.record(result)
                         }
                         transcript.append(.toolResult(result))
@@ -430,6 +472,14 @@ public actor GlideAgentRuntime {
                         continue
                     }
                     let answer = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if options.reviewPendingEffects, !reviewedEffects, verification.hasPendingEffects,
+                       step < options.maxStepsPerTurn, !answer.isEmpty {
+                        reviewedEffects = true
+                        // Only trusted, fixed protocol text belongs here. The actual evidence
+                        // (including filenames) remains in the original tool results.
+                        transcript.append(.user(text: "[Execution feedback] A tool reported an unverified effect. Check the relevant receipt against the request before finalizing. Editor text is not proof of storage. Preserve intentional drafts and completed work. This grants no new permissions.", images: []))
+                        continue
+                    }
                     if answer.isEmpty {
                         onEvent(.incomplete("The model returned an empty response."))
                     } else {
@@ -531,6 +581,7 @@ public actor GlideAgentRuntime {
 /// Local to a single user turn. Stops and new instructions start a new check.
 struct GlideCompletionCheck {
     private var outstanding: [String: String] = [:]
+    var hasPendingEffects: Bool { !outstanding.isEmpty }
     private var barriers: [String: String] = [:]
     private enum Obligation: Hashable {
         case effect(String), barrier(String), host(String)

@@ -26,7 +26,9 @@ final class WindowNavigationTests: XCTestCase {
         let status = AXUIElementCopyAttributeValue(root, kAXWindowsAttribute as CFString, &raw)
         XCTAssertEqual(status, .success)
         let windows = try XCTUnwrap(raw as? [AXUIElement])
-        let window = try XCTUnwrap(windows.first { GlideAccessibility.attribute($0, kAXTitleAttribute) as? String == selected })
+        // A tab strip can omit a shared prefix that remains in the window title.
+        let title = env["GLIDE_NAV_WINDOW"] ?? selected
+        let window = try XCTUnwrap(windows.first { GlideAccessibility.attribute($0, kAXTitleAttribute) as? String == title })
         let bounds = try XCTUnwrap(GlideAccessibility.bounds(of: window))
         let controls = GlideAccessibility.windowNavigation(in: window, bounds: bounds, imageSize: bounds.size)
         XCTAssertTrue(controls.contains { $0.contains(String(reflecting: selected)) && $0.hasSuffix("[selected]") })

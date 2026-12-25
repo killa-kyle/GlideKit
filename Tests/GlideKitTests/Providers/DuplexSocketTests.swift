@@ -1,6 +1,6 @@
 import ImageIO
 import XCTest
-@testable import GlideKit
+@testable import GlideCore
 
 final class DuplexSocketTests:XCTestCase {
     @MainActor func testMessageBoundary() async throws {

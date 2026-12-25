@@ -1,5 +1,5 @@
 import XCTest
-@testable import GlideKit
+@testable import GlideCore
 
 final class ExecutionStateTests:XCTestCase {
     @MainActor func testDecodeCrossingDispatchAndIndependentTargets() async throws {

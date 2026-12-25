@@ -1,5 +1,6 @@
+@testable import GlideVoice
 import XCTest
-@testable import GlideKit
+@testable import GlideCore
 
 final class ContinuousLoopTests: XCTestCase {
     func testInvalidOpeningRetriesWithoutInput() throws {

@@ -1,6 +1,6 @@
 @_spi(Execution) import GlideHarness
 import XCTest
-@testable import GlideKit
+@testable import GlideCore
 
 final class EngineStreamTests:XCTestCase {
     func testSelectionFinishIsExplicitAndLimitedToOneInput() throws {

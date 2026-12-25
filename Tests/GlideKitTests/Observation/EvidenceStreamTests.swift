@@ -1,5 +1,5 @@
 import XCTest
-@testable import GlideKit
+@testable import GlideCore
 
 final class EvidenceStreamTests:XCTestCase {
     @MainActor func testChangedDuringSendBeforeAndAfterSuccessorOpens() async throws {
