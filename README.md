@@ -4,18 +4,18 @@ A Swift library for connecting a planner to a desktop driver on macOS 15 or late
 
 ## Embed the Mac assistant
 
-GlideKit 0.13.0 adds four SwiftPM products. Import `GlideKit` for all four,
+GlideKit 0.14.0 includes four SwiftPM products. Import `GlideKit` for all four,
 or select the individual products your app needs.
 
 ```swift
-.package(url: "https://github.com/killa-kyle/GlideKit.git", from: "0.13.0")
+.package(url: "https://github.com/killa-kyle/GlideKit.git", from: "0.14.0")
 ```
 
 | Product | Public entry points | Host responsibilities |
 | --- | --- | --- |
 | GlideVoice | `GlideVoiceSession`, `GlideSpeechInput`, `GlideRealtimeSpeechInput`, `GlideSpeechOutput` | Choose local recognition or supply a realtime key. Choose a wake phrase and reply preference. |
 | GlideMac | `MacAgentHost`, `GlideMacDriver`, `GlideAccessPolicy`, `AutoTarget`, `GlideSpeechPreview`, `GlideConversationStore` | Define access, observe changes to settings, choose a history directory and Keychain service. |
-| GlideAssistant | `GlideAssistantSession` | Supply a provider, instructions, approval UI and event handler. |
+| GlideAssistant | `GlideAssistantSession` | Supply a provider, assistant name or custom instructions, approval UI and event handler. |
 | GlideUI | `GlideComposer`, `GlideVoiceControls`, `GlideVoiceCaption`, `VoiceWaveform`, `ComposerActivity`, `GlideActionReview`, `ReplyOverlay` | Own the window, artwork, labels, focus and actions. |
 
 By default, `GlideAssistantSession` abbreviates repeated window text in the
@@ -1621,3 +1621,56 @@ Cached input is part of input and reasoning is part of output. Use
 card and label the result as an estimate. A token receipt cannot tell you
 whether a subscription covered that request. The callback runs on the
 stream reader and should return immediately.
+
+### Desktop assistant policy
+
+Use the same public initializer as Glide to get its decision policy, voice
+session integration and default desktop tools. The host supplies sign-in,
+the provider, permission checks and the approval interface.
+
+```swift
+let assistant = GlideAssistantSession(
+    provider: provider, assistantName: "Orchard", voice: voice,
+    settingsValid: settingsValid,
+    onRequestApproval: presentReview,
+    onEvent: handleEvent
+)
+```
+
+Use a trusted display name. The initializer enables the calculator by default.
+Pass explicit `GlideMacOptions` to customize tools. Disabling the calculator
+also removes its instruction. Approval is required by default. Image sharing
+starts disabled. To keep a custom system prompt, use the existing
+`instructions:` initializer. For a custom loop, build the policy with
+`GlideDecisionPolicy.desktopInstructions(assistantName:includeCalculator:)`.
+MCP clients retain their own planner and receive the shorter shared guidance.
+
+### Updated observations
+
+Hosts can include `GlideDecisionPolicy.guidance` in their instructions.
+With `GlideResponsesProvider.Configuration(appendReadbacks: true)`, the runtime
+can append a completed read of changed text to a synchronized conversation.
+The evidence remains untrusted. The history entry never runs as an action.
+Image changes, lost authorization and steering retain the full refresh path.
+The option defaults to false. Supply `onExchange` for WebSocket application
+byte counts and elapsed time. A missing send count is unconfirmed. Use provider
+usage receipts separately for tokens and caching.
+
+### Recovering from an uncertain action
+
+With the desktop assistant, a missing required readback can invalidate a single
+window and stop dependent input. Reinspect the relevant target before repeating
+an edit. Preserve effects that already have independent confirmation.
+
+MCP tool replies include the same additive `evidence` object in their text JSON
+and structured content. Native clients can use `GlideReceipt.evidence` or
+`projectedJSON()`. An attempted command can fail before issuing input.
+`inputIssued` identifies commands known to have sent input. A missing
+`skippedSuffix` means the available history cannot establish the complete
+suffix. A fresh observation is distinct from a verified effect.
+
+When adapting a native receipt to a tool loop, use
+`receipt.toolResult(callID:target:)`. Supply a stable target only for a single
+known resource. Keep the original receipt for per-command evidence and images.
+Respect cancellation and `requiresReplan`. Reconcile uncertain dispatches with
+current state before deciding what remains. This conversion grants no access.

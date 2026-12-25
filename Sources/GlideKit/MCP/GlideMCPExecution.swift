@@ -31,9 +31,12 @@ final class GlideMCPExecution {
                     request.result = await request.invoke()
                 }
             } catch {
-                return .init(callID: call.id, output: "Stopped", isError: true, interrupted: true)
+                request.result?.interrupted = true
             }
-            return .init(callID: call.id, output: request.result?.state ?? "stopped")
+            guard let receipt = request.result else {
+                return .init(callID: call.id, output: "Stopped", isError: true, interrupted: true, skipped: true)
+            }
+            return receipt.toolResult(callID: call.id)
         }
     }
 
@@ -46,7 +49,7 @@ final class GlideMCPExecution {
     }
 
     func run(_ name: String, _ operation: @escaping @MainActor () async -> GlideReceipt) async -> GlideReceipt {
-        guard !Task.isCancelled else { return .init("stopped", "Cancelled before dispatch.") }
+        guard !Task.isCancelled else { return .init("stopped", "Cancelled before dispatch.", reason: "cancelled_before_dispatch", interrupted: true) }
         guard bridge.active == nil else { return .init("busy", "Another request is active.") }
         let request = Request(operation)
         bridge.active = request
@@ -65,6 +68,7 @@ final class GlideMCPExecution {
                 self.bridge.scheduler.cancelAll()
             }
         }
-        return request.result ?? .init("stopped", "Cancelled before dispatch.")
+        if Task.isCancelled { request.result?.interrupted = true }
+        return request.result ?? .init("stopped", "Cancelled before dispatch.", reason: "cancelled_before_dispatch", interrupted: true)
     }
 }

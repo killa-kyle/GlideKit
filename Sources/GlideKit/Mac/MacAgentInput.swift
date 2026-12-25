@@ -1075,7 +1075,7 @@ extension MacAgentHost {
         }
     }
 
-    private func nestedField(_ target: ResolvedWindow) -> AXUIElement? {
+    func nestedField(_ target: ResolvedWindow) -> AXUIElement? {
         guard let sheet = focusedSheet(target), isDocumentPanel(sheet),
               let raw = GlideAccessibility.attribute(sheet, kAXParentAttribute),
               CFGetTypeID(raw) == AXUIElementGetTypeID(),

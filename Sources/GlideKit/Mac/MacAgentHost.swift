@@ -117,10 +117,71 @@ public struct GlideMacOptions: Sendable {
         let pid: pid_t
         let window: CGWindowID
         let document: URL
+        let identity: GlideFileDelivery.FileIdentity?
+
+        init(pid: pid_t, window: CGWindowID, document: URL) {
+            self.pid = pid
+            self.window = window
+            self.document = document.standardizedFileURL
+            identity = GlidePathGrant.regularID(self.document)
+        }
+
+        func matchesDocument(_ other: Self) -> Bool {
+            guard document == other.document else { return false }
+            if let identity, let otherID = other.identity { return identity == otherID }
+            return identity == nil && other.identity == nil && pid == other.pid && window == other.window
+        }
     }
     // Bounded, turn-local baseline for authorized native editors only.
     var editBaselines: [EditKey: String] = [:]
     var recentInsertions: [EditKey: String] = [:]
+
+    // A partial dispatch can split the edit and copy across requests. Use
+    // the same pending evidence that a verified save consumes.
+    /// Match a saved, turn-created copy to its own named destination. A
+    /// basename alone cannot confer identity or authorize a different path.
+    func placementForCopy(_ document: URL, owner: pid_t, folder: URL? = nil) -> URL? {
+        guard createdCopies.contains(document), copyOwners[document] == owner,
+              let identity = GlidePathGrant.regularID(document),
+              !evidence.isProtected(document), let source = copyOrigins[document],
+              let sourceID = GlidePathGrant.regularID(source), sourceID != identity else { return nil }
+        let saved = savedInTurn[document]
+        let expected = saved?.pid == owner ? saved?.identity : copyIdentities[document]
+        guard identity == expected else { return nil }
+        let outputs = pathGrant.allowedDestinations.filter {
+            $0 != document && $0.lastPathComponent == document.lastPathComponent &&
+            (folder == nil || $0.deletingLastPathComponent().path == folder?.standardizedFileURL.path) &&
+            pathGrant.namesOutput($0) && !FileManager.default.fileExists(atPath: $0.path)
+        }
+        return outputs.count == 1 ? outputs.first : nil
+    }
+
+    func pendingBranchConflict(for key: EditKey) -> [String] {
+        discardReplacedInsertions()
+        let saved = savedInTurn[key.document]
+        let savedHere = key.identity != nil && saved?.identity == key.identity && saved?.expectedText != nil
+        let existing = key.identity != nil && pathGrant.existingEditTarget(key.document, request: submittedGoal)
+        guard pendingInsertion(for: key) != nil || savedHere || existing else { return [] }
+        return pathGrant.separateOutputs(for: key.document, request: submittedGoal, edited: true)
+    }
+
+    func pendingInsertion(for key: EditKey) -> String? {
+        if let text = recentInsertions[key] { return text }
+        let matches = recentInsertions.filter { $0.key.matchesDocument(key) }
+        return matches.count == 1 ? matches.first?.value : nil
+    }
+
+    func discardReplacedInsertions() {
+        recentInsertions = recentInsertions.filter { key, _ in
+            guard let identity = key.identity else { return true }
+            return GlidePathGrant.regularID(key.document) == identity
+        }
+    }
+
+    func clearPendingInsertion(for key: EditKey) {
+        recentInsertions = recentInsertions.filter { !$0.key.matchesDocument(key) }
+    }
+
     struct SavedRecord {
         let url: URL
         let identity: GlideFileDelivery.FileIdentity?
@@ -341,7 +402,12 @@ public struct GlideMacOptions: Sendable {
                 try checkAccess(ticket)
                 onStatus("Reading documents", folder.lastPathComponent)
                 let inspected = try inspectFiles(files, ticket: ticket)
-                return GlideToolResult(callID: call.id, output: inspected.output,
+                var result = inspected.output
+                if let output = pathGrant.archiveOption(afterInspecting: files) {
+                    let path = String(reflecting: output.path)
+                    result = "Available archive destination \(path). For the requested ZIP, deliver_file performs compression, verification and placement together. Supply only the requested input paths in archive_inputs. Leave other documents in place.\n" + result
+                }
+                return GlideToolResult(callID: call.id, output: result,
                                        recoveries: inspected.clearedScopes.map { .resumed(scope: $0) })
             case "deliver_file":
                 let args = try call.decode(Delivery.self)
@@ -349,7 +415,8 @@ public struct GlideMacOptions: Sendable {
                 trackDestination(args.destination)
                 if let id = args.copy_window_id {
                     guard args.archive_inputs.isEmpty, let bound = copySources[id] else {
-                        traceDelivery("unbound"); throw Problem("No bound source. Observe the named source document in its focused window first.")
+                        traceDelivery("unbound")
+                        throw Problem("No bound original at that window ID. For a saved duplicate, use copy_window_id=null and archive_inputs=[] to place it. For a new duplicate, observe the named original in its focused window first.")
                     }
                     guard try await approvalCheck("Duplicate " + bound.source.lastPathComponent + " to " + url.path) else {
                         throw CancellationError()
@@ -489,6 +556,38 @@ public struct GlideMacOptions: Sendable {
         let actions: [UIAction]
         let observe_after: Bool?
         let source_window_ids: [UInt32]
+    }
+
+    // A dirty flag already set before dispatch cannot confirm a new edit.
+    // Neither a repaint nor the lack of a file write proves a semantic effect.
+    static func confirmEdit(_ mutation: GlideTextMutation, ticket: GlideInterruption.Ticket,
+                            read: () throws -> String?) async throws -> Bool {
+        for index in 0...6 {
+            if index > 0 { try await Task.sleep(for: .milliseconds(60)) }
+            try ticket.check()
+            guard let value = try read() else { return false }
+            if mutation.outcome(after: value) == .applied { return true }
+        }
+        return false
+    }
+
+    static func needsReadback(after action: UIAction, wasEdited: Bool, edited: Bool,
+                              bytesChanged: Bool) -> Bool {
+        isDocumentInput(action) && !bytesChanged && (wasEdited || !edited)
+    }
+
+    private static func isDocumentInput(_ action: UIAction) -> Bool {
+        guard !action.requestsSave, !action.branchesDocument else { return false }
+        switch action.type {
+        case "click", "click_label", "menu", "drag", "angle": return true
+        case "key":
+            guard let key = action.key?.lowercased() else { return false }
+            if ["delete", "backspace", "forwarddelete"].contains(key) { return true }
+            let modifiers = Set((action.modifiers ?? []).map { $0.lowercased() })
+            guard !modifiers.isDisjoint(with: ["command", "cmd", "option", "control", "ctrl"]) else { return false }
+            return !["a", "c", "w", "n", "f", "g", "o", "p", "escape", "return", "tab"].contains(key)
+        default: return false
+        }
     }
 
     struct UIAction: Decodable {
@@ -1043,7 +1142,20 @@ public struct GlideMacOptions: Sendable {
         if let document = documentURL(resolved),
            case let .verified(id) = saveReceipt(for: resolved, document: document, expectingText: true) {
             effect = .verified(target: id)
-            facts.append(.saved(window: resolved.windowID, identity: try? GlideFileDelivery(createdFile: document).fileIdentity))
+            let identity = GlidePathGrant.regularID(document)
+            facts.append(.saved(window: resolved.windowID, identity: identity))
+            discardReplacedInsertions()
+            let key = EditKey(pid: resolved.app.processIdentifier, window: resolved.windowID, document: document)
+            if dialogID == nil, let inserted = pendingInsertion(for: key),
+               let size = try? document.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+               canCompareText(document, size: size),
+               let editor = focusedEditor(resolved),
+               let text = GlideAccessibility.attribute(editor, kAXValueAttribute) as? String,
+               GlideTextReadback(editor: text, inserted: inserted).matchesInsertion {
+                savedInTurn[document] = SavedRecord(url: document, identity: identity, expectedText: inserted,
+                    pid: resolved.app.processIdentifier, windowID: resolved.windowID)
+                clearPendingInsertion(for: key)
+            }
         }
         let continuity = targetContinuityStatus(for: resolved).map { $0 + "\n" } ?? ""
         return GlideToolResult(
@@ -1273,10 +1385,10 @@ public struct GlideMacOptions: Sendable {
             return field
         }
         var pendingVisualEffect = false
-        var unconfirmedShortcut: String?
-        var ranNonKeyEdit = false
+        var lastInput: UIAction?
         var savedDocument: URL?
         var beforeSaveID: GlideFileDelivery.FileIdentity?
+        var beforeSaveKey: EditKey?
         var receipts: [String] = []
         var facts = [GlideFactualReceipt]()
         var typed = [TypingHistory.Entry]()
@@ -1286,11 +1398,19 @@ public struct GlideMacOptions: Sendable {
         var failedError: String?
         var progress = GlideActionProgress(total: args.actions.count)
 
-        func recordSettledEdit() {
+        func recordSettledEdit() async throws {
             guard let (field, mutation) = settledEdit else { return }
             settledEdit = nil
-            if documentURL(target) == beforeActivation, let live = focusedEditor(target), CFEqual(field, live),
-               mutation.outcome(after: GlideAccessibility.attribute(live, kAXValueAttribute) as? String) == .applied {
+            // AX can still be reporting only part of a posted Unicode edit.
+            // Sample the same field again without sending additional input.
+            let applied = try await Self.confirmEdit(mutation, ticket: ticket) {
+                try self.checkAccess(ticket)
+                guard target.app.isActive, self.documentURL(target) == beforeActivation,
+                      self.focusedSheet(target) == nil,
+                      let live = self.focusedEditor(target), CFEqual(field, live) else { return nil }
+                return GlideAccessibility.attribute(live, kAXValueAttribute) as? String
+            }
+            if applied {
                 receipts.append("Editor content matches the replacement of the observed selection.")
             } else {
                 pendingVisualEffect = true
@@ -1378,6 +1498,18 @@ public struct GlideMacOptions: Sendable {
                 if sheet == nil && documentURL(target) != beforeActivation {
                     throw Problem("Document changed inside this batch. Check the current document before continuing.")
                 }
+                if sheet != nil, action.type == "type", let path = action.text, path.hasPrefix("/"),
+                   let doc = beforeActivation, let branch = branches[target.app.processIdentifier],
+                   branch.original == doc, branch.window == target.windowID,
+                   nestedField(target) != nil,
+                   placementForCopy(doc, owner: target.app.processIdentifier,
+                                    folder: URL(fileURLWithPath: path, isDirectory: true)) == nil {
+                    let other = pathGrant.separateOutputs(for: doc, request: submittedGoal,
+                                                        folder: URL(fileURLWithPath: path, isDirectory: true))
+                    if !other.isEmpty {
+                        throw InputBarrier(feedback: "No folder entered. That destination is paired with \(String(reflecting: other)), not the current document. Recheck the requested output and the original before continuing.", beforeDispatch: true)
+                    }
+                }
                 let selectingCopy = sheet == nil && (options.endBatchOnCopySelection || args.actions.count == 1) &&
                     ["click", "click_label"].contains(action.type) &&
                     (action.button ?? "left") == "left" && (action.clicks ?? 1) == 1 &&
@@ -1417,7 +1549,22 @@ public struct GlideMacOptions: Sendable {
                         try await awaitEditorCommit(inserted, in: target, document: document, ticket: ticket)
                     }
                     savedDocument = document
-                    beforeSaveID = copyBaselines.count == 0 ? nil : try? GlideFileDelivery(createdFile: document).fileIdentity
+                    beforeSaveKey = EditKey(pid: target.app.processIdentifier, window: target.windowID, document: document)
+                    beforeSaveID = beforeSaveKey?.identity
+                }
+                if action.branchesDocument, sheet == nil, let doc = beforeActivation {
+                    let key = EditKey(pid: target.app.processIdentifier, window: target.windowID, document: doc)
+                    let separate = pendingBranchConflict(for: key)
+                    if !separate.isEmpty {
+                        throw InputBarrier(feedback: "Copy withheld. Existing document: \(String(reflecting: doc.lastPathComponent)). Separately named outputs: \(String(reflecting: separate)). Check current text and storage before using Save in place. Do not repeat an existing edit.", beforeDispatch: true)
+                    }
+                }
+                // A save panel can keep the same window ID after switching
+                // documents. Check the actual file before branching again.
+                if action.branchesDocument, let original = beforeActivation,
+                   let prior = documentLedger.originalConflict(for: original),
+                   !pathGrant.namesOutput(original), !pathGrant.allowsRead(original) {
+                    throw Problem("No copy requested from the app. This window switched to a different file named \(String(reflecting: prior.lastPathComponent)). Check the original document before continuing.")
                 }
                 if action.branchesDocument, let original = beforeActivation {
                     let others = listAXWindows(for: target.app).windows.filter { !CFEqual($0, target.window) }
@@ -1523,22 +1670,26 @@ public struct GlideMacOptions: Sendable {
                 }
                 if let document = editDocument, let text = action.text, !text.isEmpty,
                    text.utf8.count <= 1_048_576 {
-                    recentInsertions[EditKey(pid: target.app.processIdentifier, window: target.windowID, document: document)] = text
+                    let key = EditKey(pid: target.app.processIdentifier, window: target.windowID, document: document)
+                    clearPendingInsertion(for: key)
+                    recentInsertions[key] = text
+                    savedInTurn.removeValue(forKey: document)
+                }
+                if sheet == nil, browsingFolder == nil,
+                   !["wait", "move", "hold", "release"].contains(action.type) {
+                    lastInput = action
                 }
                 if sheet == nil, target.app.bundleIdentifier != "com.apple.finder" {
                     let isEditAction: Bool
                     if action.type == "menu", !action.requestsSave, !action.branchesDocument {
-                        ranNonKeyEdit = true
                         isEditAction = true
                     } else if action.type == "type" || action.type == "click_label" {
-                        ranNonKeyEdit = true
                         isEditAction = true
                     } else if action.type == "key", let key = action.key?.lowercased() {
                         let mods = Set((action.modifiers ?? []).map { $0.lowercased() })
                         let hasChordMod = !mods.isDisjoint(with: ["command", "option", "control"])
                         let universal = ["a", "c", "v", "x", "z", "s", "w", "n", "f", "g", "o", "p", "escape", "return", "tab", "delete"]
                         if hasChordMod && !universal.contains(key) {
-                            unconfirmedShortcut = ((action.modifiers ?? []) + [key]).joined(separator: "+")
                             isEditAction = true
                         } else {
                             isEditAction = false
@@ -1568,7 +1719,11 @@ public struct GlideMacOptions: Sendable {
                 if index + 1 < args.actions.count {
                     try await Task.sleep(for: .milliseconds(action.type == "key" || action.type == "type" ? 25 : 65))
                     try checkAccess(ticket)
-                    recordSettledEdit()
+                    try await recordSettledEdit()
+                    if pendingVisualEffect {
+                        failedError = "Remaining input skipped. Check the unconfirmed edit first."
+                        break
+                    }
                 }
             } catch is CancellationError {
                 return interruptedReceipt(callID, "\(progress.receipt)\n" + receipts.joined(separator: "\n") + uncheckedTyping)
@@ -1608,23 +1763,24 @@ public struct GlideMacOptions: Sendable {
             try await Task.sleep(for: .milliseconds(settleMS))
 
             try checkAccess(ticket)
-            recordSettledEdit()
-            if let chord = unconfirmedShortcut, !ranNonKeyEdit, failedError == nil,
-               let doc = beforeActivation, documentURL(target) == doc, focusedSheet(target) == nil,
-               !wasEditedBefore {
+            try await recordSettledEdit()
+            if let action = lastInput, failedError == nil,
+               documentURL(target) == beforeActivation, focusedSheet(target) == nil,
+               Self.isDocumentInput(action) {
                 let editedNow = (GlideAccessibility.editedState(of: target.window)) == true
-                let afterChecksum = GlideFileDelivery.fileChecksum(doc)
+                let afterChecksum = beforeActivation.flatMap { GlideFileDelivery.fileChecksum($0) }
                 let bytesChanged = beforeChecksum != nil && afterChecksum != nil &&
                     (beforeChecksum!.size != afterChecksum!.size || beforeChecksum!.crc32 != afterChecksum!.crc32)
-                if !editedNow && !bytesChanged {
+                if Self.needsReadback(after: action, wasEdited: wasEditedBefore, edited: editedNow,
+                                      bytesChanged: bytesChanged) {
                     pendingVisualEffect = true
-                    receipts.append("No document change or edited state was observed after key \(chord). The action may already have taken effect. Check the current state before repeating it.")
+                    receipts.append("Input dispatched. Check the resulting state before repeating input.")
                 }
             }
             var effect: GlideEffectReceipt?
             if let document = savedDocument {
-                let key = EditKey(pid: target.app.processIdentifier, window: target.windowID, document: document)
-                let inserted = recentInsertions[key]
+                let key = beforeSaveKey ?? EditKey(pid: target.app.processIdentifier, window: target.windowID, document: document)
+                let inserted = pendingInsertion(for: key)
                 let wroteText = inserted != nil
                 effect = saveReceipt(for: target, document: document, expectingText: wroteText)
                 // Wait for an asynchronous save without sending the shortcut twice.
@@ -1638,7 +1794,7 @@ public struct GlideMacOptions: Sendable {
                 if case .pending(_, let reason) = effect {
                     receipts.append(reason)
                 } else if case .verified = effect {
-                    let id = try? GlideFileDelivery(createdFile: document).fileIdentity
+                    let id = GlidePathGrant.regularID(document)
                     facts.append(.saved(window: target.windowID, identity: id))
                     if modelOwnedCompletion {
                         receipts.append("Save verified in place for window \(target.windowID), document \(String(reflecting: document.lastPathComponent)). No location change. A save confirms storage, not the requested content or appearance.")
@@ -1658,12 +1814,16 @@ public struct GlideMacOptions: Sendable {
                     }
                     if !createdCopies.contains(document) {
                         documentLedger.bindOriginal(document)
+                        if let context = documentLedger.identityEvidence(for: document, scope: pathGrant) {
+                            receipts.append(context)
+                        }
                     }
                     if let inserted {
                         receipts.append(editorSummary(target, inserted: inserted, document: document)
                             ?? "Save observed. Editor comparison unavailable. Verify content before claiming completion.")
-                        recentInsertions.removeValue(forKey: key)
+                        clearPendingInsertion(for: key)
                     }
+                    discardReplacedInsertions()
                 }
             }
             // Even a fully dispatched batch can end with text still in an editor.
@@ -1684,6 +1844,31 @@ public struct GlideMacOptions: Sendable {
                         }
                         receipts.insert("No Save dispatched in this batch. " + reason, at: 0)
                     }
+                }
+            }
+            if pendingVisualEffect && effect == nil && beforeActivation != nil {
+                effect = .pending(target: scope, reason: "Inspect the result before repeating input.")
+            }
+            // A value visible only in an active inline editor may be a draft.
+            // Never send Return or repeat input based on this signal.
+            func isRowEditor(_ field: AXUIElement) -> Bool {
+                var node = field
+                for _ in 0..<8 {
+                    guard let parent = GlideAccessibility.attribute(node, kAXParentAttribute),
+                          CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+                    node = parent as! AXUIElement
+                    if CFEqual(node, target.window) { break }
+                    if GlideAccessibility.attribute(node, kAXRoleAttribute) as? String == "AXRow" { return true }
+                }
+                return false
+            }
+            if let last = typed.last, let field = entryField(), isRowEditor(field),
+               let value = GlideAccessibility.attribute(field, kAXValueAttribute) as? String,
+               last.stillEditing(value) {
+                pendingVisualEffect = true
+                receipts.append("The last entry is still in the active field. Its presence there does not confirm a committed row. Check the destination independently before repeating input.")
+                if effect == nil {
+                    effect = .pending(target: scope, reason: "Last entry still in the active field.")
                 }
             }
             if progress.dispatched > 0, target.app.bundleIdentifier == "com.apple.finder" {
@@ -1819,12 +2004,12 @@ public struct GlideMacOptions: Sendable {
                         wantImage: true, wantText: true, ticket: ticket, expectedFile: handoff.file)
                     return GlideToolResult(callID: callID, output: result.output, images: result.images,
                         isError: failedError != nil, effect: effect, recovery: recovery,
-                        requiresReplan: partialFailure, facts: facts)
+                        requiresReplan: partialFailure || pendingVisualEffect, facts: facts)
                 } catch {
                     try checkAccess(ticket)
                     return GlideToolResult(callID: callID, output: summaryHeader +
                         "\nThe document could not be observed reliably. Inspect the opened window again by ID. Do not repeat Open.",
-                        isError: true, effect: effect, recovery: recovery, requiresReplan: partialFailure, facts: facts)
+                        isError: true, effect: effect, recovery: recovery, requiresReplan: partialFailure || pendingVisualEffect, facts: facts)
                 }
             }
 
@@ -1863,7 +2048,7 @@ public struct GlideMacOptions: Sendable {
                     ticket: ticket,
                     typed: sameTarget ? typed : []
                 )
-                if pendingVisualEffect || failedError != nil {
+                if pendingVisualEffect || failedError != nil || lastInput.map(Self.isDocumentInput) == true {
                     observation(for: restoredWindow ?? focusedPanel ?? postTarget)?.confirmPixels = true
                 }
             } catch is SupersededCapture {
@@ -1875,14 +2060,14 @@ public struct GlideMacOptions: Sendable {
                 try checkAccess(ticket)
                 guard recovery != nil || failedError != nil || progress.dispatched > 0 else { throw error }
                 return GlideToolResult(callID: callID, output: summaryHeader + "\nReinspect before continuing. No fresh image available.",
-                    isError: failedError != nil, effect: effect, recovery: recovery, requiresReplan: partialFailure, facts: facts)
+                    isError: failedError != nil, effect: effect, recovery: recovery, requiresReplan: true, facts: facts)
             }
             return GlideToolResult(
                 callID: callID,
                 output: observed.output,
                 images: observed.images,
                 isError: failedError != nil, effect: effect, recovery: recovery,
-                requiresReplan: partialFailure || restoredWindow != nil, facts: facts, excerpt: observed.excerpt
+                requiresReplan: partialFailure || pendingVisualEffect || restoredWindow != nil, facts: facts, excerpt: observed.excerpt
             )
         } catch is CancellationError {
             return interruptedReceipt(callID, "\(progress.receipt)\n" +

@@ -66,9 +66,9 @@ public struct GlidePathGrant: Sendable {
         url.resolvingSymlinksInPath().path == url.path
     }
 
-    private static func regularID(_ url: URL) -> GlideFileDelivery.FileIdentity? {
+    public static func regularID(_ url: URL) -> GlideFileDelivery.FileIdentity? {
         var info = stat()
-        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { return nil }
+        guard Self.safe(url), lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { return nil }
         return .init(info)
     }
 
@@ -165,6 +165,19 @@ public struct GlidePathGrant: Sendable {
         pendingOutputs.remove(output)
         pendingRoots.removeValue(forKey: output)
         return true
+    }
+
+    /// Bind a single, still-vacant archive output to the current inspection.
+    /// A capability hint only. The host must check the requested membership,
+    /// authorization and all file identities again at dispatch.
+    public func archiveOption(afterInspecting files: [URL]) -> URL? {
+        guard !files.isEmpty, Set(files).count == files.count,
+              Set(files.map { $0.deletingLastPathComponent() }).count == 1,
+              files.allSatisfy(allowsRead) else { return nil }
+        let outputs = allowedDestinations.filter { $0.pathExtension.lowercased() == "zip" }
+        guard outputs.count == 1, let output = outputs.first,
+              namesOutput(output), Self.absent(output) else { return nil }
+        return output
     }
 
     /// True when an explicitly requested output is still awaiting folder creation.

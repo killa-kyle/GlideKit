@@ -4,6 +4,29 @@ import XCTest
 @testable import GlideCore
 
 final class CompletionCheckTests: XCTestCase {
+    func testConfirmedOriginalAndSeparateDelivery() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("second")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let original = root.appendingPathComponent("notes.txt")
+        let other = folder.appendingPathComponent("notes.txt")
+        let output = folder.appendingPathComponent("other.pdf")
+        try Data([1]).write(to: original)
+        try Data([1]).write(to: other)
+        let grant = GlidePathGrant(create: [output])
+        var ledger = GlideDocumentLedger()
+        XCTAssertNil(ledger.identityEvidence(for: original, scope: grant))
+        ledger.bindOriginal(original)
+        XCTAssertTrue(ledger.identityEvidence(for: original, scope: grant)?.contains("other.pdf") == true)
+        XCTAssertTrue(ledger.identityEvidence(for: other, scope: grant)?.contains("different file") == true)
+        try Data([2]).write(to: original, options: .atomic)
+        XCTAssertTrue(ledger.identityEvidence(for: original, scope: grant)?.contains("identity changed") == true)
+        ledger.reset()
+        XCTAssertNil(ledger.identityEvidence(for: other, scope: grant))
+    }
+
     func testRequiresReadbackForSameTarget() {
         var check = GlideCompletionCheck()
         check.record(.init(callID: "1", output: "", effect: .pending(target: "a", reason: "Still edited")))

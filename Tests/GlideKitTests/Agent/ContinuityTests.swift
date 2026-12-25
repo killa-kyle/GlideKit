@@ -6,6 +6,7 @@ import GlideToolLoop
 private actor Surface: GlideObservationSource {
     let tools = [try! GlideToolDefinition(name: "act", description: "", parameters: [:])]
     let updateID: String?
+    let expired: Bool
     let initialImage: Bool
     let updateImage: Bool
     var revisions = [String]()
@@ -13,7 +14,8 @@ private actor Surface: GlideObservationSource {
     let delayed: Bool
     private(set) var actions = 0
     private(set) var checks = 0
-    init(_ id: String?, delayed: Bool = false, initialImage: Bool = true, updateImage: Bool = true) {
+    init(_ id: String?, delayed: Bool = false, initialImage: Bool = true, updateImage: Bool = true, expired: Bool = false) {
+        self.expired = expired
         updateID = id
         self.delayed = delayed
         self.initialImage = initialImage
@@ -31,18 +33,23 @@ private actor Surface: GlideObservationSource {
         checks += 1
         guard let updateID else { return nil }
         if delayed { try? await Task.sleep(for: .seconds(3)) }
-        return .init(callID: updateID, output: revisions.isEmpty ? "updated" : revisions.removeFirst(), images: updateImage ? [picture("after")] : [])
+        return .init(callID: updateID, output: revisions.isEmpty ? "updated" : revisions.removeFirst(), images: updateImage ? [picture("after")] : [], requiresReplan: expired)
     }
 }
 
-private actor Reader: GlideAgentProvider {
+private actor Reader: GlideReadbackProvider {
+    nonisolated let acceptsIncrementalReadbacks: Bool
+    init(append: Bool = false) { acceptsIncrementalReadbacks = append }
+    private(set) var resets = 0
+    private(set) var replay: [GlideTranscriptItem] = []
     private(set) var inputs: [[GlideTranscriptItem]] = []
-    func resetConnection() async {}
+    func resetConnection() async { resets += 1 }
     func stop() async {}
     func runTurn(instructions: String, tools: [GlideToolDefinition], transcript: [GlideTranscriptItem],
                  incremental: [GlideTranscriptItem], onToolCall: @escaping @Sendable (GlideToolCall) async -> Void,
                  onTextDelta: @escaping @Sendable (String) async -> Void,
                  onFirstToken: @escaping @Sendable () async -> Void) async throws -> GlideProviderTurn {
+        replay = transcript
         inputs.append(incremental)
         if inputs.count == 1 {
             let call = GlideToolCall(id: "current", name: "act", arguments: Data("{}".utf8))
@@ -152,16 +159,21 @@ private actor PairedWindows: GlideObservationBatchSource {
     }
 }
 
-private actor PairReader: GlideSubmissionAwareProvider {
+private actor PairReader: GlideSubmissionAwareProvider, GlideReadbackProvider {
+    nonisolated let acceptsIncrementalReadbacks: Bool
+    init(append: Bool = false) { acceptsIncrementalReadbacks = append }
+    private(set) var resets = 0
+    private(set) var replay: [GlideTranscriptItem] = []
     private(set) var submissions = [Bool]()
     func beginSubmission(steering: Bool) { submissions.append(steering) }
     private(set) var inputs: [[GlideTranscriptItem]] = []
-    func resetConnection() async {}
+    func resetConnection() async { resets += 1 }
     func stop() async {}
     func runTurn(instructions: String, tools: [GlideToolDefinition], transcript: [GlideTranscriptItem],
                  incremental: [GlideTranscriptItem], onToolCall: @escaping @Sendable (GlideToolCall) async -> Void,
                  onTextDelta: @escaping @Sendable (String) async -> Void,
                  onFirstToken: @escaping @Sendable () async -> Void) async throws -> GlideProviderTurn {
+        replay = transcript
         inputs.append(incremental)
         if inputs.count <= 2 {
             let call = GlideToolCall(id: inputs.count == 1 ? "A" : "B", name: "act", arguments: Data("{}".utf8))
@@ -220,7 +232,7 @@ extension ContinuityTests {
     }
 
     func testSteeringRefreshesBothWindowsBeforeNextInferenceWithoutReplayingInput() async throws {
-        let provider = PairReader()
+        let provider = PairReader(append: true)
         let surface = PairedWindows(late: false, delay: true)
         let runtime = GlideAgentRuntime(provider: provider, executor: surface,
                                         options: .init(instructions: "", modelOwnedCompletion: true))
@@ -259,7 +271,7 @@ extension ContinuityTests {
     }
 
     func testCancellationDuringBatchRefreshKeepsBothReceipts() async throws {
-        let provider = PairReader()
+        let provider = PairReader(append: true)
         let surface = PairedWindows(late: false, delay: true)
         let runtime = GlideAgentRuntime(provider: provider, executor: surface,
                                         options: .init(instructions: "", modelOwnedCompletion: true))
@@ -328,5 +340,84 @@ extension ContinuityTests {
         XCTAssertEqual(actions, 1)
         guard case .toolResult(let result) = transcript.last else { return XCTFail("Published stale answer") }
         XCTAssertTrue(result.output.hasSuffix("second revision"))
+    }
+}
+
+extension ContinuityTests {
+    func testTextDeltaRevisesOnlyTheChangedEvidenceAndKeepsCanonicalReplay() async throws {
+        let source = Surface("current", initialImage: false, updateImage: false)
+        await source.sequence(["one", "two", "two"])
+        let provider = Reader(append: true)
+        let runtime = GlideAgentRuntime(provider: provider, executor: source,
+            options: .init(instructions: "", modelOwnedCompletion: true, incrementalObservations: true))
+        await runtime.submit("run")
+        let inputs = await provider.inputs
+        let resets = await provider.resets
+        let actions = await source.actions
+        let history = await runtime.transcript
+        let replay = await provider.replay
+        XCTAssertEqual(resets, 0)
+        XCTAssertEqual(actions, 1)
+        XCTAssertEqual(inputs.count, 4)
+        XCTAssertEqual(replay, Array(history.dropLast()))
+        guard case .assistant(let final, _) = history.last,
+              case .toolResult(let canonical) = replay.last else { return XCTFail() }
+        XCTAssertEqual(final, "revised")
+        XCTAssertTrue(canonical.output.contains("dispatched"))
+        XCTAssertFalse(canonical.output.contains("one"))
+        XCTAssertTrue(canonical.output.hasSuffix("two"))
+        XCTAssertEqual(canonical.effects.count, 1)
+        var ids = Set<String>()
+        for (delta, revision) in zip(inputs.dropFirst(2), ["one", "two"]) {
+            guard delta.count == 2, case .assistant("", let calls) = delta[0],
+                  calls.count == 1, let read = calls.first, case .toolResult(let output) = delta[1]
+                else { return XCTFail("Expected a local read and its paired output") }
+            XCTAssertEqual(read.name, "observation_refresh")
+            XCTAssertTrue(ids.insert(read.id).inserted)
+            XCTAssertEqual(output.callID, read.id)
+            XCTAssertEqual(try JSONDecoder().decode([String:String].self, from: read.arguments),
+                           ["source_call_id":"current"])
+            XCTAssertTrue(output.output.hasSuffix(revision))
+            XCTAssertFalse(output.output.contains("dispatched"))
+            XCTAssertTrue(output.effects.isEmpty)
+            XCTAssertTrue(output.images.isEmpty)
+        }
+    }
+
+    func testDeltaAndUnsentReceiptDoNotDuplicateEachOther() async {
+        let provider = PairReader(append: true)
+        let source = PairedWindows(late: false)
+        let runtime = GlideAgentRuntime(provider: provider, executor: source,
+            options: .init(instructions: "", modelOwnedCompletion: true))
+        await runtime.submit("compare")
+        let inputs = await provider.inputs
+        let actions = await source.actions
+        let resets = await provider.resets
+        XCTAssertEqual(actions, ["A","B"])
+        XCTAssertEqual(resets, 0)
+        guard let tail = inputs.last, tail.count == 3, case .toolResult(let b) = tail[0],
+              case .assistant(_, let calls) = tail[1], case .toolResult(let a) = tail[2]
+            else { return XCTFail("Expected B receipt followed by A readback") }
+        XCTAssertEqual(b.callID, "B")
+        XCTAssertTrue(b.output.hasSuffix("updated B"))
+        XCTAssertEqual(a.callID, calls.first?.id)
+        XCTAssertTrue(a.output.hasSuffix("updated A"))
+    }
+
+    func testImagesExpiryAndDisabledDeltasRetainFullReplay() async {
+        for (append, image, expired) in [(true,true,false),(true,false,true),(false,false,false)] {
+            let source = Surface("current", initialImage: image, updateImage: image, expired: expired)
+            let provider = Reader(append: append)
+            let runtime = GlideAgentRuntime(provider: provider, executor: source,
+                options: .init(instructions: "", modelOwnedCompletion: true))
+            await runtime.submit("run")
+            let inputs = await provider.inputs
+            let replay = await provider.replay
+            let resets = await provider.resets
+            let actions = await source.actions
+            XCTAssertEqual(resets, 1)
+            XCTAssertEqual(inputs.last, replay)
+            XCTAssertEqual(actions, 1)
+        }
     }
 }

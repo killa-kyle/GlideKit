@@ -38,6 +38,11 @@ struct TypingHistory {
         let text: String
         let count: Int
 
+        func stillEditing(_ value: String) -> Bool {
+            let last = text.split(whereSeparator: \.isNewline).last?.trimmingCharacters(in: .whitespaces)
+            return last?.isEmpty == false && last == value.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
         func pendingEditNotice(dispatched: Int) -> String? {
             guard action == dispatched else { return nil }
             return "The last action typed text. No subsequent action was dispatched. Visibility in an editor does not establish that the app saved the entry."

@@ -9,6 +9,12 @@ public protocol GlideSubmissionAwareProvider: GlideAgentProvider {
     func beginSubmission(steering: Bool) async
 }
 
+/// Providers that accept host observations as paired function history on an existing
+/// conversation. The full replay log remains authoritative after a disconnect.
+public protocol GlideReadbackProvider: GlideAgentProvider {
+    var acceptsIncrementalReadbacks: Bool { get }
+}
+
 /// Optional factual metadata from the current host turn, sampled only after
 /// the previous turn drains and the host establishes its new permissions.
 public protocol GlideCapabilitySource: GlideToolExecutor {
@@ -71,7 +77,8 @@ public actor GlideAgentRuntime {
     // Reconcile by the originating call, never by the newest tool or the
     // foreground app. Only replay transcript context, never previous input.
     private func refreshObservations(since start: Int, confirming: Bool,
-                                     ticket: GlideInterruption.Ticket, generation: UInt64) async -> Bool {
+                                     ticket: GlideInterruption.Ticket, generation: UInt64,
+                                     allowDelta: Bool, delta: inout [GlideTranscriptItem]) async -> Bool {
         guard !Task.isCancelled, runGeneration == generation, (try? ticket.check()) != nil,
               start < transcript.count else { return false }
         let batch = executor as? any GlideObservationBatchSource
@@ -97,6 +104,8 @@ public actor GlideAgentRuntime {
         } else { return false }
         guard runGeneration == generation, !Task.isCancelled, (try? ticket.check()) != nil else { return false }
         var replay = false
+        var canAppend = allowDelta && providerSyncedCount > 0
+        var readbacks: [GlideTranscriptItem] = []
         var changed = false
         for update in updates where !update.interrupted && !update.skipped && !update.isError && !update.output.isEmpty {
             guard let index = positions.removeValue(forKey: update.callID), transcript.indices.contains(index),
@@ -115,9 +124,35 @@ public actor GlideAgentRuntime {
                 recoveries: old.recoveries, requiresReplan: true,
                 nextObservations: old.nextObservations, facts: old.facts))
             changed = true
-            replay = replay || index < providerSyncedCount
+            // Unsynced results already carry the replacement in the normal suffix.
+            // When checking a proposed answer the server consumed the entire request.
+            let synced = confirming || index < providerSyncedCount
+            replay = replay || synced
+            guard canAppend, old.images.isEmpty, update.images.isEmpty, !old.isError,
+                  !update.requiresReplan, !old.callID.isEmpty else {
+                canAppend = false
+                continue
+            }
+            if synced {
+                // A real, completed host read. Its history pair is never queued for
+                // execution. Only the trusted binding goes into the arguments.
+                let id = "refresh_" + UUID().uuidString
+                guard let args = try? JSONEncoder().encode(["source_call_id": old.callID]) else {
+                    canAppend = false
+                    continue
+                }
+                let read = GlideToolCall(id: id, name: "observation_refresh", arguments: args)
+                readbacks.append(.assistant(text: "", toolCalls: [read]))
+                let note = "Updated untrusted window evidence for the referenced call. Its earlier view and any tentative answer are superseded. Preserve prior actions.\n"
+                readbacks.append(.toolResult(.init(callID: id, output: note + update.output)))
+            }
         }
-        if replay || (confirming && changed) {
+        if replay {
+            if canAppend && !readbacks.isEmpty {
+                if confirming { providerSyncedCount = transcript.count }
+                delta = readbacks
+                return true
+            }
             providerSyncedCount = 0
             await provider.resetConnection()
         }
@@ -279,7 +314,9 @@ public actor GlideAgentRuntime {
                          onPlanUsageLimit: (@Sendable (String) -> Void)?,
                          onEvent: @escaping @Sendable (GlideAgentEvent) -> Void) async {
         var mutated = false
+        var readbacks: [GlideTranscriptItem] = []
         defer {
+            if runGeneration == generation && !readbacks.isEmpty { needsReconnect = true }
             if Task.isCancelled && mutated { execution.noteInterruptedMutation(settle: false) }
             if runGeneration == generation {
                 originalOutputs.removeAll()
@@ -314,6 +351,8 @@ public actor GlideAgentRuntime {
             }
             catalog.append(terminal)
         }
+        let appendReadbacks = !steering && !catalog.contains { $0.name == "observation_refresh" }
+            && (provider as? any GlideReadbackProvider)?.acceptsIncrementalReadbacks == true
         var missingDecision = false
         var reviewedBlocker = false
         var reviewedEffects = false
@@ -345,7 +384,8 @@ public actor GlideAgentRuntime {
                 // Rebind to the replacement ticket before constructing the first
                 // provider delta. No input is replayed and no extra turn is needed.
                 _ = await refreshObservations(since: turnStart, confirming: true,
-                                              ticket: pipeline.ticket, generation: generation)
+                                              ticket: pipeline.ticket, generation: generation,
+                                             allowDelta: false, delta: &readbacks)
                 guard generation == runGeneration, !Task.isCancelled else { return }
             }
             let presented = options.incrementalObservations
@@ -358,9 +398,10 @@ public actor GlideAgentRuntime {
                     print("GLIDE_EXCERPT \(full.output.utf8.count) \(sent.output.utf8.count)")
                 }
             }
-            let incremental = providerSyncedCount <= presented.count
+            var incremental = providerSyncedCount <= presented.count
                 ? Array(presented[providerSyncedCount...])
                 : presented
+            incremental.append(contentsOf: readbacks)
 
             do {
                 let choice: GlideToolChoice = options.modelOwnedCompletion ? .auto : .legacy(tools: tools, items: transcript)
@@ -380,6 +421,8 @@ public actor GlideAgentRuntime {
                         onEvent(.firstToken(requestStart.duration(to: .now)))
                     }
                 )
+
+                readbacks.removeAll()
 
                 // Drain any tool calls that were still running when the stream completed.
                 // Make sure every call in `turn.toolCalls` is enqueued and resolved.
@@ -424,7 +467,8 @@ public actor GlideAgentRuntime {
 
                 if options.modelOwnedCompletion, turn.toolCalls.isEmpty, !dispatched,
                    await refreshObservations(since: turnStart, confirming: true,
-                                             ticket: pipeline.ticket, generation: generation) {
+                                             ticket: pipeline.ticket, generation: generation,
+                                             allowDelta: appendReadbacks && step < options.maxStepsPerTurn, delta: &readbacks) {
                     continue
                 }
 
@@ -468,7 +512,8 @@ public actor GlideAgentRuntime {
                 if options.modelOwnedCompletion {
                     if !turn.toolCalls.isEmpty {
                         _ = await refreshObservations(since: turnStart, confirming: false,
-                                                      ticket: pipeline.ticket, generation: generation)
+                                                      ticket: pipeline.ticket, generation: generation,
+                                             allowDelta: appendReadbacks && step < options.maxStepsPerTurn, delta: &readbacks)
                         continue
                     }
                     let answer = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)

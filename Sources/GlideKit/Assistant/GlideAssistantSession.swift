@@ -23,6 +23,25 @@ import Foundation
     public private(set) var isRunning = false
     public private(set) var planUsageLimited = false
 
+    /// Use the same decision policy and tool defaults as the Glide app.
+    /// The host owns sign-in, permissions, review UI and any optional image sharing.
+    public convenience init(provider: any GlideAgentProvider, assistantName: String,
+                voice: GlideVoiceSession, maxSteps: Int = 56,
+                options: GlideMacOptions = .init(includeCalculator: true),
+                includeImages: @escaping @MainActor () -> Bool = { false },
+                settingsValid: @escaping @MainActor () -> Bool,
+                needsApproval: @escaping @MainActor () -> Bool = { true },
+                onStatus: @escaping @MainActor (String, String) -> Void = { _,_ in },
+                onRequestApproval: @escaping @MainActor (UUID, String) -> Void,
+                onEvent: @escaping @MainActor (GlideAgentEvent) -> Void = { _ in }) {
+        let policy = GlideDecisionPolicy.desktopInstructions(assistantName: assistantName,
+                                                             includeCalculator: options.includeCalculator)
+        self.init(provider: provider, instructions: policy, voice: voice, maxSteps: maxSteps,
+                  options: options, includeImages: includeImages, settingsValid: settingsValid,
+                  needsApproval: needsApproval, onStatus: onStatus,
+                  onRequestApproval: onRequestApproval, onEvent: onEvent)
+    }
+
     public init(provider: any GlideAgentProvider, instructions: String,
                 voice: GlideVoiceSession, maxSteps: Int = 56, options: GlideMacOptions = .init(),
                 includeImages: @escaping @MainActor () -> Bool = { false },

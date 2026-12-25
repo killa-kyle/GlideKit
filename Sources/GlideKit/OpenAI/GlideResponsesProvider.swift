@@ -12,7 +12,19 @@ import Foundation
 /// - Reuses one warm WebSocket with `previous_response_id` across turns.
 /// - Transparently reconnects and replays the image-pruned local transcript on
 ///   socket drop or token refresh (without ever replaying committed side effects).
-public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwareProvider {
+public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwareProvider, GlideReadbackProvider {
+    public nonisolated let acceptsIncrementalReadbacks: Bool
+    /// Application payload sizes, excluding transport headers and compression.
+    /// A nil sent size means that the WebSocket did not acknowledge the send.
+    public struct Exchange: Sendable {
+        public let incremental: Bool
+        public let retry: Bool
+        public let sentBytes: Int?
+        public let receivedBytes: Int
+        public let messages: Int
+        public let elapsedMS: Double
+    }
+
     public struct Configuration: Sendable {
         public let endpoint: URL
         public let model: String
@@ -23,6 +35,8 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwa
         /// One sample per transport attempt, including silent retries and interruptions.
         /// Nil usage means the provider did not supply a receipt.
         public let onAttempt: (@Sendable (_ retry: Bool, _ usage: GlideResponseUsage?) -> Void)?
+        public let appendReadbacks: Bool
+        public let onExchange: (@Sendable (Exchange) -> Void)?
         public let tokenProvider: @Sendable () async throws -> String
 
         public init(
@@ -33,6 +47,8 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwa
             timeout: Duration = .seconds(60),
             maxRetainedImages: Int = 3,
             onAttempt: (@Sendable (Bool, GlideResponseUsage?) -> Void)? = nil,
+            appendReadbacks: Bool = false,
+            onExchange: (@Sendable (Exchange) -> Void)? = nil,
             tokenProvider: @escaping @Sendable () async throws -> String
         ) {
             self.endpoint = endpoint
@@ -42,6 +58,8 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwa
             self.timeout = timeout
             self.maxRetainedImages = maxRetainedImages
             self.onAttempt = onAttempt
+            self.appendReadbacks = appendReadbacks
+            self.onExchange = onExchange
             self.tokenProvider = tokenProvider
         }
     }
@@ -64,6 +82,7 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwa
 
     public init(config: Configuration, session: URLSession? = nil) {
         self.config = config
+        self.acceptsIncrementalReadbacks = config.appendReadbacks
         if let session {
             self.session = session
         } else {
@@ -158,12 +177,27 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwa
             let task = socket ?? openSocket(token: token)
             var receivedAnyOutput = false
             var receipt: GlideResponseUsage?
-            defer { config.onAttempt?(attempt > 0, receipt) }
+            let started = ContinuousClock.now
+            var sent = false
+            var bytes = 0
+            var messages = 0
+            defer {
+                if let report = config.onExchange {
+                    let elapsed = started.duration(to: .now).components
+                    report(Exchange(incremental: useIncremental, retry: attempt > 0,
+                                    sentBytes: sent ? payload.utf8.count : nil,
+                                    receivedBytes: bytes, messages: messages,
+                                    elapsedMS: Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15))
+                }
+                config.onAttempt?(attempt > 0, receipt)
+            }
 
             do {
                 let turn = try await performExchange(
                     task: task,
                     payload: payload,
+                    onSend: { sent = true },
+                    onReceive: { bytes += $0; messages += 1 },
                     onReceipt: { receipt = $0 },
                     onAnyOutput: { receivedAnyOutput = true },
                     onToolCall: onToolCall,
@@ -180,6 +214,13 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwa
                 let retryable: Bool
                 switch err {
                 case .transport: retryable = true
+                case .providerRejected(.invalidRequest, _) where useIncremental && acceptsIncrementalReadbacks:
+                    // A server that rejects local function history gets one clean
+                    // replay of canonical evidence, only before any model output.
+                    retryable = incremental.contains { item in
+                        guard case .assistant(_, let calls) = item else { return false }
+                        return calls.contains { $0.name == "observation_refresh" && $0.id.hasPrefix("refresh_") }
+                    }
                 case .providerRejected(let kind, _): retryable = (kind == .unavailable || kind == .failed)
                 default: retryable = false
                 }
@@ -203,6 +244,8 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwa
     private func performExchange(
         task: URLSessionWebSocketTask,
         payload: String,
+        onSend: () -> Void,
+        onReceive: (Int) -> Void,
         onReceipt: (GlideResponseUsage) -> Void,
         onAnyOutput: () -> Void,
         onToolCall: @escaping @Sendable (GlideToolCall) async -> Void,
@@ -218,6 +261,7 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwa
 
         return try await withTaskCancellationHandler {
             try await task.send(.string(payload))
+            onSend()
 
             var textBuffer = ""
             var calls: [GlideToolCall] = []
@@ -236,6 +280,7 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwa
                 @unknown default: throw GlideAgentError.transport("Unsupported WebSocket frame.")
                 }
 
+                onReceive(rawData.count)
                 try Task.checkCancellation()
                 guard !stopped, socket === task else { throw GlideAgentError.cancelled }
                 guard ContinuousClock.now < deadline else { throw GlideAgentError.timedOut }

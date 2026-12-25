@@ -26,6 +26,22 @@ private actor RejectNetwork: GlideAgentProvider {
 }
 
 final class PublicAssistantTests: XCTestCase {
+    @MainActor func testDesktopPolicyThroughPublicSession() {
+        let standard = GlideDecisionPolicy.desktopInstructions(assistantName: "Orchard")
+        XCTAssertTrue(standard.hasPrefix("You are Orchard,"))
+        XCTAssertTrue(standard.contains("Use calculate"))
+        XCTAssertEqual(standard.components(separatedBy: GlideDecisionPolicy.guidance).count, 2)
+        let reduced = GlideDecisionPolicy.desktopInstructions(assistantName: "Orchard", includeCalculator: false)
+        XCTAssertFalse(reduced.contains("Use calculate"))
+        XCTAssertTrue(reduced.contains("Base decisions on current observations"))
+        let voice = GlideVoiceSession(output: TestOutput())
+        let assistant = GlideAssistantSession(provider: RejectNetwork(), assistantName: "Orchard",
+            voice: voice, settingsValid: { true }, onRequestApproval: { _,_ in XCTFail("Unexpected approval") })
+        XCTAssertTrue(assistant.voice === voice)
+        XCTAssertFalse(assistant.isRunning)
+        assistant.stop()
+    }
+
     @MainActor func testPlaybackOnlyResumesForCurrentUtterance() async throws {
         let output = TestOutput()
         let voice = GlideVoiceSession(output: output)

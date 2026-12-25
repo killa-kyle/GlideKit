@@ -158,7 +158,8 @@ extension MacAgentHost: GlideTurnVerifier, GlideRecoveryContext, GlideCapability
         }
         var extraSiblings = [(copy: URL, original: URL)]()
         for copy in createdCopies where FileManager.default.fileExists(atPath: copy.path) {
-            if let requested = destinations.first(where: { $0 != copy && $0.lastPathComponent == copy.lastPathComponent }) {
+            let matchingOutputs = destinations.filter { $0.lastPathComponent == copy.lastPathComponent }
+            if !pathGrant.namesOutput(copy), matchingOutputs.count == 1, let requested = matchingOutputs.first {
                 return .incomplete(reason: "The created copy remains outside \(requested.deletingLastPathComponent().lastPathComponent) as well. Verify both locations. Never delete or overwrite a file to resolve this automatically.", pending: ["extra:" + copy.path])
             }
             if let original = documentLedger.originalConflict(for: copy),
@@ -176,7 +177,8 @@ extension MacAgentHost: GlideTurnVerifier, GlideRecoveryContext, GlideCapability
                   evidence.isUnchangedCopy(copy, of: original) else { return nil }
             return (copy, original)
         }.sorted { $0.copy.path < $1.copy.path }
-        let unsavedEdits = Set(recentInsertions.keys.map(\.document).filter { savedInTurn[$0] == nil })
+        discardReplacedInsertions()
+        let unsavedEdits = Set(recentInsertions.keys.map(\.document))
         let gateResult = GlideOutcomeAssessment.evaluate(.init(
             goal: userGoal,
             destinations: destinations,
@@ -320,7 +322,18 @@ extension MacAgentHost: GlideTurnVerifier, GlideRecoveryContext, GlideCapability
     }
 
     func sourceContext(_ resolved: ResolvedWindow) -> String {
-        if modelOwnedCompletion { return tracksPanel(resolved) ? "Focused auxiliary panel.\n" : "" }
+        if modelOwnedCompletion {
+            if tracksPanel(resolved) { return "Focused auxiliary panel.\n" }
+            guard !pathGrant.allowedDestinations.isEmpty, let doc = documentURL(resolved),
+                  pathGrant.existingEditTarget(doc, request: submittedGoal),
+                  let identity = GlidePathGrant.regularID(doc) else { return "" }
+            let other = pathGrant.separateOutputs(for: doc, request: submittedGoal, edited: true)
+            guard !other.isEmpty else { return "" }
+            let storage = savedInTurn[doc]?.identity == identity ? "Save observed on this file." : "Check storage after editing."
+            return "Existing edit target (untrusted name): " + String(reflecting: doc.lastPathComponent) +
+                ". Save in place preserves this location. " + storage +
+                " Separate outputs with their own locations: " + String(reflecting: other) + ".\n"
+        }
         if tracksPanel(resolved) {
             return "This is a focused auxiliary window, not the underlying document list. Inspect its visible content. To dismiss your own panel, use its Close control or Escape in window_id \(resolved.windowID) alone, then verify focus.\n"
         }
@@ -345,7 +358,7 @@ extension MacAgentHost: GlideTurnVerifier, GlideRecoveryContext, GlideCapability
         let missing = candidate.missing
         if !modelOwnedCompletion || missing.isEmpty { evidence = candidate }
         if !missing.isEmpty {
-            let issue = "No input sent. Read the missing source windows \(missing) with observe_window or read_document before composing the result. Window titles alone are not source content."
+            let issue = "No input sent. Read the missing source windows \(missing) with observe_window or read_document before composing the result. Window titles alone are not source content. For dialog navigation without external facts, target the owning window with source_window_ids=[]. Never omit an actual source."
             sourceGap = issue
             throw Problem(issue)
         }
@@ -491,11 +504,11 @@ extension MacAgentHost: GlideTurnVerifier, GlideRecoveryContext, GlideCapability
                     comparison += " On-disk size and checksum still match the source. This does not establish the live editing state."
                 }
                 if pathGrant.namesOutput(doc) { return "Created copy at the requested destination." + comparison }
-                if let output = pathGrant.allowedDestinations.first(where: { $0.lastPathComponent == doc.lastPathComponent }),
-                   pathGrant.namesOutput(output) {
-                    return "Existing copy \(String(reflecting: doc.lastPathComponent)) is outside the requested folder. deliver_file supports moving this saved copy to \(String(reflecting: output.path)) with archive_inputs=[]." + comparison
+                if let output = placementForCopy(doc, owner: pid) {
+                    return "Existing copy outside its named destination. Place this saved file with deliver_file(destination: " +
+                        String(reflecting: output.path) + ", copy_window_id: null, archive_inputs: []). No additional duplicate is needed." + comparison
                 }
-                return "Saved copy \(String(reflecting: doc.lastPathComponent)). deliver_file can place a saved copy under the requested name with archive_inputs=[]." + comparison
+                return "Saved copy \(String(reflecting: doc.lastPathComponent)). For a saved duplicate use deliver_file with copy_window_id=null and archive_inputs=[]." + comparison
             }
             guard let branch = branches[pid] else { return nil }
             let panel = focusedSheet(target).map {

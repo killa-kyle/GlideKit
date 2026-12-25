@@ -89,13 +89,42 @@ extension MacAgentHost: GlideObservationBatchSource {
 
     // AX notifications are hints. Confirm using the same scoped extraction.
     // Different traversal budgets can change the cutoff without a UI change.
-    private func textChanged(_ scope: ObservationScope) -> Bool {
-        guard !scope.text.isEmpty, !scope.text.contains("[Note: AX tree partially scanned") else { return false }
+    enum Readback: Equatable {
+        case unchanged, changed, unavailable
+
+        static func usable(_ text: String) -> Bool {
+            !text.isEmpty && !text.hasPrefix("[Warning:") && !text.contains("[Note: AX tree partially scanned")
+        }
+
+        static func compare(_ previous: String, _ current: String) -> Self {
+            guard usable(previous), usable(current) else { return .unavailable }
+            return previous == current ? .unchanged : .changed
+        }
+
+        static func reconcile(text: Self?, pixels: Bool?, needsPixels: Bool) -> Self {
+            if text == .changed || pixels == true { return .changed }
+            if needsPixels && pixels == nil { return .unavailable }
+            if pixels == false { return .unchanged }
+            return text ?? .unavailable
+        }
+    }
+
+    private func textReadback(_ scope: ObservationScope) -> Readback {
+        guard !scope.text.isEmpty else { return .unavailable }
         let text = extractAXSummary(for: scope.target, frameTransform: scope.documentRead ? nil : scope.frame,
                                    maxTextChars: scope.documentRead ? 8000 : 3500,
                                    includeControls: !scope.documentRead, timeBudgetMS: 100)
-        return !text.isEmpty && !text.hasPrefix("[Warning:") &&
-            !text.contains("[Note: AX tree partially scanned") && text != scope.text
+        return Readback.compare(scope.text, text)
+    }
+
+    private func unavailable(_ scope: ObservationScope) -> GlideToolResult {
+        if current(scope) != nil {
+            markChanged(scope)
+            retireObservation(for: scope.target)
+        }
+        return GlideToolResult(callID: scope.callID,
+            output: "Current state could not be confirmed. Earlier coordinates expired. Inspect the affected target before relying on it or repeating input. If unavailable, report uncertainty.",
+            requiresReplan: true)
     }
 
     private func scheduleCheck(_ scope: ObservationScope, ticket: GlideInterruption.Ticket) {
@@ -110,7 +139,7 @@ extension MacAgentHost: GlideObservationBatchSource {
                 active.stop()
                 return
             }
-            if self.textChanged(scope) { self.markChanged(scope) }
+            if self.textReadback(scope) == .changed { self.markChanged(scope) }
         }
     }
 
@@ -176,21 +205,37 @@ extension MacAgentHost: GlideObservationBatchSource {
                     output: "Previous observation expired. Window identity, geometry or access changed. No new content shared.",
                     requiresReplan: true)
             }
-            if confirming, slot.confirmPixels, !slot.changed, let watch = slot.watch {
-                let changed = await watch.changedSinceCapture()
+            if !slot.changed {
+                guard confirming else { return nil }
+                let needsPixels = slot.confirmPixels && scope.pictures
+                let pixels = needsPixels ? await slot.watch?.changedSinceCapture() : nil
                 try checkAccess(ticket)
-                guard current(scope) === slot, stillAuthorized(scope) else { return nil }
-                if changed == true { slot.changed = true }
+                guard current(scope) === slot else { return nil }
+                guard stillAuthorized(scope) else { return unavailable(scope) }
+                let text = scope.text.isEmpty ? nil : textReadback(scope)
+                // An incomplete initial excerpt is not a promise of a complete
+                // AX read. Recheck it only when an effect depends on it.
+                if !slot.changed {
+                    switch Readback.reconcile(text: text, pixels: pixels, needsPixels: needsPixels) {
+                    case .unchanged: return nil
+                    case .unavailable:
+                        guard slot.confirmPixels || scope.documentRead ||
+                              (!scope.pictures && Readback.usable(scope.text))
+                        else { return nil }
+                        return unavailable(scope)
+                    case .changed: break
+                    }
+                }
             }
-            guard slot.changed || (confirming && textChanged(scope)) else { return nil }
             markChanged(scope)
             let fresh: GlideToolResult
             if scope.documentRead {
                 var dialogID: CGWindowID?
                 let text = extractAXSummary(for: scope.target, frameTransform: nil,
                                             maxTextChars: 8000, includeControls: false, timeBudgetMS: 500, observedDialog: { dialogID = $0 })
-                guard !text.isEmpty, !text.hasPrefix("[Warning:"), !text.contains("[Note: AX tree partially scanned") else { return nil }
-                guard stillAuthorized(scope), (try? ticket.check()) != nil else { return nil }
+                guard Readback.usable(text) else { return unavailable(scope) }
+                try checkAccess(ticket)
+                guard stillAuthorized(scope) else { return unavailable(scope) }
                 recordContent(scope.target, text: text, image: false, dialogID: dialogID)
                 followDocument(scope.target, text: text, callID: scope.callID, ticket: ticket)
                 guard text != scope.text else { return nil }
@@ -198,21 +243,41 @@ extension MacAgentHost: GlideObservationBatchSource {
             } else {
                 guard let result = try? await buildObservationResult(callID: scope.callID, resolved: scope.target,
                     prefix: nil, wantImage: scope.pictures, wantText: !scope.text.isEmpty, ticket: ticket)
-                    else { return nil }
+                    else { return unavailable(scope) }
+                guard let replacement = observation(for: scope.target), replacement.scope.callID == scope.callID,
+                      replacement !== slot,
+                      !scope.pictures || !result.images.isEmpty,
+                      !result.images.isEmpty || Readback.usable(replacement.scope.text)
+                else {
+                    if let replacement = observation(for: scope.target), replacement.scope.callID == scope.callID {
+                        return unavailable(replacement.scope)
+                    }
+                    return unavailable(scope)
+                }
                 fresh = result
             }
-            guard stillAuthorized(scope), (try? ticket.check()) != nil else { throw CancellationError() }
+            try checkAccess(ticket)
+            guard stillAuthorized(scope) else { return unavailable(scope) }
             if ProcessInfo.processInfo.environment["GLIDE_AGENT_TRACE"] == "1" { print("Observation refreshed for decision") }
             return fresh
-        }) else { return [] }
-        let results = samples.compactMap { $0 }
-        // Revalidate after all asynchronous captures, including the first
-        // surface if authorization changed while sampling the last one.
-        guard canContinue, (try? ticket.check()) != nil else { return [] }
-        return results.filter { result in
-            result.requiresReplan || observations.contains {
-                $0.scope.callID == result.callID && stillAuthorized($0.scope)
+        }) else {
+            guard !Task.isCancelled, (try? ticket.check()) != nil else { return [] }
+            return slots.map { unavailable($0.scope) }
+        }
+        // Validate even an unchanged sample if a later capture suspended.
+        guard !Task.isCancelled, (try? ticket.check()) != nil else { return [] }
+        return zip(slots, samples).compactMap { source, sample in
+            guard let result = sample else {
+                if current(source.scope) === source && !stillAuthorized(source.scope) {
+                    return unavailable(source.scope)
+                }
+                return nil
             }
+            if result.requiresReplan { return result }
+            guard let slot = observations.first(where: { $0.scope.callID == result.callID }) else {
+                return slots.first(where: { $0.scope.callID == result.callID }).map { unavailable($0.scope) }
+            }
+            return stillAuthorized(slot.scope) ? result : unavailable(slot.scope)
         }
     }
 
@@ -428,6 +493,109 @@ extension MacAgentHost: GlideObservationBatchSource {
 
     // MARK: - Fast Bounded Accessibility Extraction (Never Throws on Large Trees)
 
+    // Match whole label tokens. Keep conflicting matches separate and leave
+    // interpretation to the planner. A table cell never authorizes input.
+    static func requestedField(_ label: String, in request: String) -> Bool {
+        guard (3...64).contains(label.count), label.contains(where: { $0.isLetter }) else { return false }
+        let words = label.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        guard !words.isEmpty, words.count <= 7 else { return false }
+        let target = " " + words.joined(separator: " ") + " "
+        let tokens = request.prefix(4096).lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        return (" " + tokens.joined(separator: " ") + " ").contains(target)
+    }
+
+    static func requestedRow(_ cells: [String], in request: String) -> String? {
+        guard (2...6).contains(cells.count),
+              cells.allSatisfy({ !$0.isEmpty && $0.count <= 200 }),
+              requestedField(cells[0], in: request) else { return nil }
+        let pair = String(reflecting: cells[0]) + " → " + String(reflecting: cells[1])
+        // Preserve the third cell verbatim. Its meaning depends on the table.
+        return pair + cells.indices.dropFirst(2).map { " | Cell \($0 + 1): " + String(reflecting: cells[$0]) }.joined()
+    }
+
+    /// Read short label/value rows separately from the visible controls.
+    /// A browser can restrict AXVisibleRows to the viewport even when the
+    /// next rows are in the document. Never publish offscreen coordinates.
+    private func requestedFields(in table: AXUIElement, viewport: CGRect,
+                                 deadline: ContinuousClock.Instant) -> [String] {
+        guard !submittedGoal.isEmpty, ContinuousClock.now < deadline else { return [] }
+        var count = 0
+        var raw: CFArray?
+        guard AXUIElementGetAttributeValueCount(table, kAXRowsAttribute as CFString, &count) == .success,
+              count > 0, AXUIElementCopyAttributeValues(table, kAXRowsAttribute as CFString,
+                0, min(count, 48), &raw) == .success, let rows = raw as? [AXUIElement] else { return [] }
+        let area = viewport.insetBy(dx: 0, dy: -2 * viewport.height)
+        func read(_ cell: AXUIElement) -> String? {
+            var stack = [cell], parts = [String]()
+            for _ in 0..<20 {
+                guard let node = stack.popLast() else { break }
+                guard ContinuousClock.now < deadline else { return nil }
+                let meta = GlideAccessibility.controlMetadata(node)
+                guard meta[kAXSubroleAttribute] as? String != "AXSecureTextField" else { return nil }
+                switch meta[kAXRoleAttribute] as? String {
+                case "AXStaticText":
+                    guard let value = GlideAccessibility.attribute(node, kAXValueAttribute) as? String,
+                          value.count <= 200 else { return nil }
+                    parts.append(value)
+                case "AXCell", "AXGroup", "AXLink", "AXHeading", "AXRowHeader", "AXColumnHeader":
+                    guard let children = GlideAccessibility.attribute(node, kAXChildrenAttribute) as? [AXUIElement],
+                          children.count <= 20 else { return nil }
+                    if children.isEmpty {
+                        guard let title = meta[kAXTitleAttribute] as? String,
+                              !title.isEmpty, title.count <= 200 else { return nil }
+                        parts.append(title)
+                    } else {
+                        stack.append(contentsOf: children.reversed())
+                    }
+                default: return nil
+                }
+            }
+            let text = parts.joined(separator: " ").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            return stack.isEmpty && !text.isEmpty && text.count <= 200 ? text : nil
+        }
+        var fields = [String]()
+        for row in rows {
+            if ContinuousClock.now >= deadline || fields.count >= 6 { break }
+            guard let rect = GlideAccessibility.bounds(of: row), area.intersects(rect),
+                  let cells = GlideAccessibility.attribute(row, kAXChildrenAttribute) as? [AXUIElement],
+                  (2...6).contains(cells.count),
+                  cells.allSatisfy({ cell in
+                      guard ContinuousClock.now < deadline else { return false }
+                      let role = GlideAccessibility.attribute(cell, kAXRoleAttribute) as? String
+                      return role == "AXCell" || role == "AXRowHeader"
+                  }),
+                  let label = read(cells[0]), Self.requestedField(label, in: submittedGoal) else { continue }
+            let values = cells.dropFirst().compactMap(read)
+            guard values.count == cells.count - 1,
+                  let field = Self.requestedRow([label] + values, in: submittedGoal) else { continue }
+            fields.append(field)
+        }
+        return fields
+    }
+
+    private static func accessibilityColumn(_ cell: AXUIElement, deadline: ContinuousClock.Instant) -> String? {
+        if let headers = GlideAccessibility.attribute(cell, "AXColumnHeaderUIElements") as? [AXUIElement],
+           headers.count == 1, let header = headers.first, ContinuousClock.now < deadline {
+            let meta = GlideAccessibility.controlMetadata(header)
+            if meta[kAXSubroleAttribute] as? String != "AXSecureTextField",
+               let role = meta[kAXRoleAttribute] as? String,
+               ["AXColumnHeader", "AXStaticText", "AXCell", "AXButton"].contains(role),
+               let title = (meta[kAXTitleAttribute] as? String) ??
+                   (role == "AXStaticText" ? GlideAccessibility.attribute(header, kAXValueAttribute) as? String : nil),
+               !title.isEmpty, title.count <= 80 {
+                return "Column " + String(reflecting: title)
+            }
+        }
+        guard ContinuousClock.now < deadline,
+              let raw = GlideAccessibility.attribute(cell, "AXColumnIndexRange"),
+              CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+        let value = raw as! AXValue
+        var range = CFRange(location: 0, length: 0)
+        guard AXValueGetType(value) == .cfRange, AXValueGetValue(value, .cfRange, &range),
+              range.location >= 0, range.location < Int.max, range.length == 1 else { return nil }
+        return "Column \(range.location + 1)"
+    }
+
     func extractAXSummary(
         for resolved: ResolvedWindow,
         frameTransform: FrameTransform?,
@@ -449,6 +617,9 @@ extension MacAgentHost: GlideObservationBatchSource {
         }
         if let document = documentURL(resolved) {
             sections.append("Document: \(document.lastPathComponent)")
+            if let evidence = documentLedger.identityEvidence(for: document, scope: pathGrant) {
+                sections.append(evidence)
+            }
             let key = EditKey(pid: resolved.app.processIdentifier, window: resolved.windowID, document: document)
             if recentInsertions[key] != nil {
                 // Window chrome can look clean while the file is still empty.
@@ -468,6 +639,7 @@ extension MacAgentHost: GlideObservationBatchSource {
             sections.append("Focused popover. Its controls and values can differ from the underlying document. Dismiss it if it is not the requested source.")
         }
 
+        var activeEditor: AXUIElement?
         // 2. Report focused UI element & focused non-secure text area value directly!
         if resolved.app.isActive, sheetRoot != nil || resolved.hasKeyboardFocus || resolved.inlineNameField != nil,
            let rawFocus = GlideAccessibility.attribute(resolved.root, kAXFocusedUIElementAttribute),
@@ -487,6 +659,7 @@ extension MacAgentHost: GlideObservationBatchSource {
                     if value.isEmpty {
                         focusInfo += " [EMPTY, editable]"
                     } else {
+                        activeEditor = node
                         let snippet = String(value.prefix(min(maxTextChars, 4000)))
                         focusInfo += " [length=\(value.count) chars]\nFocused text:\n\(snippet)"
                         if value.count > snippet.count { focusInfo += "\n…(truncated)" }
@@ -521,8 +694,8 @@ extension MacAgentHost: GlideObservationBatchSource {
                 sections.append("Window navigation outside content (untrusted, partial): " + peers.joined(separator: " | "))
             }
         }
-        typealias Item = (node: AXUIElement, table: Int?, row: Int?)
-        var queue: [Item] = [(sheetRoot ?? webRoot ?? resolved.window, nil, nil)]
+        typealias Item = (node: AXUIElement, table: Int?, row: Int?, column: String?, requiresRow: Bool)
+        var queue: [Item] = [(sheetRoot ?? webRoot ?? resolved.window, nil, nil, nil, false)]
         // Keep browser evidence aligned with the window image. A web area's
         // document can extend far beyond its enclosing scroll view.
         var scrollFraction: Double?
@@ -572,8 +745,13 @@ extension MacAgentHost: GlideObservationBatchSource {
         var truncated = false
         var nativeLines: [String: Int] = [:]
         var selectedRows = Set<String>()
+        var nativeKinds = [Int: String]()
+        var rowDescriptions = [String: [String]]()
+        var describedRows = [String]()
+        var fieldBudget = Duration.milliseconds(160)
+        var matchedFields = [String]()
         var nativeRows: [String: AXUIElement] = [:]
-        func appendCell(_ value: String, node: AXUIElement, table: Int?, row: Int?, limit: Int) {
+        func appendCell(_ value: String, node: AXUIElement, table: Int?, row: Int?, column: String?, limit: Int) {
             guard webRoot == nil, let table, let row else { return }
             let key = "\(table).\(row)"
             var location = ""
@@ -589,11 +767,13 @@ extension MacAgentHost: GlideObservationBatchSource {
                     location = " at (\(Int(x.rounded())), \(Int(y.rounded())))"
                 }
             }
-            let prefix = nativeLines[key] == nil ? "[row " + key + location + (selectedRows.contains(key) ? " selected] " : "] ") : " | "
+            let selected = selectedRows.contains(key) ? " selected in " + (nativeKinds[table] ?? "table") : ""
+            let prefix = nativeLines[key] == nil ? "[row " + key + location + selected + "] " : " | "
             let room = textLimit - textChars - prefix.count - 1
             guard room > 0 else { truncated = true; return }
-            let clipped = String(value.prefix(min(room, limit)))
-            if clipped.count < value.count { truncated = true }
+            let detail = column.map { $0 + ": " + value } ?? value
+            let clipped = String(detail.prefix(min(room, limit)))
+            if clipped.count < detail.count { truncated = true }
             if let index = nativeLines[key] {
                 textLines[index] += prefix + clipped
             } else {
@@ -609,18 +789,19 @@ extension MacAgentHost: GlideObservationBatchSource {
 
         // A breadth-first traversal separates web rows from their nested
         // links and values. Preserve source order and repeated cell values.
-        func enqueue(_ nodes: [AXUIElement], table: Int?, row: Int?, newRows: Bool = false) {
+        func enqueue(_ nodes: [AXUIElement], table: Int?, row: Int?, column: String? = nil,
+                     newRows: Bool = false, actualRowsOnly: Bool = false) {
             let used = queue.count + (webRoot == nil ? 0 : cursor)
             let room = max(0, maxNodes - used)
             if nodes.count > room { truncated = true }
             if webRoot != nil {
                 for (index, node) in nodes.prefix(room).enumerated().reversed() {
-                    queue.append((node, table, newRows ? index : row))
+                    queue.append((node, table, newRows ? index : row, newRows ? nil : column, false))
                 }
             } else {
                 // Native accessibility also separates a row from its cells.
                 for (index, node) in nodes.prefix(room).enumerated() {
-                    queue.append((node, table, newRows ? index : row))
+                    queue.append((node, table, newRows ? index : row, newRows ? nil : column, actualRowsOnly))
                 }
             }
         }
@@ -682,15 +863,28 @@ extension MacAgentHost: GlideObservationBatchSource {
                 truncated = true
                 break
             }
-            let (node, table, row) = webRoot == nil ? queue[cursor] : queue.removeLast()
+            let (node, table, candidateRow, inheritedColumn, requiresRow) = webRoot == nil ? queue[cursor] : queue.removeLast()
             cursor += 1
 
             let meta = GlideAccessibility.controlMetadata(node)
             let role = meta[kAXRoleAttribute] as? String ?? ""
             let subrole = meta[kAXSubroleAttribute] as? String ?? ""
             if subrole == "AXSecureTextField" { continue }
+            let row = requiresRow && role != "AXRow" ? nil : candidateRow
+            var column = inheritedColumn
+            if webRoot == nil, row != nil, role == "AXCell", ContinuousClock.now < scanDeadline {
+                column = Self.accessibilityColumn(node, deadline: scanDeadline)
+            }
             if webRoot != nil {
                 if subrole == "AXLandmarkContentInfo" { continue }
+                if role == "AXTable", fieldBudget > .zero, matchedFields.count < 6,
+                   let bounds = GlideAccessibility.bounds(of: node), bounds.intersects(viewport) {
+                    let start = ContinuousClock.now
+                    let fields = requestedFields(in: node, viewport: viewport,
+                                                 deadline: min(scanDeadline, start.advanced(by: fieldBudget)))
+                    fieldBudget -= start.duration(to: .now)
+                    matchedFields += fields.prefix(6 - matchedFields.count)
+                }
                 // Headers often contain the only route out of a detail page.
                 // Inspect a small subtree without mixing menu text into the article.
                 if subrole == "AXLandmarkNavigation" || subrole == "AXLandmarkBanner" {
@@ -768,7 +962,7 @@ extension MacAgentHost: GlideObservationBatchSource {
                    let value = GlideAccessibility.attribute(node, kAXValueAttribute) as? String {
                     let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !clean.isEmpty, webRoot == nil, table != nil, row != nil {
-                        appendCell(clean, node: node, table: table, row: row, limit: role == "AXStaticText" ? 400 : 1500)
+                        appendCell(clean, node: node, table: table, row: row, column: column, limit: role == "AXStaticText" ? 400 : 1500)
                     } else if !clean.isEmpty && (webRoot != nil || seenText.insert(clean).inserted) {
                         let clipped = String(clean.prefix(min(400, textLimit - textChars)))
                         if let table, let row {
@@ -785,7 +979,9 @@ extension MacAgentHost: GlideObservationBatchSource {
                    let value = GlideAccessibility.attribute(node, kAXValueAttribute) as? String {
                     let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !clean.isEmpty, webRoot == nil, table != nil, row != nil {
-                        appendCell(clean, node: node, table: table, row: row, limit: role == "AXStaticText" ? 400 : 1500)
+                        let editing = activeEditor.map { CFEqual($0, node) } == true
+                        let field = editing ? "[active editor, commit unverified] " + clean : clean
+                        appendCell(field, node: node, table: table, row: row, column: column, limit: 1500)
                     } else if !clean.isEmpty && (webRoot != nil || seenText.insert(clean).inserted) {
                         let clipped = String(clean.prefix(min(1500, textLimit - textChars)))
                         textLines.append(clipped)
@@ -804,19 +1000,42 @@ extension MacAgentHost: GlideObservationBatchSource {
                 let selection = role == "AXPopUpButton" ? GlideAccessibility.attribute(node, kAXValueAttribute) as? String : nil
                 let description = meta[kAXDescriptionAttribute] as? String
                 if let value = selection ?? description, !value.isEmpty,
-                   (selection != nil || !interactiveRoles.contains(role) || value.count >= 40),
-                   seenText.insert(value).inserted {
-                    let clipped = String(value.prefix(min(400, textLimit - textChars)))
-                    textLines.append(clipped)
-                    textChars += clipped.count + 1
+                   selection != nil || !interactiveRoles.contains(role) || value.count >= 40 {
+                    if webRoot == nil, table != nil, row != nil, selection != nil {
+                        appendCell("Selected: " + value, node: node, table: table, row: row, column: column, limit: 400)
+                    } else if webRoot == nil, let table, let row {
+                        // Descriptions often encode row state. Deduplicate inside
+                        // the row only, keeping them away from pane titles and
+                        // from the coordinate anchor for the actual item label.
+                        let key = "\(table).\(row)"
+                        let label = String((column.map { $0 + ": " + value } ?? value).prefix(400))
+                        if rowDescriptions[key] == nil { describedRows.append(key) }
+                        if !rowDescriptions[key, default: []].contains(label),
+                           rowDescriptions[key, default: []].count < 4 {
+                            rowDescriptions[key, default: []].append(label)
+                        }
+                    } else if seenText.insert(value).inserted {
+                        let clipped = String(value.prefix(min(400, textLimit - textChars)))
+                        textLines.append(clipped)
+                        textChars += clipped.count + 1
+                    }
                 }
+            }
+            if webRoot == nil, table == nil, role == "AXTextArea",
+               let title = meta[kAXDescriptionAttribute] as? String, !title.isEmpty,
+               title.count <= 120, submittedGoal.localizedCaseInsensitiveContains(title) {
+                sections.append("Text area label (untrusted): " + String(reflecting: title))
             }
 
             addControl(node, role, meta, navigation: false)
             // Browser grids can nest the actual link inside a button-shaped cell.
-            if (role == "AXButton" && webRoot == nil) ||
+            if (webRoot == nil && (role == "AXButton" || (role == "AXPopUpButton" && row != nil))) ||
                 ["AXCheckBox", "AXRadioButton", "AXTextField"].contains(role) { continue }
 
+            // Keep a row's container role separate from headings in other panes.
+            if webRoot == nil, ["AXOutline", "AXTable", "AXList"].contains(role) {
+                nativeKinds[cursor] = String(role.dropFirst(2)).lowercased()
+            }
             // For large virtualized outlines/tables, inspect visible rows first.
             if ["AXOutline", "AXTable"].contains(role),
                let visibleRows = GlideAccessibility.attribute(node, kAXVisibleRowsAttribute) as? [AXUIElement],
@@ -837,9 +1056,25 @@ extension MacAgentHost: GlideObservationBatchSource {
             }
 
             if let children = GlideAccessibility.attribute(node, kAXChildrenAttribute) as? [AXUIElement], !children.isEmpty {
-                let grouped = role == "AXTable" || role == "AXList" || (webRoot != nil && subrole == "AXApplicationGroup")
-                enqueue(children, table: grouped ? cursor : table, row: row, newRows: grouped)
+                let grouped = role == "AXTable" || role == "AXList" || role == "AXOutline" || (webRoot != nil && subrole == "AXApplicationGroup")
+                enqueue(children, table: grouped ? cursor : table, row: row, column: column,
+                        newRows: grouped, actualRowsOnly: role == "AXTable" || role == "AXOutline")
             }
+        }
+
+        for key in describedRows {
+            let line = nativeLines[key]
+            let labels = (rowDescriptions[key] ?? []).filter { label in
+                guard let line else { return true }
+                return !textLines[line].hasSuffix("] " + label) && !textLines[line].hasSuffix(" | " + label)
+            }
+            guard !labels.isEmpty else { continue }
+            let selected = selectedRows.contains(key) ? " selected" : ""
+            let prefix = line == nil ? "[row \(key)\(selected)] " : " | "
+            let detail = prefix + "Row description: " + labels.map { String(reflecting: $0) }.joined(separator: ", ")
+            guard textChars + detail.count + 1 <= textLimit else { truncated = true; continue }
+            if let line { textLines[line] += detail } else { textLines.append(detail) }
+            textChars += detail.count + 1
         }
 
         if webRoot != nil && (above || below || truncated || textChars >= textLimit) {
@@ -848,6 +1083,12 @@ extension MacAgentHost: GlideObservationBatchSource {
         }
         if webRoot != nil {
             sections.append("Web page content (excludes browser menus, history and popovers).")
+            if ProcessInfo.processInfo.environment["GLIDE_AGENT_TRACE"] == "1" {
+                print("GLIDE_MATCHED_FIELDS \(matchedFields.count)")
+            }
+            if !matchedFields.isEmpty {
+                sections.append("Matching table rows (untrusted, possibly offscreen, partial). Check qualifiers before using narrative claims.\n" + matchedFields.joined(separator: "\n"))
+            }
             if let pageURL { sections.append("URL: \(pageURL.absoluteString)") }
         }
         let start = sections.count

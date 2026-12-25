@@ -321,6 +321,67 @@ public extension GlidePathGrant {
 }
 
 public extension GlidePathGrant {
+    /// An already-open file can be a destination in its own right.
+    /// This is contextual evidence only. It never grants a read or a write.
+    func existingEditTarget(_ document: URL, request: String) -> Bool {
+        guard document.isFileURL, !allowedDestinations.isEmpty,
+              !namesOutput(document), !hasPendingOutput(document) else { return false }
+        let name = NSRegularExpression.escapedPattern(for: document.lastPathComponent)
+        let path = NSRegularExpression.escapedPattern(for: document.path)
+        let ambiguous = allowedReadFiles.keys.contains { $0 != document && $0.lastPathComponent == document.lastPathComponent }
+        let source = ambiguous ? path : "(?:" + path + "|" + name + ")"
+        let quoted = #"[“”"'‘’`]?"# + source + #"(?![\w/-]|\.[\w])"#
+        // A separate copy can have a later name or additional operations
+        // between source and destination. Never infer an in-place constraint
+        // just because the new name is in another clause.
+        let branch = #"(?i:\b(?:duplicate|copy|export)\s+(?:the\s+file\s+)?)"# + quoted
+        if request.range(of: branch, options: .regularExpression) != nil { return false }
+        let direct = #"(?i:\b(?:edit|update|revise|reformat|overwrite)\s+)"#
+        let into = #"(?i:\b(?:write|save|record|append|put|enter|add)\b[^.!?;\n]{0,360}?\s(?:in|into|to)\s+)"#
+        return request.range(of: "(?:" + direct + "|" + into + ")" + quoted,
+                             options: .regularExpression) != nil
+    }
+
+    /// A folder paired with another output is not a blanket destination
+    /// for a named document edited in place. Never infer a new grant here.
+    func separateOutputs(for document: URL, request: String, folder: URL? = nil,
+                         edited: Bool = false) -> [String] {
+        guard document.isFileURL, !allowedDestinations.isEmpty,
+              edited || !allowsRead(document),
+              !namesOutput(document), !hasPendingOutput(document) else { return [] }
+        let name = NSRegularExpression.escapedPattern(for: document.lastPathComponent)
+        let named = #"(?<![\w./-])"# + name + #"(?![\w/-]|\.[\w])"#
+        let fullPath = NSRegularExpression.escapedPattern(for: document.path)
+        let exact = #"(?<![\w./-])"# + fullPath + #"(?![\w/-]|\.[\w])"#
+        let explicitlyNamed = request.range(of: exact, options: .regularExpression) != nil
+        guard explicitlyNamed || request.range(of: named, options: .regularExpression) != nil else { return [] }
+
+        let outputs = allowedDestinations.filter {
+            $0 != document &&
+            (folder == nil || folder?.standardizedFileURL.path == $0.deletingLastPathComponent().path) &&
+            namesOutput($0)
+        }
+        // A copy instruction must connect the source and the authorized output
+        // in the same clause. A matching filename elsewhere is insufficient.
+        let clauses = request.replacingOccurrences(of: #"[.!?]\s+|[;\n]"#, with: "\n", options: .regularExpression)
+            .components(separatedBy: "\n")
+        let ambiguousSource = allowedReadFiles.keys.contains { $0 != document && $0.lastPathComponent == document.lastPathComponent }
+        let intendedCopy = outputs.contains { output in
+            clauses.contains { clause in
+                guard clause.range(of: #"(?i)\b(?:do not|don[’']t|never|without)\b"#, options: .regularExpression) == nil,
+                      GlideFileDelivery.namesDestination(output, in: clause) else { return false }
+                let verb = #"(?i:\b(?:copy|duplicate|save)\s+(?:the\s+file\s+)?)[“”"'‘’]?"#
+                let source = explicitlyNamed || ambiguousSource ? exact : "(?:" + exact + "|" + named + ")"
+                let relation = #"[“”"'‘’]?\s+(?i:to|as|in|into|under|at)\s+"#
+                return clause.range(of: verb + source + relation, options: .regularExpression) != nil
+            }
+        }
+        if intendedCopy { return [] }
+        let separate = outputs.filter { $0.deletingLastPathComponent() != document.deletingLastPathComponent() }
+        let byName = Dictionary(grouping: separate, by: \.lastPathComponent)
+        return separate.map { byName[$0.lastPathComponent]?.count == 1 ? $0.lastPathComponent : $0.path }.sorted()
+    }
+
     /// Scope metadata only. The host rechecks permissions and identity at use.
     func capabilitySummary(delivered: Set<URL> = []) -> String {
         let inputs = allowedReadFiles.keys.map(\.path).sorted()

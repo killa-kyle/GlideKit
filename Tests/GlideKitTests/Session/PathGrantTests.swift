@@ -2,6 +2,65 @@ import XCTest
 import GlideKit
 
 final class PathGrantTests: XCTestCase {
+    func testArchiveOptionRequiresOneVacantDestinationAndCurrentInputs() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let src = root.appendingPathComponent("drafts", isDirectory: true)
+        let dst = root.appendingPathComponent("output", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        for folder in [src, dst] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let first = src.appendingPathComponent("a.md")
+        let second = src.appendingPathComponent("b.md")
+        let zip = dst.appendingPathComponent("bundle.zip")
+        for file in [first, second] { try Data([1]).write(to: file) }
+        let request = "Read a.md and b.md in \(src.path). Save a note in draft.txt. Put their archive in \(dst.path) as bundle.zip."
+        let grant = GlidePathGrant.composerRequest(request)
+        XCTAssertEqual(grant.archiveOption(afterInspecting: [first, second]), zip)
+        let note = root.appendingPathComponent("draft.txt")
+        XCTAssertTrue(grant.existingEditTarget(note, request: request))
+        XCTAssertTrue(grant.existingEditTarget(note, request: "Update draft.txt in place."))
+        XCTAssertFalse(grant.existingEditTarget(note, request: "Save my notes in draft.txt.old."))
+        XCTAssertFalse(grant.existingEditTarget(note, request: "Read draft.txt and save a chart."))
+        XCTAssertFalse(grant.existingEditTarget(note, request: "Duplicate draft.txt, then write changes to draft.txt."))
+        XCTAssertEqual(grant.separateOutputs(for: note, request: request, folder: dst), ["bundle.zip"])
+        XCTAssertTrue(grant.separateOutputs(for: note, request: request, folder: src).isEmpty)
+        XCTAssertTrue(grant.separateOutputs(for: first, request: request).isEmpty)
+        XCTAssertTrue(grant.separateOutputs(for: note, request: "Copy a draft.txtx").isEmpty)
+        let copyRequest = request + " Copy draft.txt to " + dst.path + "/draft.txt."
+        let paired = GlidePathGrant.composerRequest(copyRequest)
+        XCTAssertTrue(paired.separateOutputs(for: note, request: copyRequest).isEmpty)
+        XCTAssertFalse(grant.namesOutput(dst.appendingPathComponent("draft.txt")))
+        XCTAssertNil(grant.archiveOption(afterInspecting: []))
+        XCTAssertNil(grant.archiveOption(afterInspecting: [first, first]))
+        XCTAssertNil(GlidePathGrant.composerRequest(request + " Save \(dst.path)/extra.zip.")
+            .archiveOption(afterInspecting: [first]))
+        try Data([2]).write(to: first, options: .atomic)
+        XCTAssertNil(grant.archiveOption(afterInspecting: [first]))
+        try Data([3]).write(to: zip)
+        XCTAssertNil(grant.archiveOption(afterInspecting: [second]))
+    }
+
+    func testEditedInputRequiresExplicitCopyRelationship() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        let first = root.appendingPathComponent("first")
+        let second = root.appendingPathComponent("second")
+        defer { try? fm.removeItem(at: root) }
+        for folder in [first, second] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let input = root.appendingPathComponent("draft.txt")
+        try Data([1]).write(to: input)
+        let sameName = first.appendingPathComponent("draft.txt")
+        let other = second.appendingPathComponent("draft.txt")
+        let renamed = second.appendingPathComponent("renamed.txt")
+        let grant = GlidePathGrant(read: [input], create: [sameName, other, renamed])
+        let request = "Edit \(input.path) in place. Create \(sameName.path) and \(other.path)."
+        XCTAssertEqual(grant.separateOutputs(for: input, request: request, edited: true),
+                       [sameName.path, other.path, "renamed.txt"].sorted())
+        XCTAssertTrue(grant.separateOutputs(for: input, request: "Copy \(input.path) to \(renamed.path).", edited: true).isEmpty)
+        XCTAssertEqual(grant.separateOutputs(for: input, request: "Copy \(input.path) to \(renamed.path).",
+                                             folder: first, edited: true), ["draft.txt"])
+    }
+
     func testNamedDocumentRequiresCurrentInputIdentity() throws {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString, isDirectory: true)

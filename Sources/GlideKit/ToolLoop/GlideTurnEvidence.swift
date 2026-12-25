@@ -265,6 +265,25 @@ public struct GlideDocumentLedger: Sendable {
         return original.url
     }
 
+    /// Describe the relationship to the last confirmed original, without
+    /// assuming that a retained window or a matching name still identifies it.
+    public func identityEvidence(for active: URL, scope: GlidePathGrant) -> String? {
+        guard let entry = original(named: active.lastPathComponent), let prior = entry.identity,
+              let live = try? GlideFileDelivery(createdFile: active).fileIdentity else { return nil }
+        if active.standardizedFileURL != entry.url && live != prior {
+            return "Same name, different file from the confirmed original. Check which document the request targets."
+        }
+        guard live == prior else {
+            return "Document identity changed since the last verified save. Re-read before editing."
+        }
+        let outputs = scope.allowedDestinations.filter { scope.namesOutput($0) }
+        guard !outputs.isEmpty, !outputs.contains(active) else { return nil }
+        let names = outputs.map(\.lastPathComponent).sorted()
+        return "Confirmed original remains in place. Separate delivery targets (untrusted names): " +
+            String(reflecting: Array(names.prefix(8))) +
+            ". A destination for another file does not authorize moving or duplicating this document."
+    }
+
     public func original(named basename: String) -> Entry? {
         originalsByName[basename]
     }
