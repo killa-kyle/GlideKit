@@ -350,6 +350,7 @@ public actor GlideAgentRuntime {
         }
         let turnStart = observationStart
         var totalToolCalls = 0
+        var resumedReadStream = false
         var verification = GlideCompletionCheck(repairsPerProgress: options.repairsPerProgress)
         let terminal = options.requiresFinishTool ? GlideAgentDecision.tool : nil
         var catalog = executor.tools
@@ -382,6 +383,7 @@ public actor GlideAgentRuntime {
             let probes = catalog.filter { $0.isReadOnly && requested.contains($0.name) }
             let tools = probes.isEmpty ? catalog : probes
             requested.removeAll()
+            let stream = ReadStreamProgress()
             let pipeline = execution.begin(
                 available: Set(tools.map(\.name)), observationsOnly: !probes.isEmpty, terminalName: terminal?.name
             ) { [onEvent] event in
@@ -424,9 +426,11 @@ public actor GlideAgentRuntime {
                     transcript: presented,
                     incremental: incremental,
                     onToolCall: { call in
+                        await stream.recordCall()
                         await pipeline.enqueue(call)
                     },
                     onTextDelta: { [onEvent] delta in
+                        if !delta.isEmpty { await stream.recordText() }
                         onEvent(.assistantDelta(delta))
                     },
                     onFirstToken: { [onEvent] in
@@ -605,10 +609,37 @@ public actor GlideAgentRuntime {
                 await reconcilePartialTurn(pipeline: pipeline)
                 return
             } catch {
-                await reconcilePartialTurn(pipeline: pipeline)
+                let completed = await reconcilePartialTurn(pipeline: pipeline)
                 if case GlideAgentError.cancelled = error { return }
                 // URLSession can report a socket error when steering cancels a stream.
                 guard !Task.isCancelled, (try? pipeline.ticket.check()) != nil else { return }
+                // A dropped response can leave a complete, read-only prefix.
+                // Reconnect once with its receipts. Never resubmit tool calls or
+                // continue a partial answer, an interrupted batch or a write.
+                if case GlideAgentError.transport = error, options.modelOwnedCompletion,
+                   generation == runGeneration, !steering, !mutated, !resumedReadStream,
+                   step < options.maxStepsPerTurn, !completed.isEmpty,
+                   await stream.canResume(count: completed.count), !(await pipeline.dispatchedMutation),
+                   completed.allSatisfy({ call, result in
+                       tools.contains { $0.name == call.name && $0.isReadOnly } &&
+                       result.callID == call.id && !result.isError && !result.interrupted &&
+                       !result.skipped && !result.requiresReplan && result.effects.isEmpty
+                   }) {
+                    if let question = await verifier?.requiredUserDecision() {
+                        guard generation == runGeneration, !Task.isCancelled,
+                              (try? pipeline.ticket.check()) != nil else { return }
+                        onEvent(.needsUser(question))
+                        return
+                    }
+                    resumedReadStream = true
+                    totalToolCalls += completed.count
+                    readbacks.removeAll()
+                    _ = await refreshObservations(since: turnStart, confirming: true,
+                        ticket: pipeline.ticket, generation: generation, allowDelta: false, delta: &readbacks)
+                    guard generation == runGeneration, !Task.isCancelled,
+                          (try? pipeline.ticket.check()) != nil else { return }
+                    continue
+                }
                 if case GlideAgentError.providerRejected(.planUsageLimit, _) = error, let onPlanUsageLimit {
                     onPlanUsageLimit(error.localizedDescription)
                 } else {
@@ -621,7 +652,8 @@ public actor GlideAgentRuntime {
         onEvent(.failed(GlideAgentError.stepLimitReached(options.maxStepsPerTurn).localizedDescription))
     }
 
-    private func reconcilePartialTurn(pipeline: GlideExecutionBatch) async {
+    @discardableResult
+    private func reconcilePartialTurn(pipeline: GlideExecutionBatch) async -> [(GlideToolCall, GlideToolResult)] {
         _ = await execution.drain(pipeline)
         let completed = await pipeline.replayReceipts()
         if !completed.isEmpty {
@@ -632,7 +664,16 @@ public actor GlideAgentRuntime {
         }
         await provider.resetConnection()
         providerSyncedCount = 0
+        return completed
     }
+}
+
+private actor ReadStreamProgress {
+    private var calls = 0
+    private var text = false
+    func recordCall() { calls += 1 }
+    func recordText() { text = true }
+    func canResume(count: Int) -> Bool { !text && calls == count }
 }
 
 /// Local to a single user turn. Stops and new instructions start a new check.

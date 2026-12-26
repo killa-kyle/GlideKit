@@ -9,6 +9,8 @@ public struct GlidePathGrant: Sendable {
     public let baselineFolders: Set<URL>
     private var parents: [URL: GlideFileDelivery.FileIdentity]
     private var folderIdentities: [URL: GlideFileDelivery.FileIdentity]
+    /// An output with an uncreated parent still counts as a separate request.
+    public var hasSingleDestination: Bool { allowedDestinations.count == 1 && pendingOutputs.isEmpty }
     private var pendingOutputs: Set<URL>
     private var pendingRoots: [URL: URL]
 

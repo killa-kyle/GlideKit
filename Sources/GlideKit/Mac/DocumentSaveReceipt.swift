@@ -120,7 +120,8 @@ extension MacAgentHost {
         return change + "Saved \(document.lastPathComponent) in place (verified on disk). Last insertion: \(typed.lineCount) lines, \(typed.characterCount) characters. Post-save editor: \(check.lineCount) lines, \(check.characterCount) characters. Check requested structure and order. " + excerpt
     }
 
-    func saveReceipt(for target: ResolvedWindow, document: URL, expectingText: Bool) -> GlideEffectReceipt {
+    func saveReceipt(for target: ResolvedWindow, document: URL, expectingText: Bool,
+                     onTextMatch: () -> Void = {}) -> GlideEffectReceipt {
         let id = "\(target.app.processIdentifier):\(target.windowID):\(document.path)"
         let pending = GlideEffectReceipt.pending(target: id, reason:
             "I couldn’t confirm the save in \(document.lastPathComponent). Check the open document and its saved contents before repeating any edits.")
@@ -145,6 +146,7 @@ extension MacAgentHost {
             guard data.count == size, let saved = String(data: data, encoding: .utf8),
                   GlideTextReadback(editor: live, inserted: live, saved: saved).matchesStorage == true
             else { return pending }
+            onTextMatch()
         }
         return .verified(target: id)
     }

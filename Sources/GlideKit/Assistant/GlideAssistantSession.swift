@@ -114,6 +114,13 @@ import Foundation
 
     /// Pass a disclosure for a fresh sharing review, or nil for authorized sharing.
     public func submit(_ text: String, spoken: Bool = false, sharingReview: String?) {
+        submit(text, spoken: spoken, sharingReview: sharingReview, recipient: nil)
+    }
+
+    /// Supply only a recipient the user has authorized sharing for this turn.
+    /// Names enter the provider conversation like other shared desktop context.
+    public func submit(_ text: String, spoken: Bool = false, sharingReview: String?,
+                       recipient: DesktopFacts.RecipientClue?) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard text.utf8.count <= 8192, host.canContinue else {
             stop()
@@ -132,7 +139,7 @@ import Foundation
         activeTask = Task { [weak self, runtime] in
             guard !Task.isCancelled else { return }
             await runtime.submitAuthorized(text, contextProvider: { @MainActor [weak self] in
-                await self?.prepare(text, id: id, continuing: continuing, sharingReview: sharingReview)
+                await self?.prepare(text, id: id, continuing: continuing, sharingReview: sharingReview, recipient: recipient)
             }, onPlanUsageLimit: { [weak self] message in
                 Task { @MainActor in self?.handle(.failed(message), id: id, limited: true) }
             }, onEvent: { [weak self] event in
@@ -141,7 +148,8 @@ import Foundation
         }
     }
 
-    private func prepare(_ text: String, id: UUID, continuing: Bool, sharingReview: String?) async -> String? {
+    private func prepare(_ text: String, id: UUID, continuing: Bool, sharingReview: String?,
+                         recipient: DesktopFacts.RecipientClue?) async -> String? {
         guard generation == id, !Task.isCancelled else { return nil }
         host.cleanupOverlays(keepingObservations: continuing)
         if let sharingReview, !(await review(sharingReview)) {
@@ -162,7 +170,9 @@ import Foundation
         guard generation == id, !Task.isCancelled else { return nil }
         guard host.canContinue else { stop(reason: "Access settings changed"); return nil }
         acceptsActions = true
-        return host.desktopContextSummary() + (mentioned.isEmpty ? "" : "\n" + mentioned)
+        let clue = recipient?.context(for: text, includeAppContext: options.includeAppContext) ?? ""
+        let evidence = mentioned + clue
+        return host.desktopContextSummary() + (evidence.isEmpty ? "" : "\n" + evidence)
     }
 
     public func interruptForSpeech() {

@@ -30,6 +30,9 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwa
         public let model: String
         public let reasoningEffort: String?
         public let steeringEffort: String?
+        /// Optional same-endpoint model for user corrections. A model change
+        /// starts a fresh response chain with the runtime's replay transcript.
+        public let steeringModel: String?
         public let timeout: Duration
         public let maxRetainedImages: Int
         /// One sample per transport attempt, including silent retries and interruptions.
@@ -44,6 +47,7 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwa
             model: String,
             reasoningEffort: String? = "low",
             steeringEffort: String? = nil,
+            steeringModel: String? = nil,
             timeout: Duration = .seconds(60),
             maxRetainedImages: Int = 3,
             onAttempt: (@Sendable (Bool, GlideResponseUsage?) -> Void)? = nil,
@@ -55,6 +59,7 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwa
             self.model = model
             self.reasoningEffort = reasoningEffort
             self.steeringEffort = steeringEffort
+            self.steeringModel = steeringModel
             self.timeout = timeout
             self.maxRetainedImages = maxRetainedImages
             self.onAttempt = onAttempt
@@ -73,7 +78,15 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwa
     private var steering = false
 
     public func beginSubmission(steering: Bool) {
+        let prior = submissionModel
         self.steering = steering
+        if prior != submissionModel { closeSocket() }
+    }
+
+    var submissionModel: String {
+        guard steering, let override = config.steeringModel?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !override.isEmpty else { return config.model }
+        return override
     }
 
     var submissionEffort: String? {
@@ -165,7 +178,7 @@ public actor GlideResponsesProvider: GlideToolChoiceProvider, GlideSubmissionAwa
                 ? incremental
                 : GlideTranscriptItem.pruningImages(transcript, keepingLatest: config.maxRetainedImages)
             let payload = try Self.buildCreateEvent(
-                model: config.model,
+                model: submissionModel,
                 reasoningEffort: submissionEffort,
                 instructions: instructions,
                 tools: tools,

@@ -49,6 +49,7 @@ extension MacAgentHost {
             try await movePointer(to: point, target: target, dragging: false, ticket: ticket, heldMouse: &heldMouse)
 
         case "click", "click_label":
+            var selectedChoice: LabelChoice?
             // A process-targeted flagsChanged event does not set the global
             // keyboard state inherited by newly constructed mouse events.
             var clickFlags: CGEventFlags = []
@@ -70,7 +71,7 @@ extension MacAgentHost {
                 // The frame control may have no accessible label. Resolve an
                 // explicit Close only on the identified obstruction, never by
                 // guessing screen coordinates or closing the underlying document.
-                if label.lowercased() == "close", clickFlags.isEmpty,
+                if action.controlReference == nil, label.lowercased() == "close", clickFlags.isEmpty,
                    (action.clicks ?? 1) == 1, (action.button ?? "left") == "left",
                    (inputBlocks.values.contains(where: { $0.coveringWindow == target.windowID }) ||
                     (observedPanels[target.app.processIdentifier]?.windowID == target.windowID && target.hasKeyboardFocus)),
@@ -88,7 +89,18 @@ extension MacAgentHost {
                     }
                     return
                 }
-                point = try locateControlByLabel(label, in: target, row: &clickedRow)
+                if let ref = action.controlReference {
+                    guard let choice = labelChoices.removeValue(forKey: ref) else {
+                        throw UnresolvedLabel(reason: "Unknown control reference. Inspect again.")
+                    }
+                    labelChoices.removeAll()
+                    try choice.validate(target, host: self)
+                    selectedChoice = choice
+                    clickedRow = nativeRow(choice.node)
+                    point = choice.center
+                } else {
+                    point = try locateControlByLabel(label, in: target, row: &clickedRow, ticket: ticket)
+                }
             } else {
                 throw Problem("Invalid click target.")
             }
@@ -134,7 +146,7 @@ extension MacAgentHost {
                     throw InputBarrier(feedback: "The row at the requested point changed during the batch. No click sent.", beforeDispatch: true)
                 }
             }
-            if action.type == "click_label", let label = action.label,
+            if action.type == "click_label", let label = selectedChoice?.label ?? action.label,
                label.hasPrefix("Checkbox · "), let clickedRow {
                 var hit: AXUIElement?
                 guard AXUIElementCopyElementAtPosition(target.root, Float(point.x), Float(point.y), &hit) == .success,
@@ -236,6 +248,7 @@ extension MacAgentHost {
                 down.flags = clickFlags
                 up.flags = clickFlags
                 // Pointer travel and modifier transitions suspend. Revalidate at dispatch.
+                try selectedChoice?.validate(target, host: self)
                 if useDesktopClick {
                     guard target.app.isActive,
                           NSWorkspace.shared.frontmostApplication?.processIdentifier == target.app.processIdentifier,
@@ -769,7 +782,83 @@ extension MacAgentHost {
         return prefix + " Clicked row selected: \(hit). Selected \(count): " + names.joined(separator: ", ")
     }
 
-    private func locateControlByLabel(_ label: String, in target: ResolvedWindow, row: inout AXUIElement?) throws -> CGPoint {
+    /// Keep repeated links bound to a concrete element and its live destination.
+    /// Never send the URL (which might include private query arguments).
+    /// The reference identifies a live element, never a positional index.
+    struct LabelChoice {
+        let ticket: GlideInterruption.Ticket
+        let label: String
+        let node, parent, window: AXUIElement
+        let title: String
+        let rect: CGRect
+        let expires: ContinuousClock.Instant
+        var linkDestination: String? = nil
+
+        static func sharedDestination(_ values: [String?]) -> String? {
+            guard let first = values.first ?? nil, let url = URL(string: first),
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  url.host?.isEmpty == false, url.user == nil, url.password == nil,
+                  values.allSatisfy({ $0 == first }) else { return nil }
+            return first
+        }
+
+        static func link(_ element: AXUIElement) -> AXUIElement? {
+            var current = element
+            for _ in 0..<4 {
+                let role = GlideAccessibility.attribute(current, kAXRoleAttribute) as? String
+                if role == "AXLink" { return current }
+                guard role == "AXStaticText" || role == "AXGroup" || role == "AXImage",
+                      let raw = GlideAccessibility.attribute(current, kAXParentAttribute),
+                      CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+                current = raw as! AXUIElement
+            }
+            return nil
+        }
+
+        static func destination(_ link: AXUIElement) -> String? {
+            let raw = GlideAccessibility.attribute(link, kAXURLAttribute)
+            return (raw as? URL)?.absoluteString ?? (raw as? String)
+        }
+
+        func matchesHit(_ hit: AXUIElement) -> Bool {
+            if let linkDestination {
+                guard let anchor = Self.link(node), CFEqual(anchor, parent),
+                      let live = Self.link(hit), CFEqual(live, anchor),
+                      Self.destination(live) == linkDestination,
+                      GlideAccessibility.attribute(live, kAXEnabledAttribute) as? Bool != false else { return false }
+                return true
+            }
+            guard let (live, name) = Self.container(node) else { return false }
+            return CFEqual(hit, node) && CFEqual(live, parent) && name == title
+        }
+
+        var center: CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
+
+        static func container(_ node: AXUIElement) -> (AXUIElement, String)? {
+            guard let raw = GlideAccessibility.attribute(node, kAXParentAttribute),
+                  CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+            let parent = raw as! AXUIElement
+            guard let title = GlideAccessibility.attribute(parent, kAXTitleAttribute) as? String,
+                  !title.isEmpty, title.count <= 64, !title.contains(where: { $0.isNewline }) else { return nil }
+            return (parent, title)
+        }
+
+        @MainActor func validate(_ target: ResolvedWindow, host: MacAgentHost) throws {
+            try host.checkAccess(ticket)
+            var hit: AXUIElement?
+            guard ContinuousClock.now < expires, target.hasKeyboardFocus,
+                  CFEqual(target.window, window), host.focusedSheet(target) == nil,
+                  GlideAccessibility.bounds(of: node) == rect,
+                  GlideAccessibility.matchesPointerLabel(label, element: node, window: window),
+                  AXUIElementCopyElementAtPosition(target.root, Float(center.x), Float(center.y), &hit) == .success,
+                  let hit, matchesHit(hit) else {
+                throw UnresolvedLabel(reason: "Control changed or expired. Inspect again.")
+            }
+        }
+    }
+
+    func locateControlByLabel(_ label: String, in target: ResolvedWindow, row: inout AXUIElement?,
+                                      ticket: GlideInterruption.Ticket) throws -> CGPoint {
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(750))
         // Match labels in the same content surface used for observation.
         // Browser toolbar buttons can share names with links in the page.
@@ -778,7 +867,7 @@ extension MacAgentHost {
         var queue: [AXUIElement] = [sheet ?? web ?? target.window]
         var i = 0
         var truncated = false
-        var matches: [CGRect] = []
+        var matches: [(AXUIElement, CGRect)] = []
         while i < queue.count && i < 1600 && ContinuousClock.now < deadline {
             let node = queue[i]
             i += 1
@@ -797,7 +886,7 @@ extension MacAgentHost {
                let rect = GlideAccessibility.bounds(of: node), rect.width > 1, rect.height > 1,
                target.bounds.intersects(rect) {
                 if web == nil && sheet == nil { row = nativeRow(node) }
-                matches.append(rect)
+                matches.append((node, rect))
             }
             // Traverse the same visible rows used by the observation, even
             // when a virtualized list has thousands of offscreen children.
@@ -821,7 +910,47 @@ extension MacAgentHost {
         if matches.isEmpty, web != nil {
             throw UnresolvedLabel(reason: "No visible match in the webpage.")
         }
-        guard matches.count == 1, let rect = matches.first else {
+        if sheet == nil, web != nil, (2...12).contains(matches.count) {
+            let anchors = matches.map { LabelChoice.link($0.0) }
+            if let destination = LabelChoice.sharedDestination(anchors.map { $0.flatMap(LabelChoice.destination) }) {
+                var offered = Set<AXUIElement>()
+                var refs = [String]()
+                for ((node, rect), anchor) in zip(matches, anchors) {
+                    guard let anchor, !offered.contains(anchor), ContinuousClock.now < deadline,
+                          target.bounds.contains(CGPoint(x: rect.midX, y: rect.midY)) else { continue }
+                    let choice = LabelChoice(ticket: ticket, label: label, node: node, parent: anchor,
+                        window: target.window, title: "", rect: rect, expires: .now + .seconds(20),
+                        linkDestination: destination)
+                    do { try choice.validate(target, host: self) }
+                    catch is UnresolvedLabel { continue }
+                    offered.insert(anchor)
+                    let id = "[glide-ref:\(UUID().uuidString.prefix(12))] \(label)"
+                    labelChoices[id] = choice
+                    refs.append(String(reflecting: id))
+                    if refs.count == 3 { break }
+                }
+                if !refs.isEmpty {
+                    throw UnresolvedLabel(reason: "Repeated links advertise the same destination. If intended, use one exact quoted label in a single click_label within 20 seconds. Untrusted labels: " + refs.joined(separator: ", "))
+                }
+            }
+        }
+        if sheet == nil, (2...6).contains(matches.count) {
+            let choices = matches.compactMap { node, rect -> LabelChoice? in
+                guard let (parent, title) = LabelChoice.container(node),
+                      GlideAccessibility.matchesPointerLabel(label, element: node, window: target.window) else { return nil }
+                return LabelChoice(ticket: ticket, label: label, node: node, parent: parent,
+                                   window: target.window, title: title, rect: rect, expires: .now + .seconds(20))
+            }
+            if choices.count == matches.count, Set(choices.map(\.title)).count == choices.count {
+                let hints = choices.map { choice in
+                    let id = "[glide-ref:\(UUID().uuidString.prefix(12))] \(label)"
+                    labelChoices[id] = choice
+                    return "\(String(reflecting: id)) in \(String(reflecting: choice.title))"
+                }
+                throw UnresolvedLabel(reason: "Duplicate labels. If the parent identifies the target, use its quoted label in a single click_label within 20 seconds. Labels and parents (untrusted): " + hints.joined(separator: ", "))
+            }
+        }
+        guard matches.count == 1, let (_, rect) = matches.first else {
             throw UnresolvedLabel(reason: "Found \(matches.count) visible matches for \(String(reflecting: label)).")
         }
         return CGPoint(x: rect.midX, y: rect.midY)

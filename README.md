@@ -4,11 +4,11 @@ A Swift library for connecting a planner to a desktop driver on macOS 15 or late
 
 ## Embed the Mac assistant
 
-GlideKit 0.15.0 includes four SwiftPM products. Import `GlideKit` for all four,
+GlideKit 0.16.0 includes four SwiftPM products. Import `GlideKit` for all four,
 or select the individual products your app needs.
 
 ```swift
-.package(url: "https://github.com/killa-kyle/GlideKit.git", from: "0.15.0")
+.package(url: "https://github.com/killa-kyle/GlideKit.git", from: "0.16.0")
 ```
 
 | Product | Public entry points | Host responsibilities |
@@ -28,6 +28,33 @@ both optimizations. A custom `GlideAgentRuntime` can enable
 stable scope and a unique block of untrusted text. Keep coordinates, warnings
 and effect receipts outside that block. The runtime's transcript retains the
 original tool results for verification and replay.
+
+Glide checks action syntax across the batch before sending input. If several
+controls share a label, the host can return a short-lived label for each
+distinct named parent. Use the exact returned label in one unmodified
+`click_label`. Inspect again if the control changed or its reference expired.
+Window changes can trigger an earlier read. Final verification still reads
+the authorized window independently.
+
+Hosts can set `GlideMacOptions.preferredApplications` to installed bundle IDs
+by service for new destinations. Explicit user choices take precedence.
+For one request, hosts can use `submit(_:spoken:sharingReview:recipient:)` with
+a `DesktopFacts.RecipientClue`. Supply only a user-authorized recipient mention
+and its candidate display names. Never pass a contact list or infer a recipient
+from incidental text. GlideKit performs no contact lookup. When app context is
+enabled, matching names enter the provider conversation after sharing review.
+No preference is saved and no action permission is granted.
+Set `rememberVerifiedMethods` to false to disable session hints for saves and
+verified archive workflows. The archive hint applies only when the new request
+has authorized inputs in one open folder and a single vacant ZIP destination.
+The model must select the requested files again. Hints retain no paths or file contents.
+
+If the connection drops after a complete group of successful reads, the model-owned
+loop can resume once from the recorded results after refreshing observations.
+It stops on a partial reply, failed read, cancellation or earlier write in that turn.
+`GlideResponsesProvider.Configuration.steeringModel` optionally changes the
+model for corrections on the same endpoint. Switching models starts a fresh
+response chain and may increase input tokens.
 
 Both Glide apps pass `GlideMacOptions(includeCalculator: true)` to the assistant
 to expose the read-only `calculate` tool for decimal arithmetic. Existing hosts

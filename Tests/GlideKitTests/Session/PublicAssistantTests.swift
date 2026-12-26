@@ -122,7 +122,8 @@ final class PublicAssistantTests: XCTestCase {
             voice: GlideVoiceSession(output: TestOutput()), settingsValid: { valid },
             onRequestApproval: { id, _ in request = id })
         defer { assistant.stop() }
-        assistant.submit("Example", sharingReview: "Review")
+        assistant.submit("Call Ari", sharingReview: "Review",
+                         recipient: .init(mention: "Ari", candidates: ["Ari Lee"]))
         for _ in 0..<100 where request == nil { try await Task.sleep(for: .milliseconds(5)) }
         valid = false
         assistant.resolveApproval(try XCTUnwrap(request), approved: true)

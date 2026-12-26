@@ -4,6 +4,46 @@ import GlideCore
 import AppKit
 
 extension MacAgentHost {
+    static func inspectionFormat(_ file: URL) -> Bool {
+        ["txt", "md", "markdown", "csv", "tsv", "rst", ""].contains(file.pathExtension.lowercased())
+    }
+
+    // A visible title is only a readiness hint. Reject conflicting document
+    // URLs and multiple title-only matches. All file access still requires
+    // an exact grant and the usual sharing approval.
+    static func folderIsOpen(_ folder: URL, candidates: [URL?]) -> Bool {
+        if candidates.count == 1 && candidates[0] == nil { return true }
+        return candidates.compactMap { $0 }.contains { $0.standardizedFileURL.path == folder.standardizedFileURL.path }
+    }
+
+    func inspectionFolderOpen(_ folder: URL) -> Bool {
+        guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else { return false }
+        let matches = listAXWindows(for: finder).windows.filter { DesktopWindow.name($0) == folder.lastPathComponent }
+        return Self.folderIsOpen(folder, candidates: matches.map { documentURL(window: $0) })
+    }
+
+    func fileOperations() -> String {
+        guard options.includeAppContext, canContinue else { return "" }
+        let files = Array(pathGrant.allowedReadFiles.keys)
+        guard (1...20).contains(files.count), files.allSatisfy(Self.inspectionFormat),
+              let folder = files.first?.deletingLastPathComponent(),
+              files.allSatisfy({ $0.deletingLastPathComponent() == folder }),
+              (try? namedFiles(files.map(\.path))) != nil, inspectionFolderOpen(folder) else { return "" }
+        return Self.inspectionHint(grant: pathGrant, files: files,
+            learned: options.rememberVerifiedMethods && verifiedMethods.verifiedInspectionAndDelivery)
+    }
+
+    static func inspectionHint(grant: GlidePathGrant, files: [URL], learned: Bool) -> String {
+        guard !files.isEmpty, files.allSatisfy({ inspectionFormat($0) && grant.allowsRead($0) }),
+              Set(files.map { $0.deletingLastPathComponent() }).count == 1 else { return "" }
+        var hint = "Source folder open. To read named text inputs use inspect_files together with their full paths. No open_app or manual selection needed."
+        if grant.archiveOption(afterInspecting: files) != nil {
+            hint += " For a requested ZIP, deliver_file handles Finder selection, compression and verification. Pass just the requested paths in archive_inputs."
+            if learned { hint += " This sequence previously succeeded here. Verify the new membership." }
+        }
+        return hint
+    }
+
     struct Delivery: Decodable {
         let destination: String
         let archive_inputs: [String]
@@ -241,7 +281,7 @@ extension MacAgentHost {
         var documents = [String]()
         for file in files {
             try checkAccess(ticket)
-            guard ["txt", "md", "markdown", "csv", "tsv", "rst", ""].contains(file.pathExtension.lowercased()),
+            guard Self.inspectionFormat(file),
                   file.resolvingSymlinksInPath().path == file.path else {
                 throw Problem("Inspect this format in its application instead.")
             }
@@ -493,23 +533,37 @@ extension MacAgentHost {
                 try checkAccess(ticket)
             }
         }
+        var sawFolder = false
         guard let ready: (app: NSRunningApplication, root: AXUIElement, window: AXUIElement, item: AXUIElement) = try await FinderFocusPoll.wait(
             checkAccess: { try checkAccess(ticket) },
             poll: {
-                guard let focused = focusedFinderWindow(),
-                      let desktop = try? DesktopWindow(focused.app, selected: focused.window),
+                guard let focused = focusedFinderWindow() else { return nil }
+                sawFolder = true
+                guard let desktop = try? DesktopWindow(focused.app, selected: focused.window),
                       let item = try? desktop.menuItem(["File", label]) else { return nil }
                 return (focused.app, focused.root, focused.window, item)
             }
         ) else {
-            throw Problem("Finder did not focus the source folder. Inspect it before trying again.")
+            traceDelivery(sawFolder ? "menu-not-ready" : "folder-not-focused")
+            throw Problem(sawFolder
+                ? "No compression sent. Finder showed the folder but its selection or Compress command was not ready. Recheck the named inputs."
+                : "No compression sent. Finder did not focus the source folder. Check focus and any open dialog before retrying deliver_file.")
         }
         try checkAccess(ticket)
+        // Waiting for a menu can span a replacement or a user focus change.
+        // Check the original file identities again before the one write.
+        _ = try namedFiles(paths)
         guard let live = focusedFinderWindow(),
               live.app.processIdentifier == ready.app.processIdentifier,
               CFEqual(live.window, ready.window),
-              AXUIElementPerformAction(ready.item, kAXPressAction as CFString) == .success else {
-            throw Problem("Finder did not accept Compress. Check the selection.")
+              GlideAccessibility.attribute(ready.item, kAXEnabledAttribute) as? Bool != false,
+              GlideAccessibility.attribute(ready.item, kAXTitleAttribute) as? String == label else {
+            throw Problem("Finder selection or menu changed. No compression sent.")
+        }
+        try checkAccess(ticket)
+        dispatch = "Compression requested. Check for an existing archive before retrying. Delivery has not started."
+        guard AXUIElementPerformAction(ready.item, kAXPressAction as CFString) == .success else {
+            throw Problem("Finder did not confirm Compress. Inspect the folder for a new archive before retrying.")
         }
         dispatch = "Dispatched compression. Check the source folder for the archive before creating another. Final delivery has not started."
         for _ in 0..<40 {

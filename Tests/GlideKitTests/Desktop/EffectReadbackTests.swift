@@ -136,10 +136,17 @@ extension EffectReadbackTests {
         host.copyOrigins[copy] = original
         host.copyIdentities[copy] = GlidePathGrant.regularID(copy)
         XCTAssertEqual(host.placementForCopy(copy, owner: 73, folder: folder), output)
+        XCTAssertEqual(host.redundantBranchDestination(for: copy, owner: 73), output)
+        XCTAssertNil(host.redundantBranchDestination(for: original, owner: 73))
+        XCTAssertNil(host.redundantBranchDestination(for: copy, owner: 74))
+        host.pathGrant = GlidePathGrant(read: [original], create: [output, folder.appendingPathComponent("other.pdf")])
+        XCTAssertNil(host.redundantBranchDestination(for: copy, owner: 73))
+        host.pathGrant = GlidePathGrant(read: [original], create: [output])
         XCTAssertNil(host.placementForCopy(copy, owner: 74))
         XCTAssertNil(host.placementForCopy(copy, owner: 73, folder: root))
         try fm.moveItem(at: copy, to: root.appendingPathComponent("old.pdf"))
         try Data([3]).write(to: copy)
+        XCTAssertNil(host.redundantBranchDestination(for: copy, owner: 73))
         XCTAssertNil(host.placementForCopy(copy, owner: 73))
     }
 }

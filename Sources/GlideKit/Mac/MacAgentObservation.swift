@@ -108,8 +108,18 @@ extension MacAgentHost: GlideObservationBatchSource {
             return previous == current ? .unchanged : .changed
         }
 
-        static func reconcile(text: Self?, pixels: Bool?, needsPixels: Bool) -> Self {
-            if text == .changed || pixels == true { return .changed }
+        static func document(previous: String, sample: String, invalidated: Bool) -> Self {
+            guard usable(sample) else { return .unavailable }
+            // An invalidated slot needs a new binding even if its text reverted.
+            return invalidated || previous != sample ? .changed : .unchanged
+        }
+
+        // Changed pixels already require rebuilding the observation. Avoid a
+        // throwaway AX scan before the authoritative replacement capture.
+        static func reconcile(text sample: @autoclosure () -> Self?, pixels: Bool?, needsPixels: Bool) -> Self {
+            if pixels == true { return .changed }
+            let text = sample()
+            if text == .changed { return .changed }
             if needsPixels && pixels == nil { return .unavailable }
             if pixels == false { return .unchanged }
             return text ?? .unavailable
@@ -212,42 +222,62 @@ extension MacAgentHost: GlideObservationBatchSource {
                     output: "Window \(scope.frame.windowID) expired. Identity, geometry or access changed. No new content shared.",
                     requiresReplan: true, observationRetired: true)
             }
-            if !slot.changed {
-                guard confirming else { return nil }
-                let needsPixels = slot.confirmPixels && scope.pictures
-                let pixels = needsPixels ? await slot.watch?.changedSinceCapture() : nil
-                try checkAccess(ticket)
-                guard current(scope) === slot else { return nil }
-                guard stillAuthorized(scope) else { return unavailable(scope) }
-                let text = scope.text.isEmpty ? nil : textReadback(scope, confirming: true)
-                // An incomplete initial excerpt is not a promise of a complete
-                // AX read. Recheck it only when an effect depends on it.
-                if !slot.changed {
-                    switch Readback.reconcile(text: text, pixels: pixels, needsPixels: needsPixels) {
-                    case .unchanged: return nil
-                    case .unavailable:
-                        guard slot.confirmPixels || scope.documentRead ||
-                              (!scope.pictures && Readback.usable(scope.text))
-                        else { return nil }
-                        return unavailable(scope)
-                    case .changed: break
-                    }
-                }
+            // Consume a queued AX hint before the next provider request. The
+            // debounce task may still be asleep when a fast action completes.
+            let pendingHint = slot.check != nil && slot.events.revision != 0
+            if pendingHint || confirming {
+                slot.check?.cancel()
+                slot.check = nil
             }
-            markChanged(scope)
             let fresh: GlideToolResult
             if scope.documentRead {
+                // Compare and deliver one authoritative sample without an await.
+                // A delayed hint must never substitute for the final read.
+                guard slot.changed || confirming || pendingHint else { return nil }
                 var dialogID: CGWindowID?
                 let text = extractAXSummary(for: scope.target, frameTransform: nil,
                                             maxTextChars: 8000, includeControls: false, timeBudgetMS: Readback.documentMS, observedDialog: { dialogID = $0 })
-                guard Readback.usable(text) else { return unavailable(scope) }
                 try checkAccess(ticket)
                 guard stillAuthorized(scope) else { return unavailable(scope) }
+                guard current(scope) === slot else { return nil }
+                switch Readback.document(previous: scope.text, sample: text, invalidated: slot.changed) {
+                case .unavailable: return unavailable(scope)
+                case .unchanged: return nil
+                case .changed: markChanged(scope)
+                }
                 recordContent(scope.target, text: text, image: false, dialogID: dialogID)
                 followDocument(scope.target, text: text, callID: scope.callID, ticket: ticket)
                 guard text != scope.text else { return nil }
                 fresh = GlideToolResult(callID: scope.callID, output: "Window \(scope.frame.windowID) (untrusted):\n" + text)
             } else {
+                if !slot.changed && !confirming {
+                    guard pendingHint, textReadback(scope) == .changed else { return nil }
+                    markChanged(scope)
+                }
+                if !slot.changed {
+                    let needsPixels = slot.confirmPixels && scope.pictures
+                    let pixels = needsPixels ? await slot.watch?.changedSinceCapture() : nil
+                    try checkAccess(ticket)
+                    guard current(scope) === slot else { return nil }
+                    guard stillAuthorized(scope) else { return unavailable(scope) }
+                    // An incomplete initial excerpt is not a promise of a complete
+                    // AX read. Recheck it only when an effect depends on it.
+                    if !slot.changed {
+                        switch Readback.reconcile(
+                            text: scope.text.isEmpty ? nil : self.textReadback(scope, confirming: true),
+                            pixels: pixels, needsPixels: needsPixels
+                        ) {
+                        case .unchanged: return nil
+                        case .unavailable:
+                            guard slot.confirmPixels || scope.documentRead ||
+                                  (!scope.pictures && Readback.usable(scope.text))
+                            else { return nil }
+                            return unavailable(scope)
+                        case .changed: break
+                        }
+                    }
+                }
+                markChanged(scope)
                 guard let result = try? await buildObservationResult(callID: scope.callID, resolved: scope.target,
                     prefix: nil, wantImage: scope.pictures, wantText: !scope.text.isEmpty, ticket: ticket)
                     else { return unavailable(scope) }
@@ -351,7 +381,19 @@ extension MacAgentHost: GlideObservationBatchSource {
         var ax = ""
         var dialogID: CGWindowID?
         if wantText {
-            if isFocused, focusedSheet(resolved) == nil, documentURL(resolved) != nil,
+            let sheet = isFocused ? focusedSheet(resolved) : nil
+            if let sheet, GlideAccessibility.attribute(sheet, kAXRoleAttribute) as? String == "AXPopover",
+               copyNameField(resolved) != nil {
+                lines.append("Copy name editor active. Use a filename, Command+A, Return or Escape. Check the resulting document before continuing.")
+            } else if let sheet, isDocumentPanel(sheet) {
+                lines.append("A document dialog owns input. Use its fields and buttons. Verify the selected document after it closes.")
+            }
+            if isFocused, sheet == nil, options.rememberVerifiedMethods,
+               let doc = documentURL(resolved), savedInTurn[doc] == nil, !evidence.isProtected(doc),
+               let hint = verifiedMethods.hint(bundle: resolved.app.bundleIdentifier, kind: doc.pathExtension) {
+                lines.append(hint)
+            }
+            if isFocused, sheet == nil, documentURL(resolved) != nil,
                let window = try? DesktopWindow(resolved.app, selected: resolved.window),
                let paths = window.menuEvidence(for: submittedGoal) {
                 lines.append("Matching enabled menu paths (untrusted): " + paths)
@@ -360,7 +402,7 @@ extension MacAgentHost: GlideObservationBatchSource {
                 }
             }
             ax = extractAXSummary(for: resolved, frameTransform: transform, maxTextChars: 3500, includeControls: true, timeBudgetMS: Readback.windowMS, excerpt: { excerpt = $0 }, observedDialog: { dialogID = $0 })
-            if isFocused, focusedSheet(resolved) == nil,
+            if isFocused, sheet == nil,
                let node = GlideAccessibility.attribute(resolved.root, kAXFocusedUIElementAttribute),
                CFGetTypeID(node) == AXUIElementGetTypeID(),
                let role = GlideAccessibility.attribute(node as! AXUIElement, kAXRoleAttribute) as? String,

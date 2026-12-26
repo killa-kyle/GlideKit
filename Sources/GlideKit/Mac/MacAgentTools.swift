@@ -194,7 +194,7 @@ extension MacAgentHost {
             "type": "object",
             "properties": [
                 "type": ["type": "string", "enum": ["key"]],
-                "key": ["type": "string", "description": "Key name: a-z, 0-9, return, escape, tab, delete, space, up, down, left, right, home, end, pageup, pagedown, f1-f12."],
+                "key": ["type": "string", "description": "Base key only. Put modifiers in modifiers. Use a-z, 0-9, return, escape, tab, delete, space, up, down, left, right, home, end, pageup, pagedown, f1-f12."],
                 "modifiers": ["type": "array", "items": ["type": "string", "enum": ["command", "shift", "option", "control"]]]
             ] as [String: Any],
             "required": ["type", "key"],
@@ -230,7 +230,7 @@ extension MacAgentHost {
             "type": "object",
             "properties": [
                 "type": ["type": "string", "enum": ["menu"]],
-                "path": ["type": "array", "items": ["type": "string"], "description": "Menu bar path, e.g. [\"File\", \"Duplicate\"]."]
+                "path": ["type": "array", "minItems": 2, "items": ["type": "string", "minLength": 1], "description": "Complete menu path, e.g. [\"File\", \"Duplicate\"]."]
             ] as [String: Any],
             "required": ["type", "path"],
             "additionalProperties": false
@@ -255,7 +255,7 @@ extension MacAgentHost {
 
         let performActions = try! GlideToolDefinition(
             name: "perform_actions",
-            description: "Focus window, execute ordered actions and return receipts with a fresh view. Coordinates use the supplied frame_id and its stated units, origin top left. Positive scroll dy reveals lower content. click_label accepts exact visible labels and native row names.",
+            description: "Focus window, execute ordered actions and return receipts with a fresh view. Coordinates use the supplied frame_id and its stated units, origin top left. For page scrolling omit x and y. Positive dy reveals lower content. click_label accepts exact visible labels and native row names.",
             parameters: [
                 "type": "object",
                 "properties": [

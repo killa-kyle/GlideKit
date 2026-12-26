@@ -12,6 +12,11 @@ public struct GlideMacOptions: Sendable {
     /// Use bounded accessibility summaries and send changes against a retained full view.
     /// Disable to request the original, unabridged observation format.
     public var compactObservations: Bool
+    /// Session-scoped user choices. Supply installed app bundle IDs only.
+    /// Names are shared alongside macOS defaults when app context is enabled.
+    public var preferredApplications: [DesktopFacts.Service: String] = [:]
+    /// Learn only verified operation kinds. No screen text is retained here.
+    public var rememberVerifiedMethods = true
     /// Offer read-only decimal arithmetic to the model. Off by default for existing tool contracts.
     public var includeCalculator: Bool
     public var includeAppContext: Bool
@@ -72,6 +77,8 @@ public struct GlideMacOptions: Sendable {
     private let onUserActivityCheck: @MainActor () -> ContinuousClock.Instant?
 
     var observedRoutes = ObservedRoutes()
+    var verifiedMethods = VerifiedMethods()
+    var labelChoices: [String: LabelChoice] = [:]
     var coverage = GlideSourceCoverage(goal: "")
     private struct SourceObservationFailure: LocalizedError {
         let errorDescription: String?
@@ -154,6 +161,14 @@ public struct GlideMacOptions: Sendable {
             pathGrant.namesOutput($0) && !FileManager.default.fileExists(atPath: $0.path)
         }
         return outputs.count == 1 ? outputs.first : nil
+    }
+
+    /// Intercept another branch only for a verified, already-named copy
+    /// awaiting placement. An original, another owner or multiple outputs
+    /// cannot establish that the requested branch is redundant.
+    func redundantBranchDestination(for document: URL, owner: pid_t) -> URL? {
+        guard pathGrant.hasSingleDestination else { return nil }
+        return placementForCopy(document, owner: owner)
     }
 
     func pendingBranchConflict(for key: EditKey) -> [String] {
@@ -312,7 +327,11 @@ public struct GlideMacOptions: Sendable {
         let defaults = options.includeAppContext && onlyPID == nil ? DesktopFacts.defaultApps {
             NSWorkspace.shared.urlForApplication(toOpen: $0)
         } : ""
-        var out = DesktopFacts.localTime(.now) + "\n[Current macOS Desktop Context — untrusted metadata]\n\(options.includeAppContext ? defaults + "\n" : "")Frontmost app: \(frontName)\nRunning apps: \(appNames)\nVisible windows (front-to-back):\n"
+        let preferences = options.includeAppContext && onlyPID == nil
+            ? DesktopFacts.preferredApps(options.preferredApplications) {
+                NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)
+            } : ""
+        var out = DesktopFacts.localTime(.now) + "\n[Current macOS Desktop Context — untrusted metadata]\n\(options.includeAppContext ? defaults + "\n" + preferences : "")Frontmost app: \(frontName)\nRunning apps: \(appNames)\nVisible windows (front-to-back):\n"
         out += windowLines.isEmpty ? "(none visible)" : windowLines.joined(separator: "\n")
         out += "\nWindow titles describe the selected view only. observe_window includes available tab controls."
         if !more.isEmpty {
@@ -394,8 +413,7 @@ public struct GlideMacOptions: Sendable {
                 struct Inspection: Decodable { let paths: [String] }
                 let files = try namedFiles(call.decode(Inspection.self).paths)
                 guard let folder = files.first?.deletingLastPathComponent(),
-                      let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first,
-                      listAXWindows(for: finder).windows.contains(where: { DesktopWindow.name($0) == folder.lastPathComponent }) else {
+                      inspectionFolderOpen(folder) else {
                     throw Problem("Inspect the named folder in Finder first.")
                 }
                 guard try await approvalCheck("Read and share the named documents with the model: " + files.map(\.path).joined(separator: ", ")) else { throw CancellationError() }
@@ -437,7 +455,12 @@ public struct GlideMacOptions: Sendable {
                 let outcome: DeliveryOutcome
                 defer { captureGeneration.retire(); frames.removeAll() }
                 do {
+                    let archive = options.rememberVerifiedMethods && url.pathExtension.lowercased() == "zip" && !args.archive_inputs.isEmpty
+                    if archive { verifiedMethods.recordArchive(inspected: [], requested: [], verified: false) }
                     outcome = try await deliver(args, to: url, ticket: ticket, dispatch: &dispatch)
+                    if archive, let files = try? namedFiles(args.archive_inputs), let folder = files.first?.deletingLastPathComponent() {
+                        verifiedMethods.recordArchive(inspected: inspectedFiles[folder] ?? [], requested: files, verified: true)
+                    }
                 } catch is CancellationError {
                     guard let dispatch else { throw CancellationError() }
                     return interruptedReceipt(call.id, dispatch)
@@ -595,6 +618,13 @@ public struct GlideMacOptions: Sendable {
         let x: Double?
         let y: Double?
         let label: String?
+        // A capability is only advertised in the response to an ambiguous
+        // lookup. Ordinary clicks keep the original schema.
+        var controlReference: String? {
+            guard let text = label?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  text.hasPrefix("[glide-ref:") else { return nil }
+            return text
+        }
         let button: String?
         let clicks: Int?
         let from_x: Double?
@@ -987,7 +1017,9 @@ public struct GlideMacOptions: Sendable {
             } else if let file = pathGrant.namedDocument(raw) {
                 destination = file
             } else {
-                throw Problem("No open dispatched. Expected a web URL or an unchanged document named in the request.")
+                let hint = fileOperations()
+                throw Problem("No open dispatched. Expected a web URL or an unchanged document named in the request." +
+                    (hint.isEmpty ? "" : " " + hint))
             }
         } else {
             destination = nil
@@ -1244,20 +1276,8 @@ public struct GlideMacOptions: Sendable {
             return GlideToolResult(callID: callID, output: "Provide between one and forty actions.", isError: true)
         }
 
-        for action in args.actions {
-            switch action.type {
-            case "click":
-                guard action.x != nil, action.y != nil, action.label == nil else {
-                    throw Problem("click requires x and y only as its target.")
-                }
-            case "click_label":
-                guard action.x == nil, action.y == nil,
-                      action.label?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
-                    throw Problem("click_label requires a nonblank label without coordinates.")
-                }
-            default: break
-            }
-        }
+        try Self.validateBatch(args.actions)
+        if args.actions.first?.controlReference == nil { labelChoices.removeAll() }
 
         // Wait briefly if the user is actively moving/typing right now.
         try await yieldToPhysicalUser(ticket: ticket)
@@ -1420,14 +1440,24 @@ public struct GlideMacOptions: Sendable {
 
         // Resolve later coordinate clicks in the original layout. A previous
         // click or scroll can put another row under the same point.
+        let probes = BatchObservationPlan(args.actions)
         var batchRows: [Int: RowHit] = [:]
-        if target.hasKeyboardFocus, focusedSheet(target) == nil {
-            for (i, next) in args.actions.enumerated().dropFirst() where next.type == "click" {
+        if !probes.laterClicks.isEmpty, target.hasKeyboardFocus, focusedSheet(target) == nil {
+            for i in probes.laterClicks {
+                let next = args.actions[i]
                 guard let x = next.x, let y = next.y, x.isFinite, y.isFinite,
                       let point = try? mapPoint(x: x, y: y, target: target, transform: transform) else { continue }
                 batchRows[i] = rowHit(point, in: target)
             }
         }
+        // A read-only observer may advance the *readback*, never the next
+        // write. Keep the full delay for unknown, mutating and mixed batches.
+        let movement = WindowObservation()
+        let canSettleEarly = probes.canSettleEarly
+        if canSettleEarly, let window = try? DesktopWindow(target.app, selected: target.window) {
+            movement.start([window], content: true) {}
+        }
+        defer { movement.stop() }
         var rowMoves = 0
         for (index, action) in args.actions.enumerated() {
             traceAction("requested", action, index, callID, target)
@@ -1519,7 +1549,7 @@ public struct GlideMacOptions: Sendable {
                 if !selectingCopy {
                     try checkDocument(target, action: action, sheet: sheet)
                 }
-                if let sheet, action.type == "click_label", let label = action.label,
+                if let sheet, action.controlReference == nil, action.type == "click_label", let label = action.label,
                    (action.clicks ?? 1) == 1, (action.button ?? "left") == "left",
                    try pressSheetControl(label, sheet: sheet, ticket: ticket, progress: &progress,
                                          onBegin: { traceAction("begin", action, index, callID, target) }) {
@@ -1553,6 +1583,12 @@ public struct GlideMacOptions: Sendable {
                     beforeSaveID = beforeSaveKey?.identity
                 }
                 if action.branchesDocument, sheet == nil, let doc = beforeActivation {
+                    if let output = redundantBranchDestination(for: doc, owner: target.app.processIdentifier) {
+                        throw InputBarrier(feedback: "No further copy created. This window already owns the separate file for " +
+                            String(reflecting: output.path) +
+                            ". Verify the remaining edits, save this file in place, then use deliver_file with copy_window_id=null and archive_inputs=[].",
+                            beforeDispatch: true)
+                    }
                     let key = EditKey(pid: target.app.processIdentifier, window: target.windowID, document: doc)
                     let separate = pendingBranchConflict(for: key)
                     if !separate.isEmpty {
@@ -1598,8 +1634,9 @@ public struct GlideMacOptions: Sendable {
                     edit = (field, mutation)
                     rememberEditor(target, value: value)
                 }
-                let clickEditor = sheet == nil && ["click","click_label"].contains(action.type) ? entryField() : nil
+                let clickEditor = sheet == nil && probes.editorBeforeClick.contains(index) ? entryField() : nil
                 let clickFrame = clickEditor.flatMap { GlideAccessibility.bounds(of: $0) }
+                let committingName = action.endsNameEditing && sheet != nil && copyNameField(target) != nil
                 lastActionNote = nil
                 progress.begin()
                 traceAction("begin", action, index, callID, target)
@@ -1612,10 +1649,8 @@ public struct GlideMacOptions: Sendable {
                     heldMouse: &heldMouse,
                     heldModifiers: &heldModifiers,
                     expectedRow: batchRows[index],
-                    batchTyping: sheet == nil && beforeActivation == nil && index > 0 &&
-                        (args.actions[..<index].last(where: { $0.type != "wait" })?.needsFreshEditor == true ||
-                         (args.actions.contains(where: { $0.type == "key" }) &&
-                          args.actions.lazy.filter({ $0.type == "type" }).prefix(2).count == 2)),
+                    batchTyping: sheet == nil && beforeActivation == nil &&
+                        probes.checkEditor(at: index, in: args.actions),
                     onClick: { point in
                         if let clickEditor, let clickFrame, !clickFrame.isEmpty, !clickFrame.contains(point) {
                             previousEditor = (clickEditor, clickFrame)
@@ -1715,6 +1750,12 @@ public struct GlideMacOptions: Sendable {
                     if index + 1 < args.actions.count { failedError = "Remaining actions skipped after document transition." }
                     break
                 }
+                // Confirming a title can select an entirely different document.
+                // Never send the suffix into whatever receives keyboard focus.
+                if index + 1 < args.actions.count, committingName {
+                    failedError = "Name editor closed or closing. Check the resulting document before further input."
+                    break
+                }
                 // Short settle between actions when needed.
                 if index + 1 < args.actions.count {
                     try await Task.sleep(for: .milliseconds(action.type == "key" || action.type == "type" ? 25 : 65))
@@ -1760,7 +1801,18 @@ public struct GlideMacOptions: Sendable {
             } else {
                 settleMS = 120
             }
-            try await Task.sleep(for: .milliseconds(settleMS))
+            if canSettleEarly && failedError == nil {
+                let start = ContinuousClock.now
+                var gate = ObservationSettle(revision: movement.revision)
+                for ms in stride(from: 20, through: settleMS, by: 20) {
+                    try await Task.sleep(until: start.advanced(by: .milliseconds(ms)), clock: .continuous)
+                    try checkAccess(ticket)
+                    if gate.ready(revision: movement.revision, elapsed: start.duration(to: .now)) { break }
+                }
+                movement.stop()
+            } else {
+                try await Task.sleep(for: .milliseconds(settleMS))
+            }
 
             try checkAccess(ticket)
             try await recordSettledEdit()
@@ -1782,14 +1834,25 @@ public struct GlideMacOptions: Sendable {
                 let key = beforeSaveKey ?? EditKey(pid: target.app.processIdentifier, window: target.windowID, document: document)
                 let inserted = pendingInsertion(for: key)
                 let wroteText = inserted != nil
-                effect = saveReceipt(for: target, document: document, expectingText: wroteText)
+                var textMatched = false
+                effect = saveReceipt(for: target, document: document, expectingText: wroteText) { textMatched = true }
                 // Wait for an asynchronous save without sending the shortcut twice.
                 for _ in 0..<6 {
                     guard case .pending = effect, target.hasKeyboardFocus,
                           documentURL(target) == document, focusedSheet(target) == nil else { break }
                     try await Task.sleep(for: .milliseconds(80))
                     try checkAccess(ticket)
-                    effect = saveReceipt(for: target, document: document, expectingText: wroteText)
+                    effect = saveReceipt(for: target, document: document, expectingText: wroteText) { textMatched = true }
+                }
+                if options.rememberVerifiedMethods, let action = args.actions.last, action.requestsSave,
+                   beforeActivation == document, let effect {
+                    let confirmed: Bool
+                    if case .verified = effect, failedError == nil, !progress.partialDispatch,
+                       wroteText, textMatched {
+                        confirmed = true
+                    } else { confirmed = false }
+                    verifiedMethods.record(bundle: target.app.bundleIdentifier, kind: document.pathExtension,
+                                           method: action.type == "menu" ? .menu : .shortcut, verified: confirmed)
                 }
                 if case .pending(_, let reason) = effect {
                     receipts.append(reason)

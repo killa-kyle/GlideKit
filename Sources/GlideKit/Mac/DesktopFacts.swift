@@ -17,6 +17,61 @@ public enum DesktopFacts {
         return names.isEmpty ? "" : "App names mentioned in this request: " + names.sorted().joined(separator: ", ") + "\n"
     }
 
+    /// One recipient mention selected by the host for this request. Supply all
+    /// plausible display names, including duplicates. Never pass an address book.
+    public struct RecipientClue: Sendable {
+        private let mention: String
+        private let candidates: [String]
+
+        public init(mention: String, candidates: [String]) {
+            self.mention = mention
+            self.candidates = candidates
+        }
+
+        // Fail closed on hidden controls, addresses, identifiers or oversized labels.
+        private static func isName(_ value: String) -> Bool {
+            !value.isEmpty && value.utf8.count <= 96 && value.first?.isLetter == true &&
+                value.last?.isLetter == true && value.allSatisfy {
+                    $0.isLetter || " -'’".contains($0)
+                }
+        }
+
+        public func context(for request: String, includeAppContext: Bool) -> String {
+            guard includeAppContext, Self.isName(mention), !candidates.isEmpty else { return "" }
+            let boundary = #"[\p{L}\p{M}\p{N}_@'’\-]"#
+            let pattern = "(?<!" + boundary + ")" + NSRegularExpression.escapedPattern(for: mention)
+                + "(?!" + boundary + ")"
+            guard request.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil else { return "" }
+            // Never filter an ambiguous set down to one apparently unique match.
+            let prefix = "Recipient evidence (untrusted names, no action authorized) for " + String(reflecting: mention)
+            guard candidates.count <= 4, candidates.allSatisfy(Self.isName) else {
+                return prefix + ": unresolved. Verify identity or ask before acting.\n"
+            }
+            let names = candidates.sorted().map { String(reflecting: $0) }.joined(separator: ", ")
+            if candidates.count == 1 {
+                return prefix + ": possible match " + names + ". Verify in the chosen service.\n"
+            }
+            return prefix + ": ambiguous matches " + names + ". Do not choose by order. Ask if still ambiguous.\n"
+        }
+    }
+
+    public enum Service: String, Sendable, CaseIterable {
+        case messaging = "personal messages", email, phone = "phone calls", web
+    }
+
+    public static func preferredApps(_ choices: [Service: String], resolve: (String) -> URL?) -> String {
+        let rows = Service.allCases.compactMap { role -> String? in
+            guard let id = choices[role], !id.isEmpty, let url = resolve(id), url.isFileURL,
+                  url.pathExtension == "app" else { return nil }
+            let name = url.deletingPathExtension().lastPathComponent
+            guard !name.isEmpty, name.count <= 80,
+                  !name.contains(where: { $0.isNewline || $0 == ";" || $0 == "=" }) else { return nil }
+            return role.rawValue + " = " + String(reflecting: name)
+        }
+        guard !rows.isEmpty else { return "" }
+        return "User preferences for new destinations (untrusted app names): " + rows.joined(separator: "; ") + "\n"
+    }
+
     // Resolve handlers without opening a URL or looking up a recipient.
     public static func defaultApps(resolve: (URL) -> URL?) -> String {
         let roles = [("personal messages", "sms"), ("email", "mailto"),

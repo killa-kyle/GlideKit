@@ -6,11 +6,13 @@ import UniformTypeIdentifiers
 
 extension MacAgentHost: GlideTurnVerifier, GlideRecoveryContext, GlideCapabilitySource {
     public func currentCapabilities() async -> String {
-        let files = pathGrant.capabilitySummary(delivered: Set(deliveries.keys.filter { url in
+        var files = pathGrant.capabilitySummary(delivered: Set(deliveries.keys.filter { url in
             guard let recorded = deliveries[url],
                   let actual = try? GlideFileDelivery(createdFile: url) else { return false }
             return recorded.fileIdentity == actual.fileIdentity
         }))
+        let operations = fileOperations()
+        if !operations.isEmpty { files = operations + "\n" + files }
         guard let requiresActionApproval else { return files }
         let policy = requiresActionApproval()
             ? "Glide handles approval through its action review panel."
@@ -34,6 +36,8 @@ extension MacAgentHost: GlideTurnVerifier, GlideRecoveryContext, GlideCapability
         savedInTurn.removeAll()
         priorQuestionContext.removeAll()
         observedRoutes = ObservedRoutes()
+        verifiedMethods = VerifiedMethods()
+        labelChoices.removeAll()
         pendingQuestion = nil
         branches.removeAll()
         recentInsertions.removeAll()
@@ -41,6 +45,7 @@ extension MacAgentHost: GlideTurnVerifier, GlideRecoveryContext, GlideCapability
     }
 
     public func beginTurn(goal: String, steering: Bool) async {
+        labelChoices.removeAll()
         if steering && modelOwnedCompletion {
             // Old tickets and input frames are invalid. Only retain the scope
             // for a fresh, identity-checked read under the new ticket.
@@ -409,12 +414,8 @@ extension MacAgentHost: GlideTurnVerifier, GlideRecoveryContext, GlideCapability
         }
         if let sheet, GlideAccessibility.attribute(sheet, kAXRoleAttribute) as? String == "AXPopover",
            copyNameField(target) != nil {
-            if action.type == "type" { return }
-            if action.type == "key", let key = action.key,
-               let stroke = KeyStroke(((action.modifiers ?? []) + [key]).joined(separator: "+")),
-               (stroke.code == 0 && stroke.flags == .maskCommand) ||
-               (stroke.code == 36 && stroke.flags.isEmpty) { return }
-            throw Problem("The copy name field has focus. It accepts text, Select All, Return or Escape. No input sent.")
+            if action.validInNameEditor { return }
+            throw InputBarrier(feedback: "The copy name field has focus. It accepts text, Select All, Return or Escape. No input sent.", beforeDispatch: true)
         }
         if let sheet, isDocumentPanel(sheet) {
             // The sheet, not its parent document, owns editing and navigation.

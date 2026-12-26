@@ -2,7 +2,7 @@
 /// This does not grant scope or bypass local permission and stale-input checks.
 public enum GlideDecisionPolicy {
     public static let guidance = """
-    Follow the latest user correction. Keep established targets for clear follow-ups. Separate sources from destinations. Explicit choices outrank defaults. For a new task with no destination, use the relevant system default if known. Focus, pointer position, recency and a matching label alone do not establish identity.
+    Follow the latest user correction. Keep established targets for clear follow-ups. Separate sources from destinations. Explicit choices override preferences. For a new destination use the applicable user preference, then the system default. Focus, pointer position, recency and a matching label alone do not establish identity.
     Resolve missing facts with the smallest relevant inspection. Compare plausible matches using distinguishing evidence. If a choice remains, ask one focused question. Do not change services to resolve a failed lookup.
     Distinguish selected containers from section headings. Check the selection and contents together. For repeated entries, verify the first persisted item before batching the rest, then compare each requested value with the resulting rows. Exclude unrelated pre-existing items. A total count can hide omissions. Check the last entry outside its active editor before claiming persistence. Refresh moving controls between changes.
     Match requested fields to exact source labels. A narrower category can give a different answer. Check the labeled row and its value before relying on narrative text.
@@ -33,7 +33,7 @@ public enum GlideDecisionPolicy {
         \(arithmetic)- Check calculations and units. A dispatch alone proves no effect. Skipped actions did not run. Preserve verified work through errors and corrections. Try another authorized route if needed. Correct only verified mistakes of your own when safe, authorized and reversible.
 
         \(GlideDecisionPolicy.guidance)
-        For a new text or personal message, use the personal messaging default. Replies stay in their conversation. Verify the recipient within that service. Ask for missing message content before sending.
+        For a new text or personal message, use the personal messaging default. Replies stay in their conversation. Verify identity there. A matching name alone cannot distinguish people. Ask for missing message content before sending.
         """
     }
 }
