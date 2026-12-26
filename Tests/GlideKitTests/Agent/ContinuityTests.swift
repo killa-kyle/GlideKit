@@ -7,6 +7,7 @@ private actor Surface: GlideObservationSource {
     let tools = [try! GlideToolDefinition(name: "act", description: "", parameters: [:])]
     let updateID: String?
     let expired: Bool
+    let retired: Bool
     let initialImage: Bool
     let updateImage: Bool
     var revisions = [String]()
@@ -14,7 +15,8 @@ private actor Surface: GlideObservationSource {
     let delayed: Bool
     private(set) var actions = 0
     private(set) var checks = 0
-    init(_ id: String?, delayed: Bool = false, initialImage: Bool = true, updateImage: Bool = true, expired: Bool = false) {
+    init(_ id: String?, delayed: Bool = false, initialImage: Bool = true, updateImage: Bool = true, expired: Bool = false, retired: Bool = false) {
+        self.retired = retired
         self.expired = expired
         updateID = id
         self.delayed = delayed
@@ -33,7 +35,7 @@ private actor Surface: GlideObservationSource {
         checks += 1
         guard let updateID else { return nil }
         if delayed { try? await Task.sleep(for: .seconds(3)) }
-        return .init(callID: updateID, output: revisions.isEmpty ? "updated" : revisions.removeFirst(), images: updateImage ? [picture("after")] : [], requiresReplan: expired)
+        return .init(callID: updateID, output: revisions.isEmpty ? "updated" : revisions.removeFirst(), images: updateImage ? [picture("after")] : [], requiresReplan: expired, observationRetired: retired)
     }
 }
 
@@ -127,9 +129,13 @@ private actor PairedWindows: GlideObservationBatchSource {
     private(set) var actions: [String] = []
     let late: Bool
     let repeatUpdate: Bool
+    var unsentReplan = false
+    func invalidateUnsent() { unsentReplan = true }
     let delay: Bool
     private(set) var waiting = false
     private(set) var resumed = 0
+    private var changesAgain = false
+    func changeAfterSteering() { changesAgain = true }
     init(late: Bool, repeatUpdate: Bool = false, delay: Bool = false) {
         self.late = late
         self.repeatUpdate = repeatUpdate
@@ -144,6 +150,7 @@ private actor PairedWindows: GlideObservationBatchSource {
                              ticket: GlideInterruption.Ticket) async -> [GlideToolResult] {
         if delay && waiting && confirming && ids == ["A","B"] {
             resumed += 1
+            if changesAgain && resumed == 2 { return [.init(callID: "B", output: "after steering")] }
             guard resumed == 1 else { return [] }
             return ["A","B"].map { .init(callID: $0, output: "live " + $0) }
         }
@@ -155,7 +162,7 @@ private actor PairedWindows: GlideObservationBatchSource {
         if repeatUpdate {
             return [.init(callID: "A", output: confirming ? "newest" : "intermediate")]
         }
-        return ["B","unknown","A","A"].map { .init(callID: $0, output: "updated " + $0) }
+        return ["B","unknown","A","A"].map { .init(callID: $0, output: "updated " + $0, requiresReplan: unsentReplan && $0 == "B") }
     }
 }
 
@@ -229,6 +236,25 @@ extension ContinuityTests {
         XCTAssertEqual(outputs.last, "original B")
         let inputs = await provider.inputs
         XCTAssertEqual(inputs.count, 4)
+    }
+
+    func testSteeringRebindsBeforeAppendingLaterChanges() async throws {
+        let provider = PairReader(append: true)
+        let surface = PairedWindows(late: false, delay: true)
+        await surface.changeAfterSteering()
+        let runtime = GlideAgentRuntime(provider: provider, executor: surface,
+            options: .init(instructions: "", modelOwnedCompletion: true))
+        let task = Task { await runtime.submit("compare") }
+        for _ in 0..<100 where await !surface.waiting { try await Task.sleep(for: .milliseconds(10)) }
+        await runtime.submit("use the newer values")
+        await task.value
+        let inputs = await provider.inputs
+        let actions = await surface.actions
+        XCTAssertEqual(actions, ["A", "B"])
+        guard inputs.count == 4, inputs[2].count > 2, inputs[3].count == 2,
+              case .toolResult(let result) = inputs[3][1] else { return XCTFail() }
+        XCTAssertTrue(result.output.hasSuffix("after steering"))
+        XCTAssertTrue(result.callID.hasPrefix("refresh_"))
     }
 
     func testSteeringRefreshesBothWindowsBeforeNextInferenceWithoutReplayingInput() async throws {
@@ -384,6 +410,25 @@ extension ContinuityTests {
         }
     }
 
+    func testUnsentReplanDoesNotForceReplayOfSyncedText() async {
+        let provider = PairReader(append: true)
+        let source = PairedWindows(late: false)
+        await source.invalidateUnsent()
+        let runtime = GlideAgentRuntime(provider: provider, executor: source,
+            options: .init(instructions: "", modelOwnedCompletion: true))
+        await runtime.submit("compare")
+        let inputs = await provider.inputs
+        let resets = await provider.resets
+        let actions = await source.actions
+        XCTAssertEqual(actions, ["A","B"])
+        XCTAssertEqual(resets, 0)
+        guard let tail = inputs.last, tail.count == 3, case .toolResult(let b) = tail[0],
+              case .toolResult(let a) = tail[2] else { return XCTFail() }
+        XCTAssertEqual(b.callID, "B")
+        XCTAssertTrue(b.providerOutput.contains("plan=invalidated"))
+        XCTAssertTrue(a.output.hasSuffix("updated A"))
+    }
+
     func testDeltaAndUnsentReceiptDoNotDuplicateEachOther() async {
         let provider = PairReader(append: true)
         let source = PairedWindows(late: false)
@@ -402,6 +447,41 @@ extension ContinuityTests {
         XCTAssertTrue(b.output.hasSuffix("updated B"))
         XCTAssertEqual(a.callID, calls.first?.id)
         XCTAssertTrue(a.output.hasSuffix("updated A"))
+    }
+
+    func testRetiredTextInvalidatesAnswerWithoutReplayingActions() async throws {
+        let source = Surface("current", initialImage: false, updateImage: false, expired: true, retired: true)
+        let provider = Reader(append: true)
+        let runtime = GlideAgentRuntime(provider: provider, executor: source,
+            options: .init(instructions: "", modelOwnedCompletion: true))
+        await runtime.submit(String(repeating: "Earlier task context. ", count: 1000))
+        let inputs = await provider.inputs
+        let resets = await provider.resets
+        let actions = await source.actions
+        XCTAssertEqual(actions, 1)
+        XCTAssertEqual(resets, 0)
+        guard let tail = inputs.last, tail.count == 2, case .toolResult(let r) = tail[1],
+              case .assistant(_, let reads) = tail[0] else { return XCTFail() }
+        XCTAssertEqual(reads.first?.name, "observation_refresh")
+        XCTAssertEqual(reads.first?.id, r.callID)
+        XCTAssertTrue(r.requiresReplan)
+        XCTAssertTrue(r.output.contains("expired"))
+        let canonical = await provider.replay
+        guard case .toolResult(let original) = canonical.last else { return XCTFail() }
+        XCTAssertEqual(original.callID, "current")
+        XCTAssertTrue(original.output.contains("dispatched"))
+        XCTAssertTrue(original.requiresReplan)
+        func payload(_ items: [GlideTranscriptItem], _ previous: String?) throws -> String {
+            try GlideResponsesProvider.buildCreateEvent(model: "fixture", reasoningEffort: nil,
+                instructions: "verify", tools: source.tools, items: items, previousResponseID: previous)
+        }
+        let suffix = try payload(tail, "prior")
+        let replay = try payload(canonical, nil)
+        XCTAssertTrue(suffix.contains("plan=invalidated"))
+        XCTAssertFalse(suffix.contains("Earlier task context"))
+        XCTAssertTrue(replay.contains("Earlier task context"))
+        XCTAssertTrue(replay.contains("plan=invalidated"))
+        XCTAssertLessThan(suffix.utf8.count, replay.utf8.count / 10)
     }
 
     func testImagesExpiryAndDisabledDeltasRetainFullReplay() async {

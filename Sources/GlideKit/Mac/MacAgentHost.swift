@@ -1132,7 +1132,7 @@ public struct GlideMacOptions: Sendable {
         }
         var dialogID: CGWindowID?
         let textDump = extractAXSummary(for: resolved, frameTransform: nil, maxTextChars: 8000, includeControls: false,
-                                        timeBudgetMS: 500, observedDialog: { dialogID = $0 })
+                                        timeBudgetMS: Readback.documentMS, observedDialog: { dialogID = $0 })
         try checkAccess(ticket)
         var effect: GlideEffectReceipt?
         var facts: [GlideFactualReceipt] = [.readback(window: resolved.windowID, characters: textDump.count)]

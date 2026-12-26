@@ -23,6 +23,23 @@ final class ObservationPresentationTests: XCTestCase {
         XCTAssertTrue(same.output.contains("unchanged"))
         XCTAssertEqual(shown,GlideTranscriptItem.compactingObservations(original))
     }
+    func testFocusedPageKeepsRowsControlsAndFullReadFallback() {
+        let page = String(repeating: body + "\n", count: 6)
+        let rows = "Capacity | 3 | litres\nCapacity | 5 | US gallons"
+        let observation = GlideToolResult(callID: "page", output: rows + "\n" + page + "Next (3,4)",
+            excerpt: .init(scope: ["document"], text: page, hasSeparateFieldReadback: true))
+        let full = item(page, "document")
+        let history: [GlideTranscriptItem] = [.toolResult(observation), full]
+        let shown = GlideTranscriptItem.compactingObservations(history)
+        guard case .toolResult(let result) = shown[0] else { return XCTFail() }
+        XCTAssertTrue(result.output.hasPrefix(rows))
+        XCTAssertTrue(result.output.contains("read_document"))
+        XCTAssertTrue(result.output.hasSuffix("Next (3,4)"))
+        XCTAssertLessThan(result.output.utf8.count, page.utf8.count / 2)
+        XCTAssertEqual(shown[1], full)
+        XCTAssertEqual(history[0], .toolResult(observation))
+    }
+
     func testFailOpenOnChangeOfScopeOrUncertainEvidence() {
         for separator in [item(body,"2"), .user(text:"next",images:[]), item(body,error:true),
                           item(String(repeating:"z",count:800)),

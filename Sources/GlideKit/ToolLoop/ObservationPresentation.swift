@@ -20,10 +20,26 @@ extension GlideTranscriptItem {
                       let range = receipt.output.range(of: current.text, options: .literal),
                       receipt.output.range(of: current.text, options: [.literal, .backwards]) == range
                 else { baseline = nil; continue }
-                guard let previous = baseline, previous.sharesScope(with: current),
-                      (!previous.partial && !current.partial) || previous.text.utf8.elementsEqual(current.text.utf8),
-                      let shorter = delta(from: previous.text, to: current.text)
-                else { baseline = current; continue }
+                let shorter: String
+                if current.hasSeparateFieldReadback, current.text.utf8.count > 4096 {
+                    // The matching rows, URL, focus and controls are outside the
+                    // excerpt. Keep the full text locally for freshness checks.
+                    // A preview can never serve as the base of a later delta.
+                    baseline = nil
+                    let lines = current.text.split(separator: "\n", omittingEmptySubsequences: false)
+                    var preview = ""
+                    for line in lines.prefix(16) {
+                        guard preview.utf8.count + line.utf8.count < 1400 else { break }
+                        preview += line + "\n"
+                    }
+                    shorter = preview + "[Partial page preview. Matching rows above. Use read_document for omitted context or to check missing fields before concluding absence.]"
+                } else {
+                    guard let previous = baseline, previous.sharesScope(with: current),
+                          (!previous.partial && !current.partial) || previous.text.utf8.elementsEqual(current.text.utf8),
+                          let change = delta(from: previous.text, to: current.text)
+                    else { baseline = current; continue }
+                    shorter = change
+                }
                 var output = receipt.output
                 output.replaceSubrange(range, with: shorter)
                 result[index] = .toolResult(GlideToolResult(

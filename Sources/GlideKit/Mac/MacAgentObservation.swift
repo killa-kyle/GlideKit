@@ -30,6 +30,11 @@ extension MacAgentHost: GlideObservationBatchSource {
         let text: String
         let pictures: Bool
         var documentRead = false
+
+        // Notifications are advisory. A final comparison needs the original scan budget.
+        func scanBudget(confirming: Bool) -> Int {
+            confirming ? (documentRead ? Readback.documentMS : Readback.windowMS) : 100
+        }
     }
 
     @MainActor final class ObservationSlot {
@@ -91,6 +96,8 @@ extension MacAgentHost: GlideObservationBatchSource {
     // Different traversal budgets can change the cutoff without a UI change.
     enum Readback: Equatable {
         case unchanged, changed, unavailable
+        static let documentMS = 500
+        static let windowMS = 350
 
         static func usable(_ text: String) -> Bool {
             !text.isEmpty && !text.hasPrefix("[Warning:") && !text.contains("[Note: AX tree partially scanned")
@@ -109,11 +116,11 @@ extension MacAgentHost: GlideObservationBatchSource {
         }
     }
 
-    private func textReadback(_ scope: ObservationScope) -> Readback {
+    private func textReadback(_ scope: ObservationScope, confirming: Bool = false) -> Readback {
         guard !scope.text.isEmpty else { return .unavailable }
         let text = extractAXSummary(for: scope.target, frameTransform: scope.documentRead ? nil : scope.frame,
                                    maxTextChars: scope.documentRead ? 8000 : 3500,
-                                   includeControls: !scope.documentRead, timeBudgetMS: 100)
+                                   includeControls: !scope.documentRead, timeBudgetMS: scope.scanBudget(confirming: confirming))
         return Readback.compare(scope.text, text)
     }
 
@@ -123,8 +130,8 @@ extension MacAgentHost: GlideObservationBatchSource {
             retireObservation(for: scope.target)
         }
         return GlideToolResult(callID: scope.callID,
-            output: "Current state could not be confirmed. Earlier coordinates expired. Inspect the affected target before relying on it or repeating input. If unavailable, report uncertainty.",
-            requiresReplan: true)
+            output: "Window \(scope.frame.windowID) could not be confirmed. Its coordinates expired. Inspect before relying on it or repeating input. If unavailable, report uncertainty.",
+            requiresReplan: true, observationRetired: true)
     }
 
     private func scheduleCheck(_ scope: ObservationScope, ticket: GlideInterruption.Ticket) {
@@ -202,8 +209,8 @@ extension MacAgentHost: GlideObservationBatchSource {
                 markChanged(scope)
                 retireObservation(for: scope.target)
                 return GlideToolResult(callID: scope.callID,
-                    output: "Previous observation expired. Window identity, geometry or access changed. No new content shared.",
-                    requiresReplan: true)
+                    output: "Window \(scope.frame.windowID) expired. Identity, geometry or access changed. No new content shared.",
+                    requiresReplan: true, observationRetired: true)
             }
             if !slot.changed {
                 guard confirming else { return nil }
@@ -212,7 +219,7 @@ extension MacAgentHost: GlideObservationBatchSource {
                 try checkAccess(ticket)
                 guard current(scope) === slot else { return nil }
                 guard stillAuthorized(scope) else { return unavailable(scope) }
-                let text = scope.text.isEmpty ? nil : textReadback(scope)
+                let text = scope.text.isEmpty ? nil : textReadback(scope, confirming: true)
                 // An incomplete initial excerpt is not a promise of a complete
                 // AX read. Recheck it only when an effect depends on it.
                 if !slot.changed {
@@ -232,7 +239,7 @@ extension MacAgentHost: GlideObservationBatchSource {
             if scope.documentRead {
                 var dialogID: CGWindowID?
                 let text = extractAXSummary(for: scope.target, frameTransform: nil,
-                                            maxTextChars: 8000, includeControls: false, timeBudgetMS: 500, observedDialog: { dialogID = $0 })
+                                            maxTextChars: 8000, includeControls: false, timeBudgetMS: Readback.documentMS, observedDialog: { dialogID = $0 })
                 guard Readback.usable(text) else { return unavailable(scope) }
                 try checkAccess(ticket)
                 guard stillAuthorized(scope) else { return unavailable(scope) }
@@ -352,7 +359,7 @@ extension MacAgentHost: GlideObservationBatchSource {
                     print("GLIDE_MENU_MATCH window=\(resolved.windowID) bytes=\(paths.utf8.count)")
                 }
             }
-            ax = extractAXSummary(for: resolved, frameTransform: transform, maxTextChars: 3500, includeControls: true, timeBudgetMS: 350, excerpt: { excerpt = $0 }, observedDialog: { dialogID = $0 })
+            ax = extractAXSummary(for: resolved, frameTransform: transform, maxTextChars: 3500, includeControls: true, timeBudgetMS: Readback.windowMS, excerpt: { excerpt = $0 }, observedDialog: { dialogID = $0 })
             if isFocused, focusedSheet(resolved) == nil,
                let node = GlideAccessibility.attribute(resolved.root, kAXFocusedUIElementAttribute),
                CFGetTypeID(node) == AXUIElementGetTypeID(),
@@ -1113,7 +1120,8 @@ extension MacAgentHost: GlideObservationBatchSource {
                          resolved.title, NSStringFromRect(resolved.bounds),
                          documentURL(resolved)?.absoluteString ?? "", pageURL?.absoluteString ?? ""]
             excerpt(.init(scope: scope, text: sections[start...].joined(separator: "\n"),
-                          partial: truncated || textChars >= textLimit))
+                          partial: truncated || textChars >= textLimit,
+                          hasSeparateFieldReadback: includeControls && webRoot != nil && !matchedFields.isEmpty))
         }
         let controlLines = controls.lines
         if !controlLines.isEmpty {

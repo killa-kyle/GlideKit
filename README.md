@@ -1651,7 +1651,11 @@ Hosts can include `GlideDecisionPolicy.guidance` in their instructions.
 With `GlideResponsesProvider.Configuration(appendReadbacks: true)`, the runtime
 can append a completed read of changed text to a synchronized conversation.
 The evidence remains untrusted. The history entry never runs as an action.
-Image changes, lost authorization and steering retain the full refresh path.
+Explicit text-only retirement notices invalidate the referenced view without resending history.
+Image changes, unclassified replans and the initial steering refresh retain the full replay path.
+Subsequent checks can append updates after synchronization. With incremental observations,
+large web excerpts accompanying separately matched table fields show a partial preview.
+Use `read_document` to inspect the surrounding page. A preview never anchors a later delta.
 The option defaults to false. Supply `onExchange` for WebSocket application
 byte counts and elapsed time. A missing send count is unconfirmed. Use provider
 usage receipts separately for tokens and caching.

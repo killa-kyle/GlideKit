@@ -101,6 +101,8 @@ public struct GlideToolResult: Sendable, Equatable {
     /// Fresh evidence invalidated the current plan. Preserve independent
     /// observations, but withhold writes until the next provider turn.
     public let requiresReplan: Bool
+    /// A host notice withdrawing a previous observation without supplying replacement content.
+    public let observationRetired: Bool
     public let recovery: GlideInputRecovery?
     public let recoveries: [GlideInputRecovery]
     /// Host-requested read-only tools for the next decision only.
@@ -112,7 +114,8 @@ public struct GlideToolResult: Sendable, Equatable {
                 isError: Bool = false, interrupted: Bool = false, effect: GlideEffectReceipt? = nil, effects: [GlideEffectReceipt] = [],
                 recovery: GlideInputRecovery? = nil, recoveries: [GlideInputRecovery] = [], requiresReplan: Bool = false,
                 nextObservations: Set<String> = [], facts: [GlideFactualReceipt] = [], skipped: Bool = false,
-                excerpt: GlideObservationExcerpt? = nil) {
+                excerpt: GlideObservationExcerpt? = nil, observationRetired: Bool = false) {
+        self.observationRetired = observationRetired && requiresReplan && images.isEmpty
         self.excerpt = excerpt
         self.skipped = skipped
         self.facts = facts
@@ -180,7 +183,12 @@ public struct GlideObservationExcerpt: Sendable, Equatable {
     public let text: String
     public let partial: Bool
 
-    public init(scope: [String], text: String, partial: Bool = false) {
+    /// The host supplied matching rows outside this excerpt and supports
+    /// a separate document read for the surrounding page.
+    public let hasSeparateFieldReadback: Bool
+
+    public init(scope: [String], text: String, partial: Bool = false, hasSeparateFieldReadback: Bool = false) {
+        self.hasSeparateFieldReadback = hasSeparateFieldReadback
         self.scope = scope
         self.text = text
         self.partial = partial

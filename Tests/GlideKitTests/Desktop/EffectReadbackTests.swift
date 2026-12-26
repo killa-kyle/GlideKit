@@ -69,6 +69,11 @@ final class EffectReadbackTests: XCTestCase {
         // A visual effect with no watcher cannot be confirmed through AX equality.
         let slot = MacAgentHost.ObservationSlot(.init(frame: current, target: target,
                                                      callID: "action", text: "", pictures: true))
+        XCTAssertEqual(slot.scope.scanBudget(confirming: false), 100)
+        XCTAssertEqual(slot.scope.scanBudget(confirming: true), 350)
+        var documentScope = slot.scope
+        documentScope.documentRead = true
+        XCTAssertEqual(documentScope.scanBudget(confirming: true), 500)
         slot.confirmPixels = true
         host.observations.append(slot)
         let early = await host.changedObservations(for: ["action"], confirming: false, ticket: ticket)
@@ -77,6 +82,7 @@ final class EffectReadbackTests: XCTestCase {
         let result = await host.changedObservations(for: ["action"], confirming: true, ticket: ticket)
         XCTAssertEqual(result.count, 1)
         XCTAssertTrue(result.first?.requiresReplan == true)
+        XCTAssertTrue(result.first?.observationRetired == true)
         XCTAssertTrue(result.first?.output.contains("could not be confirmed") == true)
         XCTAssertNil(host.frames["current"])
         XCTAssertNotNil(host.frames["unrelated"])

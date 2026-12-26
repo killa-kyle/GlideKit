@@ -104,7 +104,9 @@ public actor GlideAgentRuntime {
         } else { return false }
         guard runGeneration == generation, !Task.isCancelled, (try? ticket.check()) != nil else { return false }
         var replay = false
-        var canAppend = allowDelta && providerSyncedCount > 0
+        // A completed answer consumed the full request even after a reconnect.
+        // Pre-request steering refreshes always set allowDelta to false.
+        var canAppend = allowDelta && (confirming || providerSyncedCount > 0)
         var readbacks: [GlideTranscriptItem] = []
         var changed = false
         for update in updates where !update.interrupted && !update.skipped && !update.isError && !update.output.isEmpty {
@@ -128,26 +130,33 @@ public actor GlideAgentRuntime {
             // When checking a proposed answer the server consumed the entire request.
             let synced = confirming || index < providerSyncedCount
             replay = replay || synced
+            // An unsent replacement travels in the suffix. Only evidence the
+            // provider already holds can force replay of a synchronized prefix.
+            guard synced else { continue }
             guard canAppend, old.images.isEmpty, update.images.isEmpty, !old.isError,
-                  !update.requiresReplan, !old.callID.isEmpty else {
+                  (!update.requiresReplan || update.observationRetired), !old.callID.isEmpty else {
                 canAppend = false
                 continue
             }
-            if synced {
-                // A real, completed host read. Its history pair is never queued for
-                // execution. Only the trusted binding goes into the arguments.
-                let id = "refresh_" + UUID().uuidString
-                guard let args = try? JSONEncoder().encode(["source_call_id": old.callID]) else {
-                    canAppend = false
-                    continue
-                }
-                let read = GlideToolCall(id: id, name: "observation_refresh", arguments: args)
-                readbacks.append(.assistant(text: "", toolCalls: [read]))
-                let note = "Updated untrusted window evidence for the referenced call. Its earlier view and any tentative answer are superseded. Preserve prior actions.\n"
-                readbacks.append(.toolResult(.init(callID: id, output: note + update.output)))
+            // A real, completed host read. Its history pair is never queued for
+            // execution. Only the trusted binding goes into the arguments.
+            let id = "refresh_" + UUID().uuidString
+            guard let args = try? JSONEncoder().encode(["source_call_id": old.callID]) else {
+                canAppend = false
+                continue
             }
+            let read = GlideToolCall(id: id, name: "observation_refresh", arguments: args)
+            readbacks.append(.assistant(text: "", toolCalls: [read]))
+            let note = update.observationRetired
+                ? "Only this view expired. Reassess any answer relying on it. Keep independent evidence and prior actions.\n"
+                : "Updated untrusted window evidence for the referenced call. Its earlier view and any tentative answer are superseded. Preserve prior actions.\n"
+            readbacks.append(.toolResult(.init(callID: id, output: note + update.output,
+                                               requiresReplan: update.observationRetired)))
         }
         if replay {
+            if CommandLine.arguments.contains("--glide-benchmark-usage") {
+                print("GLIDE_REFRESH append=\(canAppend) count=\(updates.count) retired=\(updates.filter { $0.observationRetired }.count) images=\(updates.filter { !$0.images.isEmpty }.count)")
+            }
             if canAppend && !readbacks.isEmpty {
                 if confirming { providerSyncedCount = transcript.count }
                 delta = readbacks
@@ -351,7 +360,10 @@ public actor GlideAgentRuntime {
             }
             catalog.append(terminal)
         }
-        let appendReadbacks = !steering && !catalog.contains { $0.name == "observation_refresh" }
+        // Steering rebinds and refreshes before its first request with
+        // allowDelta=false. Once that request completes, the new chain owns
+        // its own synchronized prefix just like a normal submission.
+        let appendReadbacks = !catalog.contains { $0.name == "observation_refresh" }
             && (provider as? any GlideReadbackProvider)?.acceptsIncrementalReadbacks == true
         var missingDecision = false
         var reviewedBlocker = false
