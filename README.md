@@ -4,11 +4,11 @@ A Swift library for connecting a planner to a desktop driver on macOS 15 or late
 
 ## Embed the Mac assistant
 
-GlideKit 0.14.0 includes four SwiftPM products. Import `GlideKit` for all four,
+GlideKit 0.15.0 includes four SwiftPM products. Import `GlideKit` for all four,
 or select the individual products your app needs.
 
 ```swift
-.package(url: "https://github.com/killa-kyle/GlideKit.git", from: "0.14.0")
+.package(url: "https://github.com/killa-kyle/GlideKit.git", from: "0.15.0")
 ```
 
 | Product | Public entry points | Host responsibilities |
